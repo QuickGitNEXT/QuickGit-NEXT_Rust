@@ -12,7 +12,7 @@ use crate::github::{
 };
 use crate::prefs::{Prefs, UiMode};
 use eframe::egui;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -57,10 +57,86 @@ struct FmEntry {
     size: u64,
 }
 
+/// Per-open-repo UI/git state so tabs can switch without losing work.
+#[derive(Clone, Default)]
+struct RepoSession {
+    status: Option<StatusSnapshot>,
+    branches: Vec<BranchInfo>,
+    commits: Vec<CommitInfo>,
+    remotes: Vec<RemoteInfo>,
+    tags: Vec<TagInfo>,
+    stashes: Vec<String>,
+    diff_text: String,
+    commit_message: String,
+    new_branch_name: String,
+    fm_rel: PathBuf,
+    fm_entries: Vec<FmEntry>,
+    fm_selected: HashSet<PathBuf>,
+    fm_preview: String,
+    file_edit_path: Option<PathBuf>,
+    file_edit_buf: String,
+    file_edit_dirty: bool,
+    wiki_dir: Option<PathBuf>,
+    wiki_pages: Vec<String>,
+    wiki_current: Option<String>,
+    wiki_buf: String,
+    wiki_dirty: bool,
+    wiki_new_name: String,
+    gh_owner: Option<String>,
+    gh_name: Option<String>,
+    gh_repo_meta: Option<GitHubRepo>,
+    issues: Vec<GitHubIssue>,
+    pulls: Vec<GitHubPull>,
+    actions: Vec<GitHubWorkflowRun>,
+    releases: Vec<GitHubRelease>,
+    hosted_state: String,
+    hosted_page: u32,
+    issue_title: String,
+    issue_body: String,
+    issue_comment: String,
+    issue_selected: Option<u64>,
+    issue_comments: Vec<crate::github::GitHubComment>,
+    pr_title: String,
+    pr_body: String,
+    pr_head: String,
+    pr_base: String,
+    pr_comment: String,
+    pr_selected: Option<u64>,
+    release_tag: String,
+    release_name: String,
+    release_body: String,
+    release_draft: bool,
+    release_prerelease: bool,
+    workflows: Vec<GitHubWorkflow>,
+    workflow_selected: Option<u64>,
+    workflow_ref: String,
+    watched_run_id: Option<u64>,
+    watched_run: Option<GitHubWorkflowRun>,
+    watched_jobs: Vec<GitHubJob>,
+    workflow_inputs: Vec<(String, String)>,
+    status_loaded: bool,
+    branches_loaded: bool,
+    commits_loaded: bool,
+    remotes_loaded: bool,
+    tags_loaded: bool,
+    stash_loaded: bool,
+    diff_loaded: bool,
+    fm_loaded: bool,
+    issues_loaded: bool,
+    pulls_loaded: bool,
+    actions_loaded: bool,
+    releases_loaded: bool,
+}
+
 pub struct QuickGitApp {
     prefs: Prefs,
     panel: Panel,
     repo: Option<OpenRepo>,
+    /// All open repositories (tabs). `repo` mirrors the active tab.
+    open_tabs: Vec<OpenRepo>,
+    active_tab: Option<usize>,
+    /// Saved session state for each open path (including the active one on switch).
+    tab_sessions: HashMap<PathBuf, RepoSession>,
     status: Option<StatusSnapshot>,
     branches: Vec<BranchInfo>,
     commits: Vec<CommitInfo>,
@@ -172,6 +248,9 @@ impl Default for QuickGitApp {
             prefs,
             panel: Panel::Home,
             repo: None,
+            open_tabs: Vec::new(),
+            active_tab: None,
+            tab_sessions: HashMap::new(),
             status: None,
             branches: Vec::new(),
             commits: Vec::new(),
@@ -278,23 +357,225 @@ impl Default for QuickGitApp {
 }
 
 impl QuickGitApp {
+    fn capture_session(&self) -> RepoSession {
+        RepoSession {
+            status: self.status.clone(),
+            branches: self.branches.clone(),
+            commits: self.commits.clone(),
+            remotes: self.remotes.clone(),
+            tags: self.tags.clone(),
+            stashes: self.stashes.clone(),
+            diff_text: self.diff_text.clone(),
+            commit_message: self.commit_message.clone(),
+            new_branch_name: self.new_branch_name.clone(),
+            fm_rel: self.fm_rel.clone(),
+            fm_entries: self.fm_entries.clone(),
+            fm_selected: self.fm_selected.clone(),
+            fm_preview: self.fm_preview.clone(),
+            file_edit_path: self.file_edit_path.clone(),
+            file_edit_buf: self.file_edit_buf.clone(),
+            file_edit_dirty: self.file_edit_dirty,
+            wiki_dir: self.wiki_dir.clone(),
+            wiki_pages: self.wiki_pages.clone(),
+            wiki_current: self.wiki_current.clone(),
+            wiki_buf: self.wiki_buf.clone(),
+            wiki_dirty: self.wiki_dirty,
+            wiki_new_name: self.wiki_new_name.clone(),
+            gh_owner: self.gh_owner.clone(),
+            gh_name: self.gh_name.clone(),
+            gh_repo_meta: self.gh_repo_meta.clone(),
+            issues: self.issues.clone(),
+            pulls: self.pulls.clone(),
+            actions: self.actions.clone(),
+            releases: self.releases.clone(),
+            hosted_state: self.hosted_state.clone(),
+            hosted_page: self.hosted_page,
+            issue_title: self.issue_title.clone(),
+            issue_body: self.issue_body.clone(),
+            issue_comment: self.issue_comment.clone(),
+            issue_selected: self.issue_selected,
+            issue_comments: self.issue_comments.clone(),
+            pr_title: self.pr_title.clone(),
+            pr_body: self.pr_body.clone(),
+            pr_head: self.pr_head.clone(),
+            pr_base: self.pr_base.clone(),
+            pr_comment: self.pr_comment.clone(),
+            pr_selected: self.pr_selected,
+            release_tag: self.release_tag.clone(),
+            release_name: self.release_name.clone(),
+            release_body: self.release_body.clone(),
+            release_draft: self.release_draft,
+            release_prerelease: self.release_prerelease,
+            workflows: self.workflows.clone(),
+            workflow_selected: self.workflow_selected,
+            workflow_ref: self.workflow_ref.clone(),
+            watched_run_id: self.watched_run_id,
+            watched_run: self.watched_run.clone(),
+            watched_jobs: self.watched_jobs.clone(),
+            workflow_inputs: self.workflow_inputs.clone(),
+            status_loaded: self.status_loaded,
+            branches_loaded: self.branches_loaded,
+            commits_loaded: self.commits_loaded,
+            remotes_loaded: self.remotes_loaded,
+            tags_loaded: self.tags_loaded,
+            stash_loaded: self.stash_loaded,
+            diff_loaded: self.diff_loaded,
+            fm_loaded: self.fm_loaded,
+            issues_loaded: self.issues_loaded,
+            pulls_loaded: self.pulls_loaded,
+            actions_loaded: self.actions_loaded,
+            releases_loaded: self.releases_loaded,
+        }
+    }
+
+    fn apply_session(&mut self, s: RepoSession) {
+        self.status = s.status;
+        self.branches = s.branches;
+        self.commits = s.commits;
+        self.remotes = s.remotes;
+        self.tags = s.tags;
+        self.stashes = s.stashes;
+        self.diff_text = s.diff_text;
+        self.commit_message = s.commit_message;
+        self.new_branch_name = s.new_branch_name;
+        self.fm_rel = s.fm_rel;
+        self.fm_entries = s.fm_entries;
+        self.fm_selected = s.fm_selected;
+        self.fm_preview = s.fm_preview;
+        self.file_edit_path = s.file_edit_path;
+        self.file_edit_buf = s.file_edit_buf;
+        self.file_edit_dirty = s.file_edit_dirty;
+        self.wiki_dir = s.wiki_dir;
+        self.wiki_pages = s.wiki_pages;
+        self.wiki_current = s.wiki_current;
+        self.wiki_buf = s.wiki_buf;
+        self.wiki_dirty = s.wiki_dirty;
+        self.wiki_new_name = s.wiki_new_name;
+        self.gh_owner = s.gh_owner;
+        self.gh_name = s.gh_name;
+        self.gh_repo_meta = s.gh_repo_meta;
+        self.issues = s.issues;
+        self.pulls = s.pulls;
+        self.actions = s.actions;
+        self.releases = s.releases;
+        self.hosted_state = s.hosted_state;
+        self.hosted_page = s.hosted_page;
+        self.issue_title = s.issue_title;
+        self.issue_body = s.issue_body;
+        self.issue_comment = s.issue_comment;
+        self.issue_selected = s.issue_selected;
+        self.issue_comments = s.issue_comments;
+        self.pr_title = s.pr_title;
+        self.pr_body = s.pr_body;
+        self.pr_head = s.pr_head;
+        self.pr_base = s.pr_base;
+        self.pr_comment = s.pr_comment;
+        self.pr_selected = s.pr_selected;
+        self.release_tag = s.release_tag;
+        self.release_name = s.release_name;
+        self.release_body = s.release_body;
+        self.release_draft = s.release_draft;
+        self.release_prerelease = s.release_prerelease;
+        self.workflows = s.workflows;
+        self.workflow_selected = s.workflow_selected;
+        self.workflow_ref = s.workflow_ref;
+        self.watched_run_id = s.watched_run_id;
+        self.watched_run = s.watched_run;
+        self.watched_jobs = s.watched_jobs;
+        self.workflow_inputs = s.workflow_inputs;
+        self.status_loaded = s.status_loaded;
+        self.branches_loaded = s.branches_loaded;
+        self.commits_loaded = s.commits_loaded;
+        self.remotes_loaded = s.remotes_loaded;
+        self.tags_loaded = s.tags_loaded;
+        self.stash_loaded = s.stash_loaded;
+        self.diff_loaded = s.diff_loaded;
+        self.fm_loaded = s.fm_loaded;
+        self.issues_loaded = s.issues_loaded;
+        self.pulls_loaded = s.pulls_loaded;
+        self.actions_loaded = s.actions_loaded;
+        self.releases_loaded = s.releases_loaded;
+        self.watch_last_poll = None;
+    }
+
+    fn clear_active_workspace(&mut self) {
+        self.apply_session(RepoSession {
+            hosted_state: "open".into(),
+            hosted_page: 1,
+            pr_base: "main".into(),
+            workflow_ref: "main".into(),
+            ..Default::default()
+        });
+    }
+
+    /// Persist the currently active tab's session into `tab_sessions`.
+    fn stash_active_session(&mut self) {
+        if let Some(repo) = self.repo.clone() {
+            let session = self.capture_session();
+            self.tab_sessions.insert(repo.path, session);
+        }
+    }
+
+    fn activate_tab(&mut self, idx: usize) {
+        if idx >= self.open_tabs.len() {
+            return;
+        }
+        if self.active_tab == Some(idx) {
+            // Already active — still treat as "looked at"
+            self.repo = Some(self.open_tabs[idx].clone());
+            return;
+        }
+        self.stash_active_session();
+        let tab = self.open_tabs[idx].clone();
+        self.active_tab = Some(idx);
+        self.repo = Some(tab.clone());
+        if let Some(session) = self.tab_sessions.get(&tab.path).cloned() {
+            self.apply_session(session);
+        } else {
+            self.clear_active_workspace();
+            self.refresh_status();
+            self.refresh_remotes();
+            self.resolve_github_remote();
+        }
+        // If user is on a repo panel, stay; otherwise leave as-is.
+        if matches!(
+            self.panel,
+            Panel::Home | Panel::Clone | Panel::Browse | Panel::Credentials | Panel::Profile
+                | Panel::Settings | Panel::AppLog
+        ) {
+            self.panel = Panel::Status;
+        }
+        self.set_status(format!("Switched to {}", tab.name));
+    }
+
     fn try_open_path(&mut self, path: PathBuf) -> bool {
         match OpenRepo::open(&path) {
             Ok(repo) => {
                 self.prefs.remember_repo(&repo.path.display().to_string());
-                self.repo = Some(repo);
                 self.error_msg.clear();
+                // If already open, just switch to that tab (last looked-at).
+                if let Some(i) = self.open_tabs.iter().position(|t| t.path == repo.path) {
+                    self.activate_tab(i);
+                    self.panel = Panel::Status;
+                    self.set_status(format!("Switched to {}", repo.name));
+                    return true;
+                }
+                self.stash_active_session();
+                self.open_tabs.push(repo.clone());
+                let idx = self.open_tabs.len() - 1;
+                self.active_tab = Some(idx);
+                self.repo = Some(repo.clone());
+                self.clear_active_workspace();
                 self.fm_rel = PathBuf::new();
                 self.fm_selected.clear();
                 self.fm_preview.clear();
                 self.invalidate_git_cache();
-                self.issues_loaded = false;
-                self.pulls_loaded = false;
-                self.actions_loaded = false;
-                self.releases_loaded = false;
                 self.refresh_status();
                 self.refresh_remotes();
                 self.resolve_github_remote();
+                // Seed session cache
+                let session = self.capture_session();
+                self.tab_sessions.insert(repo.path.clone(), session);
                 self.panel = Panel::Status;
                 self.set_status(format!("Opened {}", path.display()));
                 true
@@ -306,33 +587,42 @@ impl QuickGitApp {
         }
     }
 
-    fn close_repo(&mut self) {
+    /// Close the active tab (or a specific index).
+    fn close_tab_at(&mut self, idx: usize) {
+        if idx >= self.open_tabs.len() {
+            return;
+        }
+        let closed = self.open_tabs.remove(idx);
+        self.tab_sessions.remove(&closed.path);
+        if self.open_tabs.is_empty() {
+            self.active_tab = None;
+            self.repo = None;
+            self.clear_active_workspace();
+            self.panel = Panel::Home;
+            self.set_status(format!("Closed {}", closed.name));
+            return;
+        }
+        // Choose new active: prefer neighbour to the right, else left.
+        let new_idx = if idx >= self.open_tabs.len() {
+            self.open_tabs.len() - 1
+        } else {
+            idx
+        };
+        self.active_tab = None; // force activate_tab to load
         self.repo = None;
-        self.status = None;
-        self.branches.clear();
-        self.commits.clear();
-        self.remotes.clear();
-        self.tags.clear();
-        self.stashes.clear();
-        self.diff_text.clear();
-        self.fm_rel = PathBuf::new();
-        self.fm_entries.clear();
-        self.fm_selected.clear();
-        self.fm_preview.clear();
-        self.gh_owner = None;
-        self.gh_name = None;
-        self.gh_repo_meta = None;
-        self.issues.clear();
-        self.pulls.clear();
-        self.actions.clear();
-        self.releases.clear();
-        self.invalidate_git_cache();
-        self.issues_loaded = false;
-        self.pulls_loaded = false;
-        self.actions_loaded = false;
-        self.releases_loaded = false;
-        self.panel = Panel::Home;
-        self.status_msg = "Repository closed.".into();
+        self.activate_tab(new_idx);
+        self.set_status(format!("Closed {}", closed.name));
+    }
+
+    fn close_repo(&mut self) {
+        if let Some(idx) = self.active_tab {
+            self.close_tab_at(idx);
+        } else {
+            self.repo = None;
+            self.clear_active_workspace();
+            self.panel = Panel::Home;
+            self.status_msg = "Repository closed.".into();
+        }
     }
 
     /// Full refresh — only for open-repo / explicit Refresh, not every panel switch.
@@ -1767,6 +2057,122 @@ impl eframe::App for QuickGitApp {
             }
         });
 
+        // ---- Open-repo tabs (multi-repo) ----
+        if !self.open_tabs.is_empty() {
+            egui::TopBottomPanel::top("repo_tabs")
+                .exact_height(38.0)
+                .frame(
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .fill(if dark {
+                            egui::Color32::from_rgb(14, 16, 20)
+                        } else {
+                            egui::Color32::from_rgb(240, 243, 247)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if dark {
+                                egui::Color32::from_rgb(36, 42, 52)
+                            } else {
+                                egui::Color32::from_rgb(226, 232, 240)
+                            },
+                        )),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            egui::RichText::new("Repos")
+                                .size(11.0)
+                                .color(Self::muted_color(dark)),
+                        );
+                        let tabs = self.open_tabs.clone();
+                        let active = self.active_tab;
+                        let mut activate = None;
+                        let mut close_idx = None;
+                        for (i, tab) in tabs.iter().enumerate() {
+                            let selected = active == Some(i);
+                            let fill = if selected {
+                                if dark {
+                                    egui::Color32::from_rgba_unmultiplied(61, 214, 140, 40)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(15, 140, 90, 30)
+                                }
+                            } else if dark {
+                                egui::Color32::from_rgb(28, 32, 40)
+                            } else {
+                                egui::Color32::from_rgb(255, 255, 255)
+                            };
+                            egui::Frame::none()
+                                .fill(fill)
+                                .rounding(egui::Rounding::same(8.0))
+                                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                                .stroke(if selected {
+                                    egui::Stroke::new(1.0, accent.gamma_multiply(0.6))
+                                } else {
+                                    egui::Stroke::new(
+                                        1.0,
+                                        if dark {
+                                            egui::Color32::from_rgb(45, 52, 64)
+                                        } else {
+                                            egui::Color32::from_rgb(220, 226, 234)
+                                        },
+                                    )
+                                })
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let name = egui::RichText::new(&tab.name).size(13.0);
+                                        let name = if selected {
+                                            name.strong().color(accent)
+                                        } else {
+                                            name
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Label::new(name)
+                                                    .sense(egui::Sense::click()),
+                                            )
+                                            .clicked()
+                                        {
+                                            activate = Some(i);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("×").size(14.0),
+                                                )
+                                                .frame(false)
+                                                .min_size(egui::vec2(18.0, 18.0)),
+                                            )
+                                            .on_hover_text("Close tab")
+                                            .clicked()
+                                        {
+                                            close_idx = Some(i);
+                                        }
+                                    });
+                                });
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("+ Open").size(12.5),
+                                )
+                                .min_size(egui::vec2(0.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            self.open_folder_dialog();
+                        }
+                        if let Some(i) = activate {
+                            self.activate_tab(i);
+                        }
+                        if let Some(i) = close_idx {
+                            self.close_tab_at(i);
+                        }
+                    });
+                });
+        }
+
         egui::SidePanel::left("nav")
             .resizable(true)
             .default_width(200.0)
@@ -1912,7 +2318,9 @@ impl eframe::App for QuickGitApp {
 impl QuickGitApp {
     fn ui_home(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "Home", self.prefs.dark);
-        ui.label("Your local repositories. Open one to work with Status, Branches, Files, and more.");
+        ui.label(
+            "Open several repositories as tabs. The last one you open or select is active in the left sidebar.",
+        );
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
@@ -1926,16 +2334,10 @@ impl QuickGitApp {
                 {
                     match OpenRepo::init(&path) {
                         Ok(repo) => {
-                            self.prefs.remember_repo(&repo.path.display().to_string());
-                            self.repo = Some(repo);
-                            self.fm_rel = PathBuf::new();
-                            self.invalidate_git_cache();
-                            self.refresh_status();
-                            self.refresh_remotes();
-                            self.refresh_fm();
-                            self.fm_loaded = true;
-                            self.panel = Panel::Status;
-                            self.status_msg = format!("Initialized {}", path.display());
+                            let p = repo.path.clone();
+                            self.prefs.remember_repo(&p.display().to_string());
+                            self.try_open_path(p);
+                            self.set_status(format!("Initialized {}", path.display()));
                         }
                         Err(e) => self.error_msg = e.to_string(),
                     }
@@ -1955,8 +2357,32 @@ impl QuickGitApp {
             }
         });
 
+        if !self.open_tabs.is_empty() {
+            ui.add_space(12.0);
+            ui.heading("Open tabs");
+            let tabs = self.open_tabs.clone();
+            let active = self.active_tab;
+            for (i, tab) in tabs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mark = if active == Some(i) { "●" } else { "○" };
+                    ui.label(format!("{mark} {}", tab.name));
+                    ui.label(
+                        egui::RichText::new(tab.path.display().to_string())
+                            .size(11.0)
+                            .color(Self::muted_color(self.prefs.dark)),
+                    );
+                    if ui.button("Focus").clicked() {
+                        self.activate_tab(i);
+                    }
+                    if ui.button("Close").clicked() {
+                        self.close_tab_at(i);
+                    }
+                });
+            }
+        }
+
         ui.add_space(12.0);
-        ui.heading("Repositories");
+        ui.heading("Recent repositories");
         if self.prefs.recent_repos.is_empty() {
             ui.label("(none yet — open, init, or clone a repository)");
         } else {
