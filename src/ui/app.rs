@@ -3087,265 +3087,282 @@ impl QuickGitApp {
         self.ui_hosted_toolbar(ui, "actions");
         ui.separator();
 
-        // ---- Run workflow card ----
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().faint_bg_color)
-            .inner_margin(10.0)
+        // One scroll area for the whole page so Live progress / jobs never clip off-screen.
+        egui::ScrollArea::vertical()
+            .id_salt("actions_page_scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.heading("Run workflow");
-                ui.label(
-                    "Select a workflow with workflow_dispatch, set the branch/ref, fill inputs (e.g. version), then run.",
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Workflow");
-                    let selected_label = self
-                        .workflows
-                        .iter()
-                        .find(|w| Some(w.id) == self.workflow_selected)
-                        .map(|w| w.name.clone())
-                        .unwrap_or_else(|| "(select)".into());
-                    egui::ComboBox::from_id_salt("wf_picker")
-                        .selected_text(selected_label)
-                        .width(280.0)
-                        .show_ui(ui, |ui| {
-                            for w in self.workflows.clone() {
-                                let sel = self.workflow_selected == Some(w.id);
-                                if ui
-                                    .selectable_label(sel, format!("{} ({})", w.name, w.path))
-                                    .clicked()
-                                {
-                                    self.workflow_selected = Some(w.id);
-                                    self.load_workflow_inputs_for_selected();
+                // ---- Run workflow card ----
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.heading("Run workflow");
+                        ui.label(
+                            "Select a workflow with workflow_dispatch, set the branch/ref, fill inputs (e.g. version), then run.",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Workflow");
+                            let selected_label = self
+                                .workflows
+                                .iter()
+                                .find(|w| Some(w.id) == self.workflow_selected)
+                                .map(|w| w.name.clone())
+                                .unwrap_or_else(|| "(select)".into());
+                            egui::ComboBox::from_id_salt("wf_picker")
+                                .selected_text(selected_label)
+                                .width(280.0)
+                                .show_ui(ui, |ui| {
+                                    for w in self.workflows.clone() {
+                                        let sel = self.workflow_selected == Some(w.id);
+                                        if ui
+                                            .selectable_label(
+                                                sel,
+                                                format!("{} ({})", w.name, w.path),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.workflow_selected = Some(w.id);
+                                            self.load_workflow_inputs_for_selected();
+                                        }
+                                    }
+                                });
+                            if ui.button("Load inputs").clicked() {
+                                self.load_workflow_inputs_for_selected();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Ref (branch / tag)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.workflow_ref)
+                                    .desired_width(200.0)
+                                    .hint_text("main"),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label("Workflow inputs (name → value)");
+                        if self.workflow_inputs.is_empty() {
+                            ui.label(
+                                "No inputs yet — pick a workflow or add a field (e.g. version).",
+                            );
+                        }
+                        let mut remove_idx = None;
+                        for (i, (k, v)) in self.workflow_inputs.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(k)
+                                        .desired_width(140.0)
+                                        .hint_text("input name"),
+                                );
+                                ui.label("=");
+                                ui.add(
+                                    egui::TextEdit::singleline(v)
+                                        .desired_width(220.0)
+                                        .hint_text("value (e.g. 1.2.3)"),
+                                );
+                                if ui.small_button("×").clicked() {
+                                    remove_idx = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove_idx {
+                            self.workflow_inputs.remove(i);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("+ Add input").clicked() {
+                                self.workflow_inputs.push((String::new(), String::new()));
+                            }
+                            if ui.button("▶ Run workflow").clicked() {
+                                let (Some(o), Some(n), Some(client)) = (
+                                    self.gh_owner.clone(),
+                                    self.gh_name.clone(),
+                                    self.github_client(),
+                                ) else {
+                                    self.set_error("GitHub remote or login required.");
+                                    return;
+                                };
+                                let Some(wid) = self.workflow_selected else {
+                                    self.set_error("Select a workflow.");
+                                    return;
+                                };
+                                let inputs = self.workflow_inputs.clone();
+                                self.app_log_push(format!(
+                                    "Dispatching workflow {wid} on ref {} with {} input(s)",
+                                    self.workflow_ref,
+                                    inputs.len()
+                                ));
+                                match client.dispatch_workflow(
+                                    &o,
+                                    &n,
+                                    wid,
+                                    &self.workflow_ref,
+                                    &inputs,
+                                ) {
+                                    Ok(()) => {
+                                        self.set_status(
+                                            "Workflow dispatched. Watching newest runs…"
+                                                .to_string(),
+                                        );
+                                        self.load_actions();
+                                        if let Some(run) = self.actions.iter().find(|r| {
+                                            matches!(
+                                                r.status.as_deref(),
+                                                Some(
+                                                    "queued"
+                                                        | "in_progress"
+                                                        | "waiting"
+                                                        | "requested"
+                                                )
+                                            )
+                                        }) {
+                                            self.watched_run_id = Some(run.id);
+                                            self.watched_run = Some(run.clone());
+                                            self.watched_jobs.clear();
+                                            self.watch_last_poll = None;
+                                        }
+                                    }
+                                    Err(e) => self.set_error(format!(
+                                        "Dispatch failed (need workflow_dispatch + actions:write): {e}"
+                                    )),
                                 }
                             }
                         });
-                    if ui.button("Load inputs").clicked() {
-                        self.load_workflow_inputs_for_selected();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Ref (branch / tag)");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.workflow_ref)
-                            .desired_width(200.0)
-                            .hint_text("main"),
-                    );
-                });
-                ui.add_space(4.0);
-                ui.label("Workflow inputs (name → value)");
-                if self.workflow_inputs.is_empty() {
-                    ui.label("No inputs yet — pick a workflow or add a field (e.g. version).");
-                }
-                let mut remove_idx = None;
-                for (i, (k, v)) in self.workflow_inputs.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(k)
-                                .desired_width(140.0)
-                                .hint_text("input name"),
-                        );
-                        ui.label("=");
-                        ui.add(
-                            egui::TextEdit::singleline(v)
-                                .desired_width(220.0)
-                                .hint_text("value (e.g. 1.2.3)"),
-                        );
-                        if ui.small_button("×").clicked() {
-                            remove_idx = Some(i);
-                        }
                     });
+
+                ui.add_space(8.0);
+
+                // ---- Live progress ----
+                if self.watched_run.is_some() {
+                    egui::Frame::group(ui.style())
+                        .fill(egui::Color32::from_rgb(30, 40, 50))
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.heading("Live progress");
+                            let watched = self.watched_run.clone();
+                            if let Some(run) = watched {
+                                let status =
+                                    run.status.clone().unwrap_or_else(|| "unknown".into());
+                                let conclusion =
+                                    run.conclusion.clone().unwrap_or_else(|| "—".into());
+                                let run_label =
+                                    format!("Run #{}", run.run_number.unwrap_or(run.id));
+                                let title = run.display_title.clone();
+                                let html_url = run.html_url.clone();
+                                ui.horizontal(|ui| {
+                                    ui.strong(&run_label);
+                                    ui.label(&status);
+                                    ui.label(&conclusion);
+                                });
+                                if let Some(t) = title {
+                                    ui.label(t);
+                                }
+                                let total = self.watched_jobs.len().max(1) as f32;
+                                let done = self
+                                    .watched_jobs
+                                    .iter()
+                                    .filter(|j| j.status.as_deref() == Some("completed"))
+                                    .count() as f32;
+                                let frac = if status == "completed" {
+                                    1.0
+                                } else {
+                                    (done / total).clamp(0.0, 0.99)
+                                };
+                                let animate = status != "completed";
+                                let bar = egui::ProgressBar::new(frac)
+                                    .show_percentage()
+                                    .animate(animate);
+                                ui.add(bar);
+                                ui.horizontal(|ui| {
+                                    if ui.link("Open on GitHub").clicked() {
+                                        let _ = open::that(&html_url);
+                                    }
+                                    if ui.button("Stop watching").clicked() {
+                                        self.watched_run_id = None;
+                                        self.watched_run = None;
+                                        self.watched_jobs.clear();
+                                    }
+                                    if ui.button("↻ Poll now").clicked() {
+                                        self.watch_last_poll = None;
+                                    }
+                                });
+                            }
+                            ui.separator();
+                            ui.label("Jobs / steps");
+                            let jobs = self.watched_jobs.clone();
+                            for job in &jobs {
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.strong(&job.name);
+                                        ui.label(job.status.as_deref().unwrap_or("?"));
+                                        ui.label(job.conclusion.as_deref().unwrap_or(""));
+                                    });
+                                    if let Some(steps) = &job.steps {
+                                        for s in steps {
+                                            let mark = match s.conclusion.as_deref() {
+                                                Some("success") => "✓",
+                                                Some("failure") => "✗",
+                                                Some("skipped") => "–",
+                                                _ => match s.status.as_deref() {
+                                                    Some("in_progress") => "…",
+                                                    Some("completed") => "✓",
+                                                    _ => "·",
+                                                },
+                                            };
+                                            ui.label(format!("  {mark} {}", s.name));
+                                        }
+                                    }
+                                });
+                            }
+                            if jobs.is_empty() {
+                                ui.label("Waiting for job details…");
+                            }
+                        });
+                    ui.add_space(8.0);
                 }
-                if let Some(i) = remove_idx {
-                    self.workflow_inputs.remove(i);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("+ Add input").clicked() {
-                        self.workflow_inputs.push((String::new(), String::new()));
-                    }
-                    if ui.button("▶ Run workflow").clicked() {
-                        let (Some(o), Some(n), Some(client)) = (
-                            self.gh_owner.clone(),
-                            self.gh_name.clone(),
-                            self.github_client(),
-                        ) else {
-                            self.set_error("GitHub remote or login required.");
-                            return;
-                        };
-                        let Some(wid) = self.workflow_selected else {
-                            self.set_error("Select a workflow.");
-                            return;
-                        };
-                        let inputs = self.workflow_inputs.clone();
-                        self.app_log_push(format!(
-                            "Dispatching workflow {wid} on ref {} with {} input(s)",
-                            self.workflow_ref,
-                            inputs.len()
-                        ));
-                        match client.dispatch_workflow(
-                            &o,
-                            &n,
-                            wid,
-                            &self.workflow_ref,
-                            &inputs,
-                        ) {
-                            Ok(()) => {
-                                self.set_status(
-                                    "Workflow dispatched. Watching newest runs…".to_string(),
-                                );
-                                self.load_actions();
-                                // Try to watch the most recent queued/in_progress run
-                                if let Some(run) = self.actions.iter().find(|r| {
-                                    matches!(
-                                        r.status.as_deref(),
-                                        Some("queued" | "in_progress" | "waiting" | "requested")
-                                    )
-                                }) {
-                                    self.watched_run_id = Some(run.id);
-                                    self.watched_run = Some(run.clone());
+
+                ui.separator();
+                ui.label("Recent runs");
+                if self.actions.is_empty() {
+                    ui.label("(no workflow runs)");
+                } else {
+                    for r in self.actions.clone() {
+                        ui.group(|ui| {
+                            let title = r
+                                .display_title
+                                .clone()
+                                .or_else(|| r.name.clone())
+                                .unwrap_or_else(|| format!("run {}", r.id));
+                            ui.horizontal(|ui| {
+                                ui.strong(title);
+                                if let Some(n) = r.run_number {
+                                    ui.label(format!("#{n}"));
+                                }
+                                if let Some(s) = &r.status {
+                                    ui.label(s);
+                                }
+                                if let Some(c) = &r.conclusion {
+                                    ui.label(c);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Open").clicked() {
+                                    let _ = open::that(&r.html_url);
+                                }
+                                if ui.small_button("Watch progress").clicked() {
+                                    self.watched_run_id = Some(r.id);
+                                    self.watched_run = Some(r.clone());
                                     self.watched_jobs.clear();
                                     self.watch_last_poll = None;
-                                }
-                            }
-                            Err(e) => self.set_error(format!(
-                                "Dispatch failed (need workflow_dispatch + actions:write): {e}"
-                            )),
-                        }
-                    }
-                });
-            });
-
-        ui.add_space(8.0);
-
-        // ---- Live progress ----
-        if self.watched_run.is_some() {
-            egui::Frame::group(ui.style())
-                .fill(egui::Color32::from_rgb(30, 40, 50))
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.heading("Live progress");
-                    // Clone fields so UI closures can mutate self without conflicting borrows.
-                    let watched = self.watched_run.clone();
-                    if let Some(run) = watched {
-                        let status = run.status.clone().unwrap_or_else(|| "unknown".into());
-                        let conclusion = run.conclusion.clone().unwrap_or_else(|| "—".into());
-                        let run_label = format!("Run #{}", run.run_number.unwrap_or(run.id));
-                        let title = run.display_title.clone();
-                        let html_url = run.html_url.clone();
-                        ui.horizontal(|ui| {
-                            ui.strong(&run_label);
-                            ui.label(&status);
-                            ui.label(&conclusion);
-                        });
-                        if let Some(t) = title {
-                            ui.label(t);
-                        }
-                        let total = self.watched_jobs.len().max(1) as f32;
-                        let done = self
-                            .watched_jobs
-                            .iter()
-                            .filter(|j| j.status.as_deref() == Some("completed"))
-                            .count() as f32;
-                        let frac = if status == "completed" {
-                            1.0
-                        } else {
-                            (done / total).clamp(0.0, 0.99)
-                        };
-                        let animate = status != "completed";
-                        let bar = egui::ProgressBar::new(frac)
-                            .show_percentage()
-                            .animate(animate);
-                        ui.add(bar);
-                        ui.horizontal(|ui| {
-                            if ui.link("Open on GitHub").clicked() {
-                                let _ = open::that(&html_url);
-                            }
-                            if ui.button("Stop watching").clicked() {
-                                self.watched_run_id = None;
-                                self.watched_run = None;
-                                self.watched_jobs.clear();
-                            }
-                            if ui.button("↻ Poll now").clicked() {
-                                self.watch_last_poll = None;
-                            }
-                        });
-                    }
-                    ui.separator();
-                    ui.label("Jobs / steps");
-                    for job in &self.watched_jobs {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&job.name);
-                                ui.label(job.status.as_deref().unwrap_or("?"));
-                                ui.label(job.conclusion.as_deref().unwrap_or(""));
-                            });
-                            if let Some(steps) = &job.steps {
-                                for s in steps {
-                                    let mark = match s.conclusion.as_deref() {
-                                        Some("success") => "✓",
-                                        Some("failure") => "✗",
-                                        Some("skipped") => "–",
-                                        _ => match s.status.as_deref() {
-                                            Some("in_progress") => "…",
-                                            Some("completed") => "✓",
-                                            _ => "·",
-                                        },
-                                    };
-                                    ui.label(format!(
-                                        "  {mark} {}",
-                                        s.name
+                                    self.app_log_push(format!(
+                                        "Watching workflow run {}",
+                                        r.id
                                     ));
                                 }
-                            }
+                            });
                         });
                     }
-                    if self.watched_jobs.is_empty() {
-                        ui.label("Waiting for job details…");
-                    }
-                });
-            ui.add_space(8.0);
-        }
-
-        ui.separator();
-        ui.label("Recent runs");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.actions.is_empty() {
-                ui.label("(no workflow runs)");
-                return;
-            }
-            for r in self.actions.clone() {
-                ui.group(|ui| {
-                    let title = r
-                        .display_title
-                        .clone()
-                        .or_else(|| r.name.clone())
-                        .unwrap_or_else(|| format!("run {}", r.id));
-                    ui.horizontal(|ui| {
-                        ui.strong(title);
-                        if let Some(n) = r.run_number {
-                            ui.label(format!("#{n}"));
-                        }
-                        if let Some(s) = &r.status {
-                            ui.label(s);
-                        }
-                        if let Some(c) = &r.conclusion {
-                            ui.label(c);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Open").clicked() {
-                            let _ = open::that(&r.html_url);
-                        }
-                        if ui.small_button("Watch progress").clicked() {
-                            self.watched_run_id = Some(r.id);
-                            self.watched_run = Some(r.clone());
-                            self.watched_jobs.clear();
-                            self.watch_last_poll = None;
-                            self.app_log_push(format!("Watching workflow run {}", r.id));
-                        }
-                    });
-                });
-            }
-        });
+                }
+            });
     }
 
     fn ui_releases(&mut self, ui: &mut egui::Ui) {
