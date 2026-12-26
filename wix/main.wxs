@@ -3,9 +3,8 @@
   InstallerVersion must stay an integer (200+). Product Version is the app semver.
   Do not run a blind s/Version=/ replace — it corrupts InstallerVersion.
 
-  Per-machine x64 install only (EXE + system PATH). No Start Menu/Desktop
-  shortcuts — those mix user-profile dirs with Program Files and trip ICE38/57.
-  Users launch from PATH or Program Files\QuickGitRust.
+  Per-machine x64 install (EXE + system PATH + Start Menu + Desktop shortcuts).
+  Shortcut components use HKLM registry KeyPaths so ICE38/ICE57 stay clean.
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -82,6 +81,51 @@
           </Component>
         </Directory>
       </Directory>
+
+      <!-- Start Menu shortcut (all users) -->
+      <Directory Id='ProgramMenuFolder'>
+        <Directory Id='ApplicationProgramsFolder' Name='QuickGitRust'>
+          <Component Id='StartMenuShortcut'
+                     Guid='C3D4E5F6-A7B8-9012-CDEF-123456789012'
+                     Win64='yes'>
+            <Shortcut Id='StartMenuShortcut'
+                      Name='QuickGitRust'
+                      Description='QuickGitRust — native Git client'
+                      Target='[INSTALLDIR]quickgit-rust.exe'
+                      WorkingDirectory='INSTALLDIR'
+                      Icon='AppIcon' />
+            <RemoveFolder Id='RemoveApplicationProgramsFolder'
+                          Directory='ApplicationProgramsFolder'
+                          On='uninstall' />
+            <RegistryValue Root='HKLM'
+                           Key='Software\QuickGitNEXT\QuickGitRust'
+                           Name='StartMenuShortcut'
+                           Type='integer'
+                           Value='1'
+                           KeyPath='yes' />
+          </Component>
+        </Directory>
+      </Directory>
+
+      <!-- Desktop shortcut (all users) -->
+      <Directory Id='DesktopFolder' Name='Desktop'>
+        <Component Id='DesktopShortcut'
+                   Guid='D4E5F6A7-B8C9-0123-DEF0-234567890123'
+                   Win64='yes'>
+          <Shortcut Id='DesktopShortcut'
+                    Name='QuickGitRust'
+                    Description='QuickGitRust — native Git client'
+                    Target='[INSTALLDIR]quickgit-rust.exe'
+                    WorkingDirectory='INSTALLDIR'
+                    Icon='AppIcon' />
+          <RegistryValue Root='HKLM'
+                         Key='Software\QuickGitNEXT\QuickGitRust'
+                         Name='DesktopShortcut'
+                         Type='integer'
+                         Value='1'
+                         KeyPath='yes' />
+        </Component>
+      </Directory>
     </Directory>
   </Fragment>
 
@@ -89,6 +133,8 @@
     <ComponentGroup Id='ProductComponents'>
       <ComponentRef Id='MainExecutable' />
       <ComponentRef Id='MachinePath' />
+      <ComponentRef Id='StartMenuShortcut' />
+      <ComponentRef Id='DesktopShortcut' />
     </ComponentGroup>
   </Fragment>
 </Wix>

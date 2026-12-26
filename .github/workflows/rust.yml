@@ -12,8 +12,7 @@ env:
 
 jobs:
   # Required gate: Linux + Windows only.
-  # macOS hosted runners are often stuck in "Queued" on free/public repos
-  # (limited capacity). Keep macOS as a separate optional job below.
+  # Package builds (deb/rpm/AppImage/MSI) live in package.yml.
   build-test:
     name: build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -66,32 +65,6 @@ jobs:
           path: |
             target/release/quickgit-rust
             target/release/quickgit-rust.exe
-          if-no-files-found: warn
-
-  # Optional: does not block package-linux or required checks.
-  # continue-on-error so a long queue / cancelled macOS job never fails the workflow.
-  build-macos:
-    name: build & test (macos, optional)
-    runs-on: macos-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-features
-      - run: cargo build --release
-      - name: smoke CLI
-        run: |
-          ./target/release/quickgit-rust about
-          ./target/release/quickgit-rust --help
-      - uses: actions/upload-artifact@v4
-        with:
-          name: quickgit-rust-macos-latest
-          path: target/release/quickgit-rust
           if-no-files-found: warn
 
   package-linux:

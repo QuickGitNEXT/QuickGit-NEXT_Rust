@@ -13,6 +13,8 @@ cargo wix --nocapture
 
 The product name is **QuickGitRust**. Output lands under `target/wix/`.
 
+The installer is per-machine (x64), adds `quickgit-rust.exe` to the system PATH, and creates **Start Menu** and **Desktop** shortcuts for all users.
+
 ## Troubleshooting: MSI “does nothing”
 
 1. **Accept the UAC prompt** — the installer is per-machine and needs admin rights.
@@ -24,3 +26,4 @@ The product name is **QuickGitRust**. Output lands under `target/wix/`.
    ```
    Then open `install.log` for the failure reason.
 5. Confirm you are on **64-bit Windows**; this MSI is `Platform=x64`.
+6. After install, look for **QuickGitRust** in the Start Menu or on the Desktop. You can also run `quickgit-rust` from any terminal (PATH is updated for new sessions).
