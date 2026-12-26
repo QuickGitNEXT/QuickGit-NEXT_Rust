@@ -1,0 +1,38 @@
+# Copy to QuickGit-NEXT/.github/workflows/quickgit-rust.yml if nesting this crate.
+name: QuickGitRust
+
+on:
+  push:
+    paths: ["QuickGitRust/**", ".github/workflows/quickgit-rust.yml"]
+  pull_request:
+    paths: ["QuickGitRust/**", ".github/workflows/quickgit-rust.yml"]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: QuickGitRust
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config cmake
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: QuickGitRust
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quickgit-rust-linux
+          path: QuickGitRust/target/release/quickgit-rust
