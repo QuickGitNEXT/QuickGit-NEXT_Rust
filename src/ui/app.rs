@@ -137,6 +137,21 @@ pub struct QuickGitApp {
     workflow_inputs: Vec<(String, String)>,
     // in-app log ring buffer
     app_log: Vec<String>,
+    // Cache flags — avoid re-running git/API work on every panel switch
+    status_loaded: bool,
+    branches_loaded: bool,
+    commits_loaded: bool,
+    remotes_loaded: bool,
+    tags_loaded: bool,
+    stash_loaded: bool,
+    diff_loaded: bool,
+    fm_loaded: bool,
+    issues_loaded: bool,
+    pulls_loaded: bool,
+    actions_loaded: bool,
+    releases_loaded: bool,
+    profile_loaded: bool,
+    browse_loaded: bool,
 }
 
 impl Default for QuickGitApp {
@@ -214,6 +229,20 @@ impl Default for QuickGitApp {
             watched_jobs: Vec::new(),
             workflow_inputs: Vec::new(),
             app_log: Vec::new(),
+            status_loaded: false,
+            branches_loaded: false,
+            commits_loaded: false,
+            remotes_loaded: false,
+            tags_loaded: false,
+            stash_loaded: false,
+            diff_loaded: false,
+            fm_loaded: false,
+            issues_loaded: false,
+            pulls_loaded: false,
+            actions_loaded: false,
+            releases_loaded: false,
+            profile_loaded: false,
+            browse_loaded: false,
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -238,8 +267,13 @@ impl QuickGitApp {
                 self.fm_rel = PathBuf::new();
                 self.fm_selected.clear();
                 self.fm_preview.clear();
-                self.refresh_all();
-                self.refresh_fm();
+                self.invalidate_git_cache();
+                self.issues_loaded = false;
+                self.pulls_loaded = false;
+                self.actions_loaded = false;
+                self.releases_loaded = false;
+                self.refresh_status();
+                self.refresh_remotes();
                 self.resolve_github_remote();
                 self.panel = Panel::Status;
                 self.set_status(format!("Opened {}", path.display()));
@@ -272,42 +306,166 @@ impl QuickGitApp {
         self.pulls.clear();
         self.actions.clear();
         self.releases.clear();
+        self.invalidate_git_cache();
+        self.issues_loaded = false;
+        self.pulls_loaded = false;
+        self.actions_loaded = false;
+        self.releases_loaded = false;
         self.panel = Panel::Home;
         self.status_msg = "Repository closed.".into();
     }
 
+    /// Full refresh — only for open-repo / explicit Refresh, not every panel switch.
     fn refresh_all(&mut self) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        match StatusService::snapshot(&repo) {
-            Ok(s) => self.status = Some(s),
-            Err(e) => self.error_msg = e.to_string(),
+        self.refresh_status();
+        self.refresh_branches();
+        self.refresh_log();
+        self.refresh_remotes();
+        self.refresh_tags();
+        self.refresh_stash();
+        self.refresh_diff();
+    }
+
+    fn refresh_status(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match StatusService::snapshot(repo) {
+            Ok(s) => {
+                self.status = Some(s);
+                self.status_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match BranchService::list(&repo, true) {
-            Ok(b) => self.branches = b,
-            Err(e) => self.error_msg = e.to_string(),
+    }
+
+    fn refresh_branches(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match BranchService::list(repo, true) {
+            Ok(b) => {
+                self.branches = b;
+                self.branches_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match HistoryService::log(&repo, self.log_limit) {
-            Ok(c) => self.commits = c,
-            Err(e) => self.error_msg = e.to_string(),
+    }
+
+    fn refresh_log(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match HistoryService::log(repo, self.log_limit) {
+            Ok(c) => {
+                self.commits = c;
+                self.commits_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match RemoteService::list(&repo) {
-            Ok(r) => self.remotes = r,
-            Err(e) => self.error_msg = e.to_string(),
+    }
+
+    fn refresh_remotes(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match RemoteService::list(repo) {
+            Ok(r) => {
+                self.remotes = r;
+                self.remotes_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match TagService::list(&repo) {
-            Ok(t) => self.tags = t,
-            Err(e) => self.error_msg = e.to_string(),
+    }
+
+    fn refresh_tags(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match TagService::list(repo) {
+            Ok(t) => {
+                self.tags = t;
+                self.tags_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match StashService::list(&repo) {
-            Ok(s) => self.stashes = s,
-            Err(e) => self.error_msg = e.to_string(),
+    }
+
+    fn refresh_stash(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match StashService::list(repo) {
+            Ok(s) => {
+                self.stashes = s;
+                self.stash_loaded = true;
+            }
+            Err(e) => self.set_error(e.to_string()),
         }
-        match DiffService::workdir(&repo) {
-            Ok(d) => self.diff_text = d,
-            Err(e) => self.diff_text = format!("(diff error: {e})"),
+    }
+
+    fn refresh_diff(&mut self) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        match DiffService::workdir(repo) {
+            Ok(d) => {
+                self.diff_text = d;
+                self.diff_loaded = true;
+            }
+            Err(e) => {
+                self.diff_text = format!("(diff error: {e})");
+                self.diff_loaded = true;
+            }
         }
+    }
+
+    /// Lightweight refresh after stage/commit — status + diff only.
+    fn refresh_after_worktree_change(&mut self) {
+        self.refresh_status();
+        self.refresh_diff();
+    }
+
+    /// Ensure panel data exists without re-fetching when already loaded.
+    fn ensure_panel_data(&mut self, panel: Panel) {
+        match panel {
+            Panel::Status if !self.status_loaded => self.refresh_status(),
+            Panel::Branches if !self.branches_loaded => self.refresh_branches(),
+            Panel::Log if !self.commits_loaded => self.refresh_log(),
+            Panel::Diff if !self.diff_loaded => self.refresh_diff(),
+            Panel::Remotes if !self.remotes_loaded => self.refresh_remotes(),
+            Panel::Tags if !self.tags_loaded => self.refresh_tags(),
+            Panel::Stash if !self.stash_loaded => self.refresh_stash(),
+            Panel::Files if !self.fm_loaded => {
+                self.refresh_fm();
+                self.fm_loaded = true;
+            }
+            Panel::Issues if !self.issues_loaded => {
+                self.load_issues();
+                self.issues_loaded = true;
+            }
+            Panel::Pulls if !self.pulls_loaded => {
+                self.load_pulls();
+                self.pulls_loaded = true;
+            }
+            Panel::Actions if !self.actions_loaded => {
+                self.load_actions();
+                self.actions_loaded = true;
+            }
+            Panel::Releases if !self.releases_loaded => {
+                self.load_releases();
+                self.releases_loaded = true;
+            }
+            Panel::Browse if self.prefs.is_github_logged_in() && !self.browse_loaded => {
+                if self.browse_orgs.is_empty() {
+                    self.load_orgs();
+                }
+                self.load_browse_repos();
+                self.browse_loaded = true;
+            }
+            Panel::Profile if self.prefs.is_github_logged_in() && !self.profile_loaded => {
+                self.load_profile();
+                self.profile_loaded = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn invalidate_git_cache(&mut self) {
+        self.status_loaded = false;
+        self.branches_loaded = false;
+        self.commits_loaded = false;
+        self.remotes_loaded = false;
+        self.tags_loaded = false;
+        self.stash_loaded = false;
+        self.diff_loaded = false;
+        self.fm_loaded = false;
     }
 
     fn open_folder_dialog(&mut self) {
@@ -755,7 +913,7 @@ impl QuickGitApp {
                             );
                             self.error_msg.clear();
                             self.refresh_fm();
-                            self.refresh_all();
+                            self.refresh_after_worktree_change();
                         }
                         Err(e) => self.error_msg = e,
                     }
@@ -770,7 +928,7 @@ impl QuickGitApp {
                             format!("Overwrote {} with {}", target.display(), src.display());
                         self.error_msg.clear();
                         self.fm_load_preview(target);
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -815,7 +973,7 @@ impl QuickGitApp {
                 self.error_msg = errors.join("; ");
             }
             self.refresh_fm();
-            self.refresh_all();
+            self.refresh_after_worktree_change();
             let _ = (only_files, only_dirs);
         }
     }
@@ -838,7 +996,7 @@ impl QuickGitApp {
                     self.status_msg = format!("Imported {}", dest.display());
                     self.error_msg.clear();
                     self.refresh_fm();
-                    self.refresh_all();
+                    self.refresh_after_worktree_change();
                 }
                 Err(e) => self.error_msg = e.to_string(),
             }
@@ -863,7 +1021,7 @@ impl QuickGitApp {
                     self.status_msg = format!("Imported folder {}", dest.display());
                     self.error_msg.clear();
                     self.refresh_fm();
-                    self.refresh_all();
+                    self.refresh_after_worktree_change();
                 }
                 Err(e) => self.error_msg = e,
             }
@@ -899,7 +1057,7 @@ impl QuickGitApp {
         self.fm_selected.clear();
         self.fm_preview.clear();
         self.refresh_fm();
-        self.refresh_all();
+        self.refresh_after_worktree_change();
     }
 }
 
@@ -981,11 +1139,18 @@ impl eframe::App for QuickGitApp {
                     self.open_folder_dialog();
                 }
                 if has_repo && ui.button("Refresh").clicked() {
+                    self.invalidate_git_cache();
+                    self.issues_loaded = false;
+                    self.pulls_loaded = false;
+                    self.actions_loaded = false;
+                    self.releases_loaded = false;
                     self.refresh_all();
                     if self.panel == Panel::Files {
                         self.refresh_fm();
+                        self.fm_loaded = true;
                     }
-                    self.status_msg = "Refreshed.".into();
+                    self.ensure_panel_data(self.panel);
+                    self.set_status("Refreshed.");
                 }
                 if has_repo {
                     if let Some(repo) = &self.repo {
@@ -1054,17 +1219,7 @@ impl eframe::App for QuickGitApp {
                     let selected = self.panel == panel;
                     if ui.selectable_label(selected, label).clicked() {
                         self.panel = panel;
-                        if panel == Panel::Browse && self.prefs.is_github_logged_in() {
-                            if self.browse_orgs.is_empty() {
-                                self.load_orgs();
-                            }
-                            if self.browse_repos.is_empty() {
-                                self.load_browse_repos();
-                            }
-                        }
-                        if panel == Panel::Profile && self.prefs.is_github_logged_in() {
-                            self.load_profile();
-                        }
+                        self.ensure_panel_data(panel);
                     }
                 }
 
@@ -1094,24 +1249,8 @@ impl eframe::App for QuickGitApp {
                         let selected = self.panel == panel;
                         if ui.selectable_label(selected, label).clicked() {
                             self.panel = panel;
-                            if panel == Panel::Files {
-                                self.refresh_fm();
-                            } else if panel == Panel::Issues {
-                                self.hosted_page = 1;
-                                self.load_issues();
-                            } else if panel == Panel::Pulls {
-                                self.hosted_page = 1;
-                                self.load_pulls();
-                            } else if panel == Panel::Actions {
-                                self.hosted_page = 1;
-                                self.load_actions();
-                            } else if panel == Panel::Releases {
-                                self.hosted_page = 1;
-                                self.load_releases();
-                            } else if panel == Panel::Wiki {
-                            } else {
-                                self.refresh_all();
-                            }
+                            // Instant switch: only fetch if this panel has no cached data yet.
+                            self.ensure_panel_data(panel);
                         }
                     }
                 } else {
@@ -1180,8 +1319,11 @@ impl QuickGitApp {
                             self.prefs.remember_repo(&repo.path.display().to_string());
                             self.repo = Some(repo);
                             self.fm_rel = PathBuf::new();
-                            self.refresh_all();
+                            self.invalidate_git_cache();
+                            self.refresh_status();
+                            self.refresh_remotes();
                             self.refresh_fm();
+                            self.fm_loaded = true;
                             self.panel = Panel::Status;
                             self.status_msg = format!("Initialized {}", path.display());
                         }
@@ -1671,7 +1813,7 @@ impl QuickGitApp {
                     Ok(msg) => {
                         self.status_msg = msg;
                         self.error_msg.clear();
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -1685,7 +1827,7 @@ impl QuickGitApp {
                     Ok(()) => {
                         self.status_msg = format!("Pushed to {remote_name}.");
                         self.error_msg.clear();
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -1699,14 +1841,14 @@ impl QuickGitApp {
                     Ok(()) => {
                         self.status_msg = format!("Fetched {remote_name}.");
                         self.error_msg.clear();
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
             }
             ui.separator();
             if ui.button("Refresh").clicked() {
-                self.refresh_all();
+                self.refresh_after_worktree_change();
             }
         });
 
@@ -1734,7 +1876,7 @@ impl QuickGitApp {
                                 match CommitService::stage_paths(&repo, &[&e.path]) {
                                     Ok(()) => {
                                         self.status_msg = format!("Staged {}", e.path);
-                                        self.refresh_all();
+                                        self.refresh_after_worktree_change();
                                     }
                                     Err(err) => self.error_msg = err.to_string(),
                                 }
@@ -1743,7 +1885,7 @@ impl QuickGitApp {
                                 match CommitService::unstage_paths(&repo, &[&e.path]) {
                                     Ok(()) => {
                                         self.status_msg = format!("Unstaged {}", e.path);
-                                        self.refresh_all();
+                                        self.refresh_after_worktree_change();
                                     }
                                     Err(err) => self.error_msg = err.to_string(),
                                 }
@@ -1760,7 +1902,7 @@ impl QuickGitApp {
                 match CommitService::stage_all(&repo) {
                     Ok(()) => {
                         self.status_msg = "Staged all.".into();
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -1769,7 +1911,7 @@ impl QuickGitApp {
                 match CommitService::unstage_all(&repo) {
                     Ok(()) => {
                         self.status_msg = "Unstaged all.".into();
-                        self.refresh_all();
+                        self.refresh_after_worktree_change();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -1804,7 +1946,7 @@ impl QuickGitApp {
                     self.status_msg = format!("Committed {id}");
                     self.commit_message.clear();
                     self.error_msg.clear();
-                    self.refresh_all();
+                    self.refresh_after_worktree_change();
                 }
                 Err(e) => self.error_msg = e.to_string(),
             }
@@ -1824,7 +1966,7 @@ impl QuickGitApp {
                     Ok(()) => {
                         self.status_msg = format!("Created {}", self.new_branch_name);
                         self.new_branch_name.clear();
-                        self.refresh_all();
+                        self.refresh_branches(); self.refresh_status();
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
@@ -1841,7 +1983,7 @@ impl QuickGitApp {
                         match BranchService::checkout(&repo, &b.name) {
                             Ok(()) => {
                                 self.status_msg = format!("Checked out {}", b.name);
-                                self.refresh_all();
+                                self.refresh_branches(); self.refresh_status();
                             }
                             Err(e) => self.error_msg = e.to_string(),
                         }
@@ -1862,7 +2004,7 @@ impl QuickGitApp {
             ui.label("Limit");
             ui.add(egui::DragValue::new(&mut self.log_limit).range(5..=500));
             if ui.button("Reload").clicked() {
-                self.refresh_all();
+                self.refresh_log();
             }
         });
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1882,7 +2024,7 @@ impl QuickGitApp {
             return;
         }
         if ui.button("Reload diff").clicked() {
-            self.refresh_all();
+            self.refresh_diff();
         }
         egui::ScrollArea::both().show(ui, |ui| {
             ui.monospace(&self.diff_text);
@@ -1915,7 +2057,7 @@ impl QuickGitApp {
                         ) {
                             Ok(()) => {
                                 self.status_msg = format!("Fetched {}", r.name);
-                                self.refresh_all();
+                                self.refresh_remotes(); self.refresh_status();
                             }
                             Err(e) => self.error_msg = e.to_string(),
                         }
@@ -1924,7 +2066,7 @@ impl QuickGitApp {
                         match RemoteService::pull(&repo, &r.name, token.as_deref()) {
                             Ok(msg) => {
                                 self.status_msg = msg;
-                                self.refresh_all();
+                                self.refresh_remotes(); self.refresh_status();
                             }
                             Err(e) => self.error_msg = e.to_string(),
                         }
@@ -1933,7 +2075,7 @@ impl QuickGitApp {
                         match RemoteService::push(&repo, &r.name, token.as_deref()) {
                             Ok(()) => {
                                 self.status_msg = format!("Pushed to {}", r.name);
-                                self.refresh_all();
+                                self.refresh_remotes(); self.refresh_status();
                             }
                             Err(e) => self.error_msg = e.to_string(),
                         }
@@ -1967,7 +2109,7 @@ impl QuickGitApp {
             match StashService::push(&repo, Some("QuickGitRust stash")) {
                 Ok(()) => {
                     self.status_msg = "Stash saved.".into();
-                    self.refresh_all();
+                    self.refresh_stash();
                 }
                 Err(e) => self.error_msg = e.to_string(),
             }
