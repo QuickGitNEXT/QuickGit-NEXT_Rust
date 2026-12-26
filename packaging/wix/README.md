@@ -12,3 +12,15 @@ cargo wix --nocapture
 ```
 
 The product name is **QuickGitRust**. Output lands under `target/wix/`.
+
+## Troubleshooting: MSI “does nothing”
+
+1. **Accept the UAC prompt** — the installer is per-machine and needs admin rights.
+2. Rebuild with the current `wix/main.wxs` (includes an InstallDir wizard, Start Menu + Desktop shortcuts).
+3. If an older version is installed, uninstall it from **Settings → Apps** first, or install a higher version.
+4. Run from an elevated prompt for logs:
+   ```bat
+   msiexec /i QuickGitRust-*.msi /l*v install.log
+   ```
+   Then open `install.log` for the failure reason.
+5. Confirm you are on **64-bit Windows**; this MSI is `Platform=x64`.
