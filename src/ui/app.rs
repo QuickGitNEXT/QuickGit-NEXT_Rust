@@ -92,6 +92,17 @@ pub struct QuickGitApp {
     fm_entries: Vec<FmEntry>,
     fm_selected: HashSet<PathBuf>,
     fm_preview: String,
+    // In-app code editor
+    file_edit_path: Option<PathBuf>,
+    file_edit_buf: String,
+    file_edit_dirty: bool,
+    // Wiki editor (local clone of *.wiki.git)
+    wiki_dir: Option<PathBuf>,
+    wiki_pages: Vec<String>,
+    wiki_current: Option<String>,
+    wiki_buf: String,
+    wiki_dirty: bool,
+    wiki_new_name: String,
     // GitHub profile
     profile_user: Option<GitHubUser>,
     profile_repos: Vec<GitHubRepo>,
@@ -189,6 +200,15 @@ impl Default for QuickGitApp {
             fm_entries: Vec::new(),
             fm_selected: HashSet::new(),
             fm_preview: String::new(),
+            file_edit_path: None,
+            file_edit_buf: String::new(),
+            file_edit_dirty: false,
+            wiki_dir: None,
+            wiki_pages: Vec::new(),
+            wiki_current: None,
+            wiki_buf: String::new(),
+            wiki_dirty: false,
+            wiki_new_name: String::new(),
             profile_user: None,
             profile_repos: Vec::new(),
             profile_followers: Vec::new(),
@@ -790,6 +810,221 @@ impl QuickGitApp {
 
     fn repo_root(&self) -> Option<PathBuf> {
         self.repo.as_ref().map(|r| r.path.clone())
+    }
+
+    fn file_open_editor(&mut self, path: PathBuf) {
+        match fs::read_to_string(&path) {
+            Ok(s) => {
+                self.file_edit_path = Some(path);
+                self.file_edit_buf = s;
+                self.file_edit_dirty = false;
+                self.app_log_push("Opened file in editor");
+            }
+            Err(e) => {
+                // try binary-ish as lossy
+                match fs::read(&path) {
+                    Ok(bytes) => {
+                        self.file_edit_path = Some(path);
+                        self.file_edit_buf = String::from_utf8_lossy(&bytes).into_owned();
+                        self.file_edit_dirty = false;
+                    }
+                    Err(e2) => self.set_error(format!("Cannot open file: {e} / {e2}")),
+                }
+            }
+        }
+    }
+
+    fn file_save_editor(&mut self) {
+        let Some(path) = self.file_edit_path.clone() else {
+            self.set_error("No file open in editor.");
+            return;
+        };
+        match fs::write(&path, self.file_edit_buf.as_bytes()) {
+            Ok(()) => {
+                self.file_edit_dirty = false;
+                self.set_status(format!("Saved {}", path.display()));
+                self.refresh_after_worktree_change();
+                self.fm_load_preview(&path);
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
+    }
+
+    fn file_create_new(&mut self) {
+        let Some(dir) = self.fm_abs() else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Create new file")
+            .set_directory(&dir)
+            .save_file()
+        {
+            if let Err(e) = fs::write(&path, b"") {
+                self.set_error(e.to_string());
+                return;
+            }
+            self.refresh_fm();
+            self.file_open_editor(path);
+        }
+    }
+
+    fn wiki_local_dir(&self) -> Option<PathBuf> {
+        let o = self.gh_owner.as_ref()?;
+        let n = self.gh_name.as_ref()?;
+        Some(
+            Prefs::config_dir()
+                .join("wikis")
+                .join(format!("{o}_{n}")),
+        )
+    }
+
+    fn wiki_clone_or_open(&mut self) {
+        let (Some(o), Some(n)) = (self.gh_owner.clone(), self.gh_name.clone()) else {
+            self.set_error("No GitHub remote for wiki.");
+            return;
+        };
+        let dest = Prefs::config_dir()
+            .join("wikis")
+            .join(format!("{o}_{n}"));
+        let token = self.token_opt().map(|s| s.to_string());
+        if dest.join(".git").exists() {
+            // pull latest
+            match OpenRepo::open(&dest) {
+                Ok(repo) => {
+                    let _ = RemoteService::pull(&repo, "origin", token.as_deref());
+                    self.wiki_dir = Some(dest);
+                    self.wiki_scan_pages();
+                    self.set_status("Wiki updated (pull).");
+                }
+                Err(e) => self.set_error(e.to_string()),
+            }
+            return;
+        }
+        let url = format!("https://github.com/{o}/{n}.wiki.git");
+        match CloneService::clone(&url, &dest, token.as_deref()) {
+            Ok(()) => {
+                self.wiki_dir = Some(dest);
+                self.wiki_scan_pages();
+                self.set_status("Wiki cloned.");
+            }
+            Err(e) => self.set_error(format!(
+                "Wiki clone failed (repo may have no wiki yet): {e}"
+            )),
+        }
+    }
+
+    fn wiki_scan_pages(&mut self) {
+        self.wiki_pages.clear();
+        let Some(dir) = self.wiki_dir.clone() else {
+            return;
+        };
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("md") {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        self.wiki_pages.push(name.to_string());
+                    }
+                }
+            }
+        }
+        self.wiki_pages.sort();
+    }
+
+    fn wiki_open_page(&mut self, name: &str) {
+        let Some(dir) = self.wiki_dir.clone() else {
+            return;
+        };
+        let path = dir.join(name);
+        match fs::read_to_string(&path) {
+            Ok(s) => {
+                self.wiki_current = Some(name.to_string());
+                self.wiki_buf = s;
+                self.wiki_dirty = false;
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
+    }
+
+    fn wiki_save_page(&mut self) {
+        let (Some(dir), Some(name)) = (self.wiki_dir.clone(), self.wiki_current.clone()) else {
+            self.set_error("No wiki page open.");
+            return;
+        };
+        let path = dir.join(&name);
+        if let Err(e) = fs::write(&path, self.wiki_buf.as_bytes()) {
+            self.set_error(e.to_string());
+            return;
+        }
+        self.wiki_dirty = false;
+        // stage + commit in wiki repo
+        match OpenRepo::open(&dir) {
+            Ok(repo) => {
+                let _ = CommitService::stage_paths(&repo, &[name.as_str()]);
+                let (pref_name, pref_email) = self.prefs.git_identity();
+                let name_o = pref_name
+                    .map(|s| s.to_string())
+                    .or_else(|| self.prefs.github_username.clone());
+                let email_o = pref_email.map(|s| s.to_string()).or_else(|| {
+                    self.prefs
+                        .github_username
+                        .as_ref()
+                        .map(|u| format!("{u}@users.noreply.github.com"))
+                });
+                match CommitService::commit(
+                    &repo,
+                    &format!("Update wiki page {name}"),
+                    name_o.as_deref(),
+                    email_o.as_deref(),
+                ) {
+                    Ok(id) => {
+                        let token = self.token_opt();
+                        match RemoteService::push(&repo, "origin", token) {
+                            Ok(()) => self.set_status(format!(
+                                "Wiki page saved, committed {id}, pushed."
+                            )),
+                            Err(e) => self.set_status(format!(
+                                "Wiki saved & committed {id}, push failed: {e}"
+                            )),
+                        }
+                    }
+                    Err(e) => self.set_status(format!("Wiki file saved; commit failed: {e}")),
+                }
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
+        self.wiki_scan_pages();
+    }
+
+    fn wiki_create_page(&mut self) {
+        let name = self.wiki_new_name.trim().to_string();
+        if name.is_empty() {
+            self.set_error("Page name required.");
+            return;
+        }
+        let filename = if name.ends_with(".md") {
+            name
+        } else {
+            format!("{name}.md")
+        };
+        let Some(dir) = self.wiki_dir.clone() else {
+            self.set_error("Clone the wiki first.");
+            return;
+        };
+        let path = dir.join(&filename);
+        if path.exists() {
+            self.wiki_open_page(&filename);
+            return;
+        }
+        let stub = format!("# {}\n\n", filename.trim_end_matches(".md").replace('-', " "));
+        if let Err(e) = fs::write(&path, stub.as_bytes()) {
+            self.set_error(e.to_string());
+            return;
+        }
+        self.wiki_new_name.clear();
+        self.wiki_scan_pages();
+        self.wiki_open_page(&filename);
+        self.wiki_dirty = true;
     }
 
     fn fm_abs(&self) -> Option<PathBuf> {
@@ -1408,8 +1643,12 @@ impl QuickGitApp {
             }
             if ui.button("↻ Refresh").clicked() {
                 self.refresh_fm();
+                self.fm_loaded = true;
             }
             ui.separator();
+            if ui.button("New file…").clicked() {
+                self.file_create_new();
+            }
             if ui.button("Import file…").clicked() {
                 self.fm_import_file();
             }
@@ -1419,7 +1658,7 @@ impl QuickGitApp {
             if ui
                 .button("Overwrite selected…")
                 .on_hover_text(
-                    "One item: pick a matching local file/folder. Multiple: pick a folder whose basenames match.",
+                    "One item: pick matching local file/folder. Multiple: pick a folder by basename.",
                 )
                 .clicked()
             {
@@ -1430,7 +1669,6 @@ impl QuickGitApp {
             }
             if ui.button("Select all").clicked() {
                 self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
-                self.fm_preview = format!("({} items selected)", self.fm_selected.len());
             }
             if ui.button("Clear selection").clicked() {
                 self.fm_selected.clear();
@@ -1449,8 +1687,10 @@ impl QuickGitApp {
         let entries = self.fm_entries.clone();
         let selected = self.fm_selected.clone();
 
-        ui.columns(2, |cols| {
-            cols[0].set_min_width(280.0);
+        // 3 columns: list | preview | editor
+        ui.columns(3, |cols| {
+            cols[0].set_min_width(220.0);
+            cols[0].label("Browser");
             egui::ScrollArea::vertical()
                 .id_salt("fm_list")
                 .show(&mut cols[0], |ui| {
@@ -1467,38 +1707,78 @@ impl QuickGitApp {
                             let label = if e.is_dir {
                                 format!("📁 {}/", e.name)
                             } else {
-                                format!("📄 {}  ({})", e.name, format_size(e.size))
+                                format!("📄 {}", e.name)
                             };
                             let resp = ui.selectable_label(is_sel, label);
                             if resp.clicked() {
                                 self.fm_toggle_select(e.path.clone());
                             }
-                            if e.is_dir && (resp.double_clicked() || ui.small_button("Open").clicked())
+                            if e.is_dir
+                                && (resp.double_clicked() || ui.small_button("Open").clicked())
                             {
                                 self.fm_enter_dir(&e.name);
+                            }
+                            if !e.is_dir && ui.small_button("Edit").clicked() {
+                                self.file_open_editor(e.path.clone());
                             }
                         });
                     }
                 });
 
-            cols[1].heading("Preview / selection");
-            cols[1].label(format!("{} selected", selected.len()));
-            if selected.is_empty() {
-                cols[1].label("Check items to multi-select, then Overwrite or Delete.");
-                cols[1].label("Import adds new files/folders into the current directory.");
-            } else {
-                for p in selected.iter().take(20) {
-                    cols[1].monospace(p.display().to_string());
-                }
-                if selected.len() > 20 {
-                    cols[1].label(format!("… and {} more", selected.len() - 20));
-                }
-                egui::ScrollArea::both()
-                    .id_salt("fm_preview")
-                    .show(&mut cols[1], |ui| {
+            cols[1].label("Preview");
+            egui::ScrollArea::both()
+                .id_salt("fm_preview")
+                .show(&mut cols[1], |ui| {
+                    if selected.is_empty() {
+                        ui.label("Select or Edit a file.");
+                    } else {
+                        for p in selected.iter().take(12) {
+                            ui.monospace(p.display().to_string());
+                        }
+                        ui.separator();
                         ui.monospace(&self.fm_preview);
-                    });
+                    }
+                });
+
+            cols[2].horizontal(|ui| {
+                ui.label("Editor");
+                if self.file_edit_dirty {
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "● unsaved");
+                }
+            });
+            if let Some(path) = &self.file_edit_path {
+                cols[2].label(path.display().to_string());
+            } else {
+                cols[2].label("No file open — click Edit on a file.");
             }
+            cols[2].horizontal(|ui| {
+                if ui
+                    .add_enabled(self.file_edit_path.is_some(), egui::Button::new("Save"))
+                    .clicked()
+                {
+                    self.file_save_editor();
+                }
+                if ui.button("Close editor").clicked() {
+                    self.file_edit_path = None;
+                    self.file_edit_buf.clear();
+                    self.file_edit_dirty = false;
+                }
+            });
+            let before = self.file_edit_buf.clone();
+            egui::ScrollArea::both()
+                .id_salt("fm_editor")
+                .show(&mut cols[2], |ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(&mut self.file_edit_buf)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(28),
+                    );
+                    if resp.changed() {
+                        self.file_edit_dirty = true;
+                    }
+                });
+            let _ = before;
         });
     }
 
@@ -3093,11 +3373,11 @@ impl QuickGitApp {
                     self.gh_name.clone(),
                     self.github_client(),
                 ) else {
-                    self.error_msg = "GitHub remote or login required.".into();
+                    self.set_error("GitHub remote or login required.");
                     return;
                 };
                 if self.release_tag.trim().is_empty() {
-                    self.error_msg = "Tag name required.".into();
+                    self.set_error("Tag name required.");
                     return;
                 }
                 let name = if self.release_name.trim().is_empty() {
@@ -3116,13 +3396,15 @@ impl QuickGitApp {
                     None,
                 ) {
                     Ok(rel) => {
-                        self.status_msg = format!("Created release {}", rel.tag_name);
+                        self.set_status(format!("Created release {}", rel.tag_name));
                         self.release_tag.clear();
                         self.release_name.clear();
                         self.release_body.clear();
+                        self.releases_loaded = false;
                         self.load_releases();
+                        self.releases_loaded = true;
                     }
-                    Err(e) => self.error_msg = e.to_string(),
+                    Err(e) => self.set_error(e.to_string()),
                 }
             }
         });
@@ -3132,7 +3414,7 @@ impl QuickGitApp {
                 ui.label("(no releases)");
                 return;
             }
-            for r in &self.releases {
+            for r in self.releases.clone() {
                 ui.group(|ui| {
                     let name = r.name.clone().unwrap_or_else(|| r.tag_name.clone());
                     ui.horizontal(|ui| {
@@ -3146,11 +3428,91 @@ impl QuickGitApp {
                         }
                     });
                     if let Some(body) = &r.body {
-                        let preview: String = body.chars().take(200).collect();
+                        let preview: String = body.chars().take(280).collect();
                         ui.label(preview);
                     }
-                    if ui.small_button("Open on GitHub").clicked() {
-                        let _ = open::that(&r.html_url);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open on GitHub").clicked() {
+                            let _ = open::that(&r.html_url);
+                        }
+                        if ui.small_button("Download source (zip)").clicked() {
+                            if let Some(url) = &r.zipball_url {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name(format!("{}.zip", r.tag_name))
+                                    .save_file()
+                                {
+                                    if let Some(client) = self.github_client() {
+                                        match client.download_url_to_file(url, &dest) {
+                                            Ok(()) => self.set_status(format!(
+                                                "Downloaded {}",
+                                                dest.display()
+                                            )),
+                                            Err(e) => self.set_error(e.to_string()),
+                                        }
+                                    }
+                                }
+                            } else {
+                                self.set_error("No zipball URL on this release.");
+                            }
+                        }
+                        if ui.small_button("Download source (tar)").clicked() {
+                            if let Some(url) = &r.tarball_url {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name(format!("{}.tar.gz", r.tag_name))
+                                    .save_file()
+                                {
+                                    if let Some(client) = self.github_client() {
+                                        match client.download_url_to_file(url, &dest) {
+                                            Ok(()) => self.set_status(format!(
+                                                "Downloaded {}",
+                                                dest.display()
+                                            )),
+                                            Err(e) => self.set_error(e.to_string()),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    if let Some(assets) = &r.assets {
+                        if !assets.is_empty() {
+                            ui.label("Assets");
+                            for a in assets {
+                                ui.horizontal(|ui| {
+                                    let size = a.size.unwrap_or(0);
+                                    ui.monospace(format!("{} ({size} bytes)", a.name));
+                                    if ui.small_button("Download").clicked() {
+                                        if let Some(dest) = rfd::FileDialog::new()
+                                            .set_file_name(&a.name)
+                                            .save_file()
+                                        {
+                                            let (Some(o), Some(n), Some(client)) = (
+                                                self.gh_owner.clone(),
+                                                self.gh_name.clone(),
+                                                self.github_client(),
+                                            ) else {
+                                                self.set_error("Login required.");
+                                                return;
+                                            };
+                                            match client.download_release_asset(
+                                                &o, &n, a.id, &dest,
+                                            ) {
+                                                Ok(()) => self.set_status(format!(
+                                                    "Downloaded {}",
+                                                    dest.display()
+                                                )),
+                                                Err(e) => self.set_error(e.to_string()),
+                                            }
+                                        }
+                                    }
+                                    if let Some(url) = &a.browser_download_url {
+                                        if ui.small_button("Browser").clicked() {
+                                            let _ = open::that(url);
+                                        }
+                                    }
+                                });
+                            }
+                        }
                     }
                 });
             }
@@ -3163,39 +3525,79 @@ impl QuickGitApp {
             ui.label("No GitHub remote detected. Add a github.com remote to use the wiki.");
             return;
         };
-        let has_wiki = self
-            .gh_repo_meta
-            .as_ref()
-            .and_then(|m| m.has_wiki)
-            .unwrap_or(true);
         ui.label(format!("Repository: {o}/{n}"));
-        if !has_wiki {
-            ui.colored_label(
-                egui::Color32::from_rgb(200, 140, 80),
-                "This repository reports has_wiki=false (wiki may be disabled).",
-            );
-        }
-        ui.add_space(8.0);
-        ui.label(
-            "GitHub wikis are separate git repositories. QuickGitRust opens the hosted wiki in your browser.",
-        );
-        let wiki_url = format!("https://github.com/{o}/{n}/wiki");
         ui.horizontal(|ui| {
-            if ui.button("Open wiki on GitHub").clicked() {
-                let _ = open::that(&wiki_url);
+            if ui.button("Clone / update wiki").clicked() {
+                self.wiki_clone_or_open();
             }
-            if ui.button("Open wiki.git clone URL").clicked() {
-                let _ = open::that(format!("https://github.com/{o}/{n}.wiki.git"));
+            if ui.button("Open on GitHub").clicked() {
+                let _ = open::that(format!("https://github.com/{o}/{n}/wiki"));
+            }
+            if ui.button("↻ Rescan pages").clicked() {
+                self.wiki_scan_pages();
             }
         });
-        ui.add_space(8.0);
-        ui.label(format!("Wiki URL: {wiki_url}"));
-        if ui.button("↻ Refresh repo metadata").clicked() {
-            self.resolve_github_remote();
+        if self.wiki_dir.is_none() {
+            ui.label("Clone the wiki to edit pages in-app (uses {repo}.wiki.git).");
+            return;
         }
+        ui.label(format!(
+            "Local wiki: {}",
+            self.wiki_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
+        ));
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("New page");
+            ui.text_edit_singleline(&mut self.wiki_new_name);
+            if ui.button("Create").clicked() {
+                self.wiki_create_page();
+            }
+        });
+        ui.columns(2, |cols| {
+            cols[0].heading("Pages");
+            egui::ScrollArea::vertical().id_salt("wiki_pages").show(&mut cols[0], |ui| {
+                if self.wiki_pages.is_empty() {
+                    ui.label("(no .md pages)");
+                }
+                for page in self.wiki_pages.clone() {
+                    let sel = self.wiki_current.as_deref() == Some(page.as_str());
+                    if ui.selectable_label(sel, &page).clicked() {
+                        self.wiki_open_page(&page);
+                    }
+                }
+            });
+            cols[1].horizontal(|ui| {
+                ui.heading("Editor");
+                if self.wiki_dirty {
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "● unsaved");
+                }
+            });
+            if let Some(cur) = &self.wiki_current {
+                cols[1].label(cur);
+            } else {
+                cols[1].label("Select a page to edit.");
+            }
+            cols[1].horizontal(|ui| {
+                if ui
+                    .add_enabled(self.wiki_current.is_some(), egui::Button::new("Save & push"))
+                    .clicked()
+                {
+                    self.wiki_save_page();
+                }
+            });
+            egui::ScrollArea::both().id_salt("wiki_ed").show(&mut cols[1], |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut self.wiki_buf)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(24),
+                );
+                if resp.changed() {
+                    self.wiki_dirty = true;
+                }
+            });
+        });
     }
-
-
 }
 
 fn format_size(n: u64) -> String {

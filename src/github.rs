@@ -118,6 +118,20 @@ pub struct GitHubRelease {
     pub published_at: Option<String>,
     pub created_at: Option<String>,
     pub author: Option<GitHubOwner>,
+    #[serde(default)]
+    pub assets: Option<Vec<GitHubReleaseAsset>>,
+    pub tarball_url: Option<String>,
+    pub zipball_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitHubReleaseAsset {
+    pub id: u64,
+    pub name: String,
+    pub size: Option<u64>,
+    pub content_type: Option<String>,
+    pub browser_download_url: Option<String>,
+    pub download_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -658,6 +672,75 @@ impl GitHubClient {
             &format!("/repos/{owner}/{repo}/pulls/{number}"),
             Some(&payload),
         )
+    }
+
+    /// Download a release asset by id into `dest` (file path).
+    pub fn download_release_asset(
+        &self,
+        owner: &str,
+        repo: &str,
+        asset_id: u64,
+        dest: &std::path::Path,
+    ) -> Result<(), GitHubError> {
+        if self.token.is_empty() {
+            return Err(GitHubError::NotAuthenticated);
+        }
+        let url = format!(
+            "https://api.github.com/repos/{owner}/{repo}/releases/assets/{asset_id}"
+        );
+        let resp = Self::agent()
+            .get(&url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/octet-stream")
+            .set("X-GitHub-Api-Version", "2022-11-28")
+            .call()
+            .map_err(|e| GitHubError::Http(e.to_string()))?;
+        let status = resp.status();
+        if !(200..300).contains(&status) {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        let mut reader = resp.into_reader();
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        }
+        let mut file =
+            std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        std::io::copy(&mut reader, &mut file).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Download zipball or tarball of a release/tag into dest file.
+    pub fn download_url_to_file(&self, url: &str, dest: &std::path::Path) -> Result<(), GitHubError> {
+        if self.token.is_empty() {
+            return Err(GitHubError::NotAuthenticated);
+        }
+        let resp = Self::agent()
+            .get(url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "QuickGitRust/0.3")
+            .call()
+            .map_err(|e| GitHubError::Http(e.to_string()))?;
+        let status = resp.status();
+        if !(200..300).contains(&status) {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        let mut reader = resp.into_reader();
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        }
+        let mut file =
+            std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        std::io::copy(&mut reader, &mut file).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        Ok(())
     }
 
     pub fn create_release(
