@@ -6,8 +6,9 @@ use crate::features::{
 };
 use crate::git::{BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo};
 use crate::github::{
-    parse_github_owner_repo, GitHubClient, GitHubIssue, GitHubOrg, GitHubOwner, GitHubPull,
-    GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow, GitHubWorkflowRun,
+    parse_github_owner_repo, parse_workflow_dispatch_inputs, GitHubClient, GitHubIssue, GitHubJob,
+    GitHubOrg, GitHubOwner, GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow,
+    GitHubWorkflowRun,
 };
 use crate::prefs::{Prefs, UiMode};
 use eframe::egui;
@@ -25,10 +26,11 @@ enum Panel {
     Credentials,
     Profile,
     Settings,
-    Log, // history — under Settings group in nav
+    AppLog, // application log (app menu)
     // Shown only when a repository is open:
     Status,
     Branches,
+    Log, // repo commit history
     Diff,
     Remotes,
     Tags,
@@ -130,6 +132,11 @@ pub struct QuickGitApp {
     watched_run_id: Option<u64>,
     watched_run: Option<GitHubWorkflowRun>,
     watch_last_poll: Option<Instant>,
+    watched_jobs: Vec<GitHubJob>,
+    // workflow_dispatch input key/value rows
+    workflow_inputs: Vec<(String, String)>,
+    // in-app log ring buffer
+    app_log: Vec<String>,
 }
 
 impl Default for QuickGitApp {
@@ -204,6 +211,9 @@ impl Default for QuickGitApp {
             watched_run_id: None,
             watched_run: None,
             watch_last_poll: None,
+            watched_jobs: Vec::new(),
+            workflow_inputs: Vec::new(),
+            app_log: Vec::new(),
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -213,6 +223,7 @@ impl Default for QuickGitApp {
             app.cred_username_input = u;
         }
         // Stay on Home; user opens a repo explicitly so repo tools stay hidden until then.
+        app.app_log_push("QuickGitRust started");
         app
     }
 }
@@ -231,7 +242,7 @@ impl QuickGitApp {
                 self.refresh_fm();
                 self.resolve_github_remote();
                 self.panel = Panel::Status;
-                self.status_msg = format!("Opened {}", path.display());
+                self.set_status(format!("Opened {}", path.display()));
                 true
             }
             Err(e) => {
@@ -368,6 +379,28 @@ impl QuickGitApp {
         }
     }
 
+    fn set_status(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        self.app_log_push(format!("OK: {m}"));
+        self.status_msg = m;
+    }
+
+    fn set_error(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        self.app_log_push(format!("ERR: {m}"));
+        self.error_msg = m;
+    }
+
+    fn app_log_push(&mut self, msg: impl AsRef<str>) {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        let line = format!("[{ts}] {}", msg.as_ref());
+        self.app_log.push(line);
+        if self.app_log.len() > 2000 {
+            let drain = self.app_log.len() - 2000;
+            self.app_log.drain(0..drain);
+        }
+    }
+
     fn token_opt(&self) -> Option<&str> {
         self.prefs
             .github_token
@@ -491,7 +524,7 @@ impl QuickGitApp {
         };
         let should = match self.watch_last_poll {
             None => true,
-            Some(t) => t.elapsed() >= Duration::from_secs(3),
+            Some(t) => t.elapsed() >= Duration::from_secs(2),
         };
         if !should {
             return;
@@ -507,12 +540,75 @@ impl QuickGitApp {
         match client.get_workflow_run(&o, &n, run_id) {
             Ok(run) => {
                 let done = run.status.as_deref() == Some("completed");
+                let conclusion = run.conclusion.clone().unwrap_or_default();
                 self.watched_run = Some(run);
                 if done {
-                    self.status_msg = format!("Workflow run {run_id} completed.");
+                    self.set_status(format!(
+                        "Workflow run {run_id} completed ({conclusion})."
+                    ));
                 }
             }
-            Err(e) => self.error_msg = format!("watch: {e}"),
+            Err(e) => self.set_error(format!("watch: {e}")),
+        }
+        match client.list_workflow_jobs(&o, &n, run_id) {
+            Ok(jobs) => self.watched_jobs = jobs,
+            Err(e) => self.app_log_push(format!("jobs: {e}")),
+        }
+    }
+
+    fn load_workflow_inputs_for_selected(&mut self) {
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            return;
+        };
+        let Some(wid) = self.workflow_selected else {
+            return;
+        };
+        let Some(wf) = self.workflows.iter().find(|w| w.id == wid).cloned() else {
+            return;
+        };
+        let r#ref = if self.workflow_ref.trim().is_empty() {
+            "main"
+        } else {
+            self.workflow_ref.trim()
+        };
+        match client.get_workflow_yaml(&o, &n, &wf.path, r#ref) {
+            Ok(yaml) => {
+                let keys = parse_workflow_dispatch_inputs(&yaml);
+                if keys.is_empty() {
+                    // keep any manual rows; ensure at least one blank pair for version etc.
+                    if self.workflow_inputs.is_empty() {
+                        self.workflow_inputs.push(("version".into(), String::new()));
+                    }
+                    self.app_log_push("No workflow_dispatch inputs found in YAML; showing manual fields.");
+                } else {
+                    self.workflow_inputs = keys
+                        .into_iter()
+                        .map(|k| {
+                            let existing = self
+                                .workflow_inputs
+                                .iter()
+                                .find(|(ek, _)| ek == &k)
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            (k, existing)
+                        })
+                        .collect();
+                    self.app_log_push(format!(
+                        "Loaded {} workflow input field(s).",
+                        self.workflow_inputs.len()
+                    ));
+                }
+            }
+            Err(e) => {
+                self.app_log_push(format!("Could not load workflow YAML: {e}"));
+                if self.workflow_inputs.is_empty() {
+                    self.workflow_inputs.push(("version".into(), String::new()));
+                }
+            }
         }
     }
 
@@ -844,6 +940,7 @@ impl eframe::App for QuickGitApp {
                 self.panel,
                 Panel::Status
                     | Panel::Branches
+                    | Panel::Log
                     | Panel::Diff
                     | Panel::Remotes
                     | Panel::Tags
@@ -859,9 +956,23 @@ impl eframe::App for QuickGitApp {
             self.panel = Panel::Home;
         }
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+        egui::TopBottomPanel::top("top")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .fill(if self.prefs.dark {
+                        egui::Color32::from_rgb(22, 24, 28)
+                    } else {
+                        egui::Color32::from_rgb(245, 247, 250)
+                    }),
+            )
+            .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("QuickGitRust");
+                ui.heading(
+                    egui::RichText::new("QuickGitRust")
+                        .color(egui::Color32::from_rgb(80, 200, 140))
+                        .strong(),
+                );
                 ui.separator();
                 if ui.button("Home").clicked() {
                     self.panel = Panel::Home;
@@ -914,9 +1025,22 @@ impl eframe::App for QuickGitApp {
 
         egui::SidePanel::left("nav")
             .resizable(true)
-            .default_width(170.0)
+            .default_width(180.0)
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                    .fill(if self.prefs.dark {
+                        egui::Color32::from_rgb(18, 20, 24)
+                    } else {
+                        egui::Color32::from_rgb(236, 239, 244)
+                    }),
+            )
             .show(ctx, |ui| {
-                ui.heading("App");
+                ui.label(
+                    egui::RichText::new("APP")
+                        .small()
+                        .color(egui::Color32::from_rgb(120, 140, 160)),
+                );
                 ui.separator();
                 for (label, panel) in [
                     ("Home", Panel::Home),
@@ -925,7 +1049,7 @@ impl eframe::App for QuickGitApp {
                     ("Credentials", Panel::Credentials),
                     ("Profile", Panel::Profile),
                     ("Settings", Panel::Settings),
-                    ("Log", Panel::Log),
+                    ("App log", Panel::AppLog),
                 ] {
                     let selected = self.panel == panel;
                     if ui.selectable_label(selected, label).clicked() {
@@ -941,19 +1065,21 @@ impl eframe::App for QuickGitApp {
                         if panel == Panel::Profile && self.prefs.is_github_logged_in() {
                             self.load_profile();
                         }
-                        if panel == Panel::Log {
-                            self.refresh_all();
-                        }
                     }
                 }
 
                 if has_repo {
-                    ui.add_space(10.0);
-                    ui.heading("Repository");
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new("REPOSITORY")
+                            .small()
+                            .color(egui::Color32::from_rgb(120, 140, 160)),
+                    );
                     ui.separator();
                     for (label, panel) in [
                         ("Status", Panel::Status),
                         ("Branches", Panel::Branches),
+                        ("Log", Panel::Log),
                         ("Diff", Panel::Diff),
                         ("Remotes", Panel::Remotes),
                         ("Tags", Panel::Tags),
@@ -983,7 +1109,6 @@ impl eframe::App for QuickGitApp {
                                 self.hosted_page = 1;
                                 self.load_releases();
                             } else if panel == Panel::Wiki {
-                                // meta already resolved when repo opened
                             } else {
                                 self.refresh_all();
                             }
@@ -1017,9 +1142,10 @@ impl eframe::App for QuickGitApp {
             Panel::Credentials => self.ui_credentials(ui),
             Panel::Profile => self.ui_profile(ui),
             Panel::Settings => self.ui_settings(ui),
-            Panel::Log => self.ui_log(ui),
+            Panel::AppLog => self.ui_app_log(ui),
             Panel::Status => self.ui_status(ui),
             Panel::Branches => self.ui_branches(ui),
+            Panel::Log => self.ui_log(ui),
             Panel::Diff => self.ui_diff(ui),
             Panel::Remotes => self.ui_remotes(ui),
             Panel::Tags => self.ui_tags(ui),
@@ -1726,8 +1852,8 @@ impl QuickGitApp {
     }
 
     fn ui_log(&mut self, ui: &mut egui::Ui) {
-        ui.heading("History / Log");
-        ui.label("Commit history for the currently open repository (also listed under Settings).");
+        ui.heading("Repository log");
+        ui.label("Commit history for the open repository.");
         if self.repo.is_none() {
             ui.label("Open a repository from Home to view its log.");
             return;
@@ -1888,6 +2014,42 @@ impl QuickGitApp {
         }
     }
 
+    fn ui_app_log(&mut self, ui: &mut egui::Ui) {
+        ui.heading("App log");
+        ui.label("Internal activity log for this session (commits, API calls, errors).");
+        ui.horizontal(|ui| {
+            if ui.button("Clear").clicked() {
+                self.app_log.clear();
+            }
+            if ui.button("Download log…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Save app log")
+                    .set_file_name("quickgit-rust.log")
+                    .save_file()
+                {
+                    let body = self.app_log.join("\n");
+                    match std::fs::write(&path, body) {
+                        Ok(()) => self.set_status(format!("Log saved to {}", path.display())),
+                        Err(e) => self.set_error(e.to_string()),
+                    }
+                }
+            }
+            ui.label(format!("{} lines", self.app_log.len()));
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.app_log.is_empty() {
+                    ui.label("(empty — activity will appear here)");
+                } else {
+                    for line in &self.app_log {
+                        ui.monospace(line);
+                    }
+                }
+            });
+    }
+
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label("Appearance");
@@ -1984,16 +2146,9 @@ impl QuickGitApp {
         }
         ui.add_space(12.0);
         ui.separator();
-        ui.label("Repository log");
-        ui.label("Commit history lives on the Log page (under Settings in the sidebar).");
-        if self.repo.is_some() {
-            if ui.button("Open Log").clicked() {
-                self.panel = Panel::Log;
-                self.refresh_all();
-            }
-        } else {
-            ui.label("Open a repository first to view its log.");
-        }
+        ui.label("Logs");
+        ui.label("Repository commit history: Repository → Log (when a repo is open).");
+        ui.label("Application activity: App → App log (downloadable).");
         ui.add_space(12.0);
         ui.label(format!("Config: {}", Prefs::path().display()));
         ui.label(format!("Version: {}", env!("CARGO_PKG_VERSION")));
@@ -2509,90 +2664,222 @@ impl QuickGitApp {
         ui.heading("Actions");
         self.ui_hosted_toolbar(ui, "actions");
         ui.separator();
-        ui.collapsing("Run workflow", |ui| {
-            ui.label(
-                "Requires workflow_dispatch on the workflow. Choose a workflow and branch/ref.",
-            );
-            ui.horizontal(|ui| {
-                ui.label("Workflow");
-                let selected_label = self
-                    .workflows
-                    .iter()
-                    .find(|w| Some(w.id) == self.workflow_selected)
-                    .map(|w| w.name.clone())
-                    .unwrap_or_else(|| "(select)".into());
-                egui::ComboBox::from_id_salt("wf_picker")
-                    .selected_text(selected_label)
-                    .show_ui(ui, |ui| {
-                        for w in self.workflows.clone() {
-                            let sel = self.workflow_selected == Some(w.id);
-                            if ui.selectable_label(sel, format!("{} ({})", w.name, w.path)).clicked()
-                            {
-                                self.workflow_selected = Some(w.id);
+
+        // ---- Run workflow card ----
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.heading("Run workflow");
+                ui.label(
+                    "Select a workflow with workflow_dispatch, set the branch/ref, fill inputs (e.g. version), then run.",
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Workflow");
+                    let selected_label = self
+                        .workflows
+                        .iter()
+                        .find(|w| Some(w.id) == self.workflow_selected)
+                        .map(|w| w.name.clone())
+                        .unwrap_or_else(|| "(select)".into());
+                    egui::ComboBox::from_id_salt("wf_picker")
+                        .selected_text(selected_label)
+                        .width(280.0)
+                        .show_ui(ui, |ui| {
+                            for w in self.workflows.clone() {
+                                let sel = self.workflow_selected == Some(w.id);
+                                if ui
+                                    .selectable_label(sel, format!("{} ({})", w.name, w.path))
+                                    .clicked()
+                                {
+                                    self.workflow_selected = Some(w.id);
+                                    self.load_workflow_inputs_for_selected();
+                                }
                             }
+                        });
+                    if ui.button("Load inputs").clicked() {
+                        self.load_workflow_inputs_for_selected();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Ref (branch / tag)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.workflow_ref)
+                            .desired_width(200.0)
+                            .hint_text("main"),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label("Workflow inputs (name → value)");
+                if self.workflow_inputs.is_empty() {
+                    ui.label("No inputs yet — pick a workflow or add a field (e.g. version).");
+                }
+                let mut remove_idx = None;
+                for (i, (k, v)) in self.workflow_inputs.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(k)
+                                .desired_width(140.0)
+                                .hint_text("input name"),
+                        );
+                        ui.label("=");
+                        ui.add(
+                            egui::TextEdit::singleline(v)
+                                .desired_width(220.0)
+                                .hint_text("value (e.g. 1.2.3)"),
+                        );
+                        if ui.small_button("×").clicked() {
+                            remove_idx = Some(i);
                         }
                     });
-            });
-            ui.horizontal(|ui| {
-                ui.label("Ref (branch or tag)");
-                ui.text_edit_singleline(&mut self.workflow_ref);
-            });
-            if ui.button("▶ Run workflow").clicked() {
-                let (Some(o), Some(n), Some(client)) = (
-                    self.gh_owner.clone(),
-                    self.gh_name.clone(),
-                    self.github_client(),
-                ) else {
-                    self.error_msg = "GitHub remote or login required.".into();
-                    return;
-                };
-                let Some(wid) = self.workflow_selected else {
-                    self.error_msg = "Select a workflow.".into();
-                    return;
-                };
-                match client.dispatch_workflow(&o, &n, wid, &self.workflow_ref) {
-                    Ok(()) => {
-                        self.status_msg =
-                            "Workflow dispatched. Refreshing runs in a moment…".into();
-                        self.error_msg.clear();
-                        // Refresh runs list; user can Watch the newest matching run
-                        self.load_actions();
-                    }
-                    Err(e) => {
-                        self.error_msg = format!(
-                            "Dispatch failed (workflow may lack workflow_dispatch): {e}"
-                        );
-                    }
                 }
-            }
-        });
+                if let Some(i) = remove_idx {
+                    self.workflow_inputs.remove(i);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("+ Add input").clicked() {
+                        self.workflow_inputs.push((String::new(), String::new()));
+                    }
+                    if ui.button("▶ Run workflow").clicked() {
+                        let (Some(o), Some(n), Some(client)) = (
+                            self.gh_owner.clone(),
+                            self.gh_name.clone(),
+                            self.github_client(),
+                        ) else {
+                            self.set_error("GitHub remote or login required.");
+                            return;
+                        };
+                        let Some(wid) = self.workflow_selected else {
+                            self.set_error("Select a workflow.");
+                            return;
+                        };
+                        let inputs = self.workflow_inputs.clone();
+                        self.app_log_push(format!(
+                            "Dispatching workflow {wid} on ref {} with {} input(s)",
+                            self.workflow_ref,
+                            inputs.len()
+                        ));
+                        match client.dispatch_workflow(
+                            &o,
+                            &n,
+                            wid,
+                            &self.workflow_ref,
+                            &inputs,
+                        ) {
+                            Ok(()) => {
+                                self.set_status(
+                                    "Workflow dispatched. Watching newest runs…".to_string(),
+                                );
+                                self.load_actions();
+                                // Try to watch the most recent queued/in_progress run
+                                if let Some(run) = self.actions.iter().find(|r| {
+                                    matches!(
+                                        r.status.as_deref(),
+                                        Some("queued" | "in_progress" | "waiting" | "requested")
+                                    )
+                                }) {
+                                    self.watched_run_id = Some(run.id);
+                                    self.watched_run = Some(run.clone());
+                                    self.watched_jobs.clear();
+                                    self.watch_last_poll = None;
+                                }
+                            }
+                            Err(e) => self.set_error(format!(
+                                "Dispatch failed (need workflow_dispatch + actions:write): {e}"
+                            )),
+                        }
+                    }
+                });
+            });
 
-        if let Some(run) = &self.watched_run {
-            ui.separator();
-            ui.heading("Watching run");
-            ui.label(format!(
-                "id {} · status {} · conclusion {}",
-                run.id,
-                run.status.as_deref().unwrap_or("?"),
-                run.conclusion.as_deref().unwrap_or("—")
-            ));
-            if let Some(t) = &run.display_title {
-                ui.label(t);
-            }
-            if ui.link("Open on GitHub").clicked() {
-                let _ = open::that(&run.html_url);
-            }
-            if run.status.as_deref() == Some("completed") {
-                if ui.button("Stop watching").clicked() {
-                    self.watched_run_id = None;
-                    self.watched_run = None;
-                }
-            } else {
-                ui.label("Auto-refreshing every few seconds…");
-            }
+        ui.add_space(8.0);
+
+        // ---- Live progress ----
+        if self.watched_run.is_some() {
+            egui::Frame::group(ui.style())
+                .fill(egui::Color32::from_rgb(30, 40, 50))
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.heading("Live progress");
+                    if let Some(run) = &self.watched_run {
+                        let status = run.status.as_deref().unwrap_or("unknown");
+                        let conclusion = run.conclusion.as_deref().unwrap_or("—");
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("Run #{}", run.run_number.unwrap_or(run.id)));
+                            ui.label(status);
+                            ui.label(conclusion);
+                        });
+                        if let Some(t) = &run.display_title {
+                            ui.label(t);
+                        }
+                        // progress bar: completed jobs / total
+                        let total = self.watched_jobs.len().max(1) as f32;
+                        let done = self
+                            .watched_jobs
+                            .iter()
+                            .filter(|j| j.status.as_deref() == Some("completed"))
+                            .count() as f32;
+                        let frac = if status == "completed" {
+                            1.0
+                        } else {
+                            (done / total).clamp(0.0, 0.99)
+                        };
+                        let bar = egui::ProgressBar::new(frac)
+                            .show_percentage()
+                            .animate(status != "completed");
+                        ui.add(bar);
+                        ui.horizontal(|ui| {
+                            if ui.link("Open on GitHub").clicked() {
+                                let _ = open::that(&run.html_url);
+                            }
+                            if ui.button("Stop watching").clicked() {
+                                self.watched_run_id = None;
+                                self.watched_run = None;
+                                self.watched_jobs.clear();
+                            }
+                            if ui.button("↻ Poll now").clicked() {
+                                self.watch_last_poll = None;
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.label("Jobs / steps");
+                    for job in &self.watched_jobs {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&job.name);
+                                ui.label(job.status.as_deref().unwrap_or("?"));
+                                ui.label(job.conclusion.as_deref().unwrap_or(""));
+                            });
+                            if let Some(steps) = &job.steps {
+                                for s in steps {
+                                    let mark = match s.conclusion.as_deref() {
+                                        Some("success") => "✓",
+                                        Some("failure") => "✗",
+                                        Some("skipped") => "–",
+                                        _ => match s.status.as_deref() {
+                                            Some("in_progress") => "…",
+                                            Some("completed") => "✓",
+                                            _ => "·",
+                                        },
+                                    };
+                                    ui.label(format!(
+                                        "  {mark} {}",
+                                        s.name
+                                    ));
+                                }
+                            }
+                        });
+                    }
+                    if self.watched_jobs.is_empty() {
+                        ui.label("Waiting for job details…");
+                    }
+                });
+            ui.add_space(8.0);
         }
 
         ui.separator();
+        ui.label("Recent runs");
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.actions.is_empty() {
                 ui.label("(no workflow runs)");
@@ -2610,26 +2897,23 @@ impl QuickGitApp {
                         if let Some(n) = r.run_number {
                             ui.label(format!("#{n}"));
                         }
-                    });
-                    ui.horizontal(|ui| {
                         if let Some(s) = &r.status {
                             ui.label(s);
                         }
                         if let Some(c) = &r.conclusion {
                             ui.label(c);
                         }
-                        if let Some(b) = &r.head_branch {
-                            ui.label(b);
-                        }
                     });
                     ui.horizontal(|ui| {
-                        if ui.small_button("Open on GitHub").clicked() {
+                        if ui.small_button("Open").clicked() {
                             let _ = open::that(&r.html_url);
                         }
                         if ui.small_button("Watch progress").clicked() {
                             self.watched_run_id = Some(r.id);
                             self.watched_run = Some(r.clone());
+                            self.watched_jobs.clear();
                             self.watch_last_poll = None;
+                            self.app_log_push(format!("Watching workflow run {}", r.id));
                         }
                     });
                 });

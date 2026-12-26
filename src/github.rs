@@ -136,6 +136,26 @@ pub struct GitHubWorkflowRun {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct GitHubJob {
+    pub id: u64,
+    pub name: String,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    pub html_url: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub steps: Option<Vec<GitHubJobStep>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitHubJobStep {
+    pub name: String,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    pub number: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct WorkflowRunsResponse {
     workflow_runs: Vec<GitHubWorkflowRun>,
 }
@@ -466,19 +486,85 @@ impl GitHubClient {
     }
 
     /// Dispatch a workflow by numeric id (requires `workflow_dispatch` trigger).
+    /// `inputs` maps to the workflow's `workflow_dispatch.inputs` (e.g. version).
     pub fn dispatch_workflow(
         &self,
         owner: &str,
         repo: &str,
         workflow_id: u64,
         r#ref: &str,
+        inputs: &[(String, String)],
     ) -> Result<(), GitHubError> {
-        let body = serde_json::json!({ "ref": r#ref });
+        let mut body = serde_json::json!({ "ref": r#ref });
+        if !inputs.is_empty() {
+            let mut map = serde_json::Map::new();
+            for (k, v) in inputs {
+                if !k.trim().is_empty() {
+                    map.insert(k.clone(), serde_json::Value::String(v.clone()));
+                }
+            }
+            if !map.is_empty() {
+                body["inputs"] = serde_json::Value::Object(map);
+            }
+        }
         self.request_empty(
             "POST",
             &format!("/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches"),
             Some(&body),
         )
+    }
+
+    pub fn get_workflow_yaml(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        r#ref: &str,
+    ) -> Result<String, GitHubError> {
+        #[derive(Deserialize)]
+        struct Content {
+            content: Option<String>,
+            encoding: Option<String>,
+            download_url: Option<String>,
+        }
+        let path_enc = path.trim_start_matches('/');
+        let meta: Content = self.get_json(&format!(
+            "/repos/{owner}/{repo}/contents/{path_enc}?ref={ref}",
+            ref = r#ref
+        ))?;
+        if let Some(url) = meta.download_url {
+            let resp = Self::agent()
+                .get(&url)
+                .set("Authorization", &format!("Bearer {}", self.token))
+                .set("Accept", "application/vnd.github.raw")
+                .call()
+                .map_err(|e| GitHubError::Http(e.to_string()))?;
+            return resp
+                .into_string()
+                .map_err(|e| GitHubError::Msg(e.to_string()));
+        }
+        if meta.encoding.as_deref() == Some("base64") {
+            if let Some(b64) = meta.content {
+                let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+                return decode_base64(&cleaned).map_err(GitHubError::Msg);
+            }
+        }
+        Err(GitHubError::Msg("could not read workflow file".into()))
+    }
+
+    pub fn list_workflow_jobs(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+    ) -> Result<Vec<GitHubJob>, GitHubError> {
+        #[derive(Deserialize)]
+        struct JobsResp {
+            jobs: Vec<GitHubJob>,
+        }
+        let resp: JobsResp =
+            self.get_json(&format!("/repos/{owner}/{repo}/actions/runs/{run_id}/jobs"))?;
+        Ok(resp.jobs)
     }
 
     pub fn create_issue(
@@ -601,4 +687,96 @@ impl GitHubClient {
             Some(&payload),
         )
     }
+}
+
+
+fn decode_base64(input: &str) -> Result<String, String> {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut buf = Vec::new();
+    let mut val = 0u32;
+    let mut val_b = -8i32;
+    for c in input.bytes() {
+        if c == b'=' {
+            break;
+        }
+        let pos = TABLE
+            .iter()
+            .position(|&x| x == c)
+            .ok_or_else(|| format!("invalid base64 byte {c}"))? as u32;
+        val = (val << 6) + pos;
+        val_b += 6;
+        if val_b >= 0 {
+            buf.push(((val >> val_b) & 0xFF) as u8);
+            val_b -= 8;
+        }
+    }
+    String::from_utf8(buf).map_err(|e| e.to_string())
+}
+
+/// Very small YAML scrape for `workflow_dispatch` input ids under `on:`.
+pub fn parse_workflow_dispatch_inputs(yaml: &str) -> Vec<String> {
+    let mut inputs = Vec::new();
+    let mut in_wd = false;
+    let mut in_inputs = false;
+    for line in yaml.lines() {
+        let trimmed = line.trim_end();
+        let t = trimmed.trim_start();
+        if t.starts_with('#') {
+            continue;
+        }
+        if t.contains("workflow_dispatch") {
+            in_wd = true;
+            in_inputs = false;
+            continue;
+        }
+        if in_wd {
+            // left the workflow_dispatch block (another top-level key under on)
+            if !line.starts_with(' ') && !line.starts_with('\t') && !t.is_empty() && !t.starts_with('#') {
+                // top-level key — stop
+                if !t.starts_with("on:") {
+                    break;
+                }
+            }
+            if t.starts_with("inputs:") {
+                in_inputs = true;
+                continue;
+            }
+            if in_inputs {
+                // input id lines look like "  version:" at some indent under inputs
+                if let Some(name) = t.strip_suffix(':') {
+                    let name = name.trim();
+                    if !name.is_empty()
+                        && !matches!(
+                            name,
+                            "description"
+                                | "required"
+                                | "default"
+                                | "type"
+                                | "options"
+                                | "workflow_dispatch"
+                                | "inputs"
+                        )
+                        && !name.contains(' ')
+                    {
+                        // only treat as input id if indentation suggests a key under inputs
+                        let indent = line.len() - line.trim_start().len();
+                        if indent >= 2 && !inputs.contains(&name.to_string()) {
+                            inputs.push(name.to_string());
+                        }
+                    }
+                }
+                // blank line with less structure — keep going
+            }
+            // if we hit another event like push: at same level as workflow_dispatch, stop inputs
+            if t.ends_with(':')
+                && matches!(
+                    t.trim_end_matches(':').trim(),
+                    "push" | "pull_request" | "schedule" | "release" | "workflow_call"
+                )
+            {
+                break;
+            }
+        }
+    }
+    inputs
 }
