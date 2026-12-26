@@ -50,7 +50,10 @@ impl Prefs {
 
     pub fn save(&self) -> std::io::Result<()> {
         fs::create_dir_all(Self::config_dir())?;
-        fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap_or_default())
+        fs::write(
+            Self::path(),
+            serde_json::to_string_pretty(self).unwrap_or_default(),
+        )
     }
 
     pub fn remember_repo(&mut self, path: &str) {

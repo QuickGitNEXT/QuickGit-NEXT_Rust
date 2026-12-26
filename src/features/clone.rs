@@ -8,7 +8,12 @@ pub struct CloneService;
 impl CloneService {
     pub fn clone(url: &str, dest: impl AsRef<Path>) -> Result<(), RepoError> {
         let dest = dest.as_ref();
-        if dest.exists() && dest.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
+        if dest.exists()
+            && dest
+                .read_dir()
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false)
+        {
             return Err(RepoError::Msg(format!(
                 "destination not empty: {}",
                 dest.display()
@@ -27,9 +32,7 @@ impl CloneService {
         });
         let mut fo = FetchOptions::new();
         fo.remote_callbacks(cbs);
-        RepoBuilder::new()
-            .fetch_options(fo)
-            .clone(url, dest)?;
+        RepoBuilder::new().fetch_options(fo).clone(url, dest)?;
         Ok(())
     }
 }

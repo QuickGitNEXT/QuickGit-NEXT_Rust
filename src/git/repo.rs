@@ -198,7 +198,9 @@ impl OpenRepo {
         let repo = self.repo()?;
         let mut out = Vec::new();
         repo.tag_foreach(|oid, name| {
-            let name = String::from_utf8_lossy(name).trim_start_matches("refs/tags/").to_string();
+            let name = String::from_utf8_lossy(name)
+                .trim_start_matches("refs/tags/")
+                .to_string();
             out.push(TagInfo {
                 name,
                 target: format!("{:.8}", oid),
@@ -264,9 +266,7 @@ impl OpenRepo {
         let repo = self.repo()?;
         let mut remote = repo.find_remote(remote_name)?;
         let mut cbs = RemoteCallbacks::new();
-        cbs.credentials(|_url, username, _| {
-            Cred::ssh_key_from_agent(username.unwrap_or("git"))
-        });
+        cbs.credentials(|_url, username, _| Cred::ssh_key_from_agent(username.unwrap_or("git")));
         let mut opts = FetchOptions::new();
         opts.remote_callbacks(cbs);
         remote.fetch(&[] as &[&str], Some(&mut opts), None)?;
