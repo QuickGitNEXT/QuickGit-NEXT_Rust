@@ -3,10 +3,9 @@
   InstallerVersion must stay an integer (200+). Product Version is the app semver.
   Do not run a blind s/Version=/ replace — it corrupts InstallerVersion.
 
-  Shortcuts live under the user profile (Start Menu / Desktop) so their KeyPath
-  must be HKCU (ICE38/ICE43). EXE + system PATH stay per-machine under Program Files.
-  ICE57 may still warn about shortcut Target pointing at Program Files; the package
-  job passes -sice:ICE57 to light for that known pattern.
+  Per-machine x64 install only (EXE + system PATH). No Start Menu/Desktop
+  shortcuts — those mix user-profile dirs with Program Files and trip ICE38/57.
+  Users launch from PATH or Program Files\QuickGitRust.
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -45,8 +44,6 @@
              Level='1'
              ConfigurableDirectory='INSTALLDIR'>
       <ComponentGroupRef Id='ProductComponents' />
-      <ComponentRef Id='ApplicationShortcut' />
-      <ComponentRef Id='ApplicationShortcutDesktop' />
     </Feature>
 
     <Icon Id='AppIcon' SourceFile='packaging\icons\icon.ico' />
@@ -85,55 +82,7 @@
           </Component>
         </Directory>
       </Directory>
-
-      <Directory Id='ProgramMenuFolder'>
-        <Directory Id='ApplicationProgramsFolder' Name='QuickGitRust' />
-      </Directory>
-
-      <Directory Id='DesktopFolder' Name='Desktop' />
     </Directory>
-  </Fragment>
-
-  <Fragment>
-    <!-- Start Menu / Desktop are user-profile paths → HKCU KeyPath (ICE38/ICE43). -->
-    <DirectoryRef Id='ApplicationProgramsFolder'>
-      <Component Id='ApplicationShortcut'
-                 Guid='C3D4E5F6-A7B8-9012-CDEF-123456789012'
-                 Win64='yes'>
-        <Shortcut Id='ApplicationStartMenuShortcut'
-                  Name='QuickGitRust'
-                  Description='QuickGitRust — native Git client'
-                  Target='[INSTALLDIR]quickgit-rust.exe'
-                  WorkingDirectory='INSTALLDIR'
-                  Icon='AppIcon' />
-        <RemoveFolder Id='RemoveApplicationProgramsFolder' On='uninstall' />
-        <RegistryValue Root='HKCU'
-                       Key='Software\QuickGitNEXT\QuickGitRust'
-                       Name='StartMenuShortcut'
-                       Type='integer'
-                       Value='1'
-                       KeyPath='yes' />
-      </Component>
-    </DirectoryRef>
-
-    <DirectoryRef Id='DesktopFolder'>
-      <Component Id='ApplicationShortcutDesktop'
-                 Guid='D4E5F6A7-B8C9-0123-DEF0-234567890123'
-                 Win64='yes'>
-        <Shortcut Id='ApplicationDesktopShortcut'
-                  Name='QuickGitRust'
-                  Description='QuickGitRust — native Git client'
-                  Target='[INSTALLDIR]quickgit-rust.exe'
-                  WorkingDirectory='INSTALLDIR'
-                  Icon='AppIcon' />
-        <RegistryValue Root='HKCU'
-                       Key='Software\QuickGitNEXT\QuickGitRust'
-                       Name='DesktopShortcut'
-                       Type='integer'
-                       Value='1'
-                       KeyPath='yes' />
-      </Component>
-    </DirectoryRef>
   </Fragment>
 
   <Fragment>
