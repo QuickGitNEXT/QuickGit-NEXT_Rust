@@ -47,14 +47,17 @@ name = "quickgit-rust"
 maintainer = "QuickGitNEXT <quickgit@users.noreply.github.com>"
 copyright = "2026 QuickGitNEXT"
 license-file = ["LICENSE", "0"]
-extended-description = """\
-QuickGitRust is a native Git client written in Rust, the rewrite track of QuickGit.
-Provides status, stage/commit, branches, log, diff, remotes, tags, stash, and clone."""
+extended-description = """QuickGitRust is a native Git *command-line* client written in Rust (rewrite of QuickGit).
+It is not a graphical application yet — run it from a terminal, or use the menu
+launcher which opens a terminal session.
+
+Commands: status, stage/commit, branches, log, diff, remotes, tags, stash, clone."""
 section = "vcs"
 priority = "optional"
-depends = "$auto"
+depends = "$auto, libc6"
 assets = [
   ["target/release/quickgit-rust", "usr/bin/", "755"],
+  ["packaging/quickgit-rust-launcher.sh", "usr/bin/quickgit-rust-launcher", "755"],
   ["README.md", "usr/share/doc/quickgit-rust/README.md", "644"],
   ["LICENSE", "usr/share/doc/quickgit-rust/LICENSE", "644"],
   ["packaging/quickgit-rust.desktop", "usr/share/applications/", "644"],
@@ -64,10 +67,11 @@ conf-files = []
 [package.metadata.generate-rpm]
 name = "quickgit-rust"
 license = "MIT"
-summary = "QuickGitRust — native Git client"
+summary = "QuickGitRust — native Git CLI client"
 auto-req = "no"
 assets = [
   { source = "target/release/quickgit-rust", dest = "/usr/bin/quickgit-rust", mode = "755" },
+  { source = "packaging/quickgit-rust-launcher.sh", dest = "/usr/bin/quickgit-rust-launcher", mode = "755" },
   { source = "README.md", dest = "/usr/share/doc/quickgit-rust/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/doc/quickgit-rust/LICENSE", mode = "644" },
   { source = "packaging/quickgit-rust.desktop", dest = "/usr/share/applications/quickgit-rust.desktop", mode = "644" },
