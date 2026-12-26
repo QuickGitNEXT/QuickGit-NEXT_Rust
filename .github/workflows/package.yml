@@ -1,10 +1,14 @@
-name: Package
+name: Package and Release
 
 on:
   push:
     tags: ["v*"]
-    branches: [main, master]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Create/update a GitHub Release from Cargo.toml version"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -15,125 +19,213 @@ env:
 jobs:
   # ---------- Debian .deb ----------
   deb:
-    name: .deb (Ubuntu)
+    name: Build .deb
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
-      - name: System deps
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake binutils
+          sudo apt-get install -y libssl-dev pkg-config cmake binutils xz-utils
+
       - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
-      - name: Build .deb
-        run: cargo deb --output dist/
-      - name: Upload .deb
+        run: cargo install cargo-deb --locked --force
+
+      - name: Build Debian package
+        run: |
+          mkdir -p dist
+          cargo deb --output dist/
+          ls -la dist/
+
+      - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickgit-rust-deb
+          name: package-deb
           path: dist/*.deb
+          if-no-files-found: error
 
   # ---------- RPM ----------
   rpm:
-    name: .rpm (Fedora)
+    name: Build .rpm
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
-      - name: System deps
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config cmake rpm
+
       - name: Install cargo-generate-rpm
-        run: cargo install cargo-generate-rpm --locked
+        run: cargo install cargo-generate-rpm --locked --force
+
       - name: Build release binary
         run: cargo build --release
-      - name: Generate .rpm
+
+      - name: Generate RPM
         run: |
           mkdir -p dist
           cargo generate-rpm --output dist/
-      - name: Upload .rpm
+          ls -la dist/
+
+      - name: Upload .rpm artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickgit-rust-rpm
+          name: package-rpm
           path: dist/*.rpm
+          if-no-files-found: error
 
   # ---------- AppImage ----------
   appimage:
-    name: .AppImage (Linux)
+    name: Build .AppImage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
-      - name: System deps
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake curl fuse libfuse2 || true
-      - name: Build release
+          sudo apt-get install -y libssl-dev pkg-config cmake curl file
+
+      - name: Build release binary
         run: cargo build --release
+
       - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           chmod +x scripts/build-appimage.sh
           mkdir -p dist
           OUT_DIR="$PWD/dist" ./scripts/build-appimage.sh
-      - name: Upload AppImage
+          ls -la dist/
+          file dist/*.AppImage || true
+
+      - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickgit-rust-appimage
+          name: package-appimage
           path: dist/*.AppImage
+          if-no-files-found: error
 
   # ---------- Windows MSI ----------
   msi:
-    name: .msi (Windows)
+    name: Build .msi
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-wix
-        run: cargo install cargo-wix --locked
-      - name: Build release
-        run: cargo build --release
-      - name: Init WiX (if missing)
+        with:
+          shared-key: package-windows
+
+      - name: Install WiX Toolset
         shell: bash
         run: |
-          if [[ ! -f wix/main.wxs ]]; then
-            cargo wix init --force
-          fi
+          choco install wixtoolset -y --no-progress
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.11\\bin" >> "$GITHUB_PATH"
+
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked --force
+
+      - name: Build release binary
+        run: cargo build --release
+
       - name: Build MSI
-        run: cargo wix --nocapture --package quickgit-rust
-      - name: Upload MSI
+        shell: bash
+        run: |
+          mkdir -p dist
+          # Prefer project wix/main.wxs; cargo-wix compiles it against the release binary
+          cargo wix --nocapture -v
+          # Collect MSI into dist/
+          find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
+          ls -la dist/ || ls -laR target/wix
+
+      - name: Upload MSI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickgit-rust-msi
+          name: package-msi
           path: |
+            dist/*.msi
             target/wix/*.msi
-            target/wix/**/*.msi
+          if-no-files-found: error
 
-  # ---------- Collect release assets ----------
+  # ---------- GitHub Release ----------
   release:
-    name: GitHub Release assets
+    name: Publish GitHub Release
     needs: [deb, rpm, appimage, msi]
-    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    # Tag pushes always release. Manual runs release when the input is true (default).
+    if: >-
+      startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'workflow_dispatch' && inputs.release == true)
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VER=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Publishing release ${TAG}"
+
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - name: List artifacts
-        run: find artifacts -type f
-      - name: Upload to release
+          path: packages
+          pattern: package-*
+          merge-multiple: true
+
+      - name: Flatten and list assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find packages -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' \) \
+            -exec cp -v {} release-assets/ \;
+          echo "=== Release assets ==="
+          ls -lah release-assets/
+          test -n "$(ls -A release-assets)" || { echo "No package files found"; exit 1; }
+
+      - name: Create / update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/**/*.deb
-            artifacts/**/*.rpm
-            artifacts/**/*.AppImage
-            artifacts/**/*.msi
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: QuickGitRust ${{ steps.ver.outputs.tag }}
+          draft: false
+          prerelease: ${{ contains(steps.ver.outputs.tag, '-') }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.deb
+            release-assets/*.rpm
+            release-assets/*.AppImage
+            release-assets/*.msi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

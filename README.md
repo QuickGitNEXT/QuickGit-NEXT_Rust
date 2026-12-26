@@ -65,7 +65,7 @@ GitHub Actions workflow **Package** (`.github/workflows/package.yml`) builds:
 | `.AppImage` | Ubuntu | `scripts/build-appimage.sh` + appimagetool |
 | `.msi` | Windows | `cargo-wix` |
 
-Artifacts upload on every run of the Package workflow; tagged `v*` pushes also attach them to a GitHub Release.
+See **Release packages** below for publishing.
 
 Local (Linux):
 
@@ -77,3 +77,21 @@ cargo build --release && cargo generate-rpm
 ```
 
 Local (Windows): install [WiX Toolset](https://wixtoolset.org/), then `cargo install cargo-wix && cargo wix`.
+
+## Release packages
+
+Workflow: **Package and Release** (`.github/workflows/package.yml`).
+
+**Automatic:** push a tag `v0.2.0` (must match `Cargo.toml` version preferred):
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+CI builds `.deb`, `.rpm`, `.AppImage`, and `.msi`, then publishes a GitHub Release
+with those files attached.
+
+**Manual:** Actions → *Package and Release* → *Run workflow* (release enabled by default).
+
+Artifacts are also available on the workflow run page if you only need downloads.
