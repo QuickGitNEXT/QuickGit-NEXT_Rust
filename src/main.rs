@@ -170,7 +170,9 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Commands::Commit { path, message }) => {
-            let id = CommitService::commit(&OpenRepo::open(&path)?, &message)?;
+            let prefs = Prefs::load();
+            let (name, email) = prefs.git_identity();
+            let id = CommitService::commit(&OpenRepo::open(&path)?, &message, name, email)?;
             println!("committed {id}");
             Ok(())
         }

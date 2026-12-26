@@ -23,6 +23,12 @@ pub struct Prefs {
     /// Cached GitHub username from last successful auth.
     #[serde(default)]
     pub github_username: Option<String>,
+    /// Git author name used when committing (overrides missing git config).
+    #[serde(default)]
+    pub git_user_name: Option<String>,
+    /// Git author email used when committing (overrides missing git config).
+    #[serde(default)]
+    pub git_user_email: Option<String>,
 }
 
 impl Default for Prefs {
@@ -34,6 +40,8 @@ impl Default for Prefs {
             default_clone_dir: None,
             github_token: None,
             github_username: None,
+            git_user_name: None,
+            git_user_email: None,
         }
     }
 }
@@ -82,5 +90,14 @@ impl Prefs {
         self.github_token = None;
         self.github_username = None;
         let _ = self.save();
+    }
+
+    pub fn git_identity(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.git_user_name.as_deref().filter(|s| !s.trim().is_empty()),
+            self.git_user_email
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        )
     }
 }

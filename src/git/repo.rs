@@ -268,12 +268,55 @@ impl OpenRepo {
         Ok(())
     }
 
-    pub fn commit(&self, message: &str) -> Result<String, RepoError> {
+    /// Resolve author/committer signature.
+    /// Order: explicit name+email → repo/global git config → error with guidance.
+    pub fn signature_with(
+        &self,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<git2::Signature<'static>, RepoError> {
+        let repo = self.repo()?;
+        if let (Some(n), Some(e)) = (name.map(str::trim), email.map(str::trim)) {
+            if !n.is_empty() && !e.is_empty() {
+                return git2::Signature::now(n, e).map_err(RepoError::from);
+            }
+        }
+        match repo.signature() {
+            Ok(sig) => {
+                // Convert to owned 'static via now() with extracted values
+                let name = sig.name().unwrap_or("unknown").to_string();
+                let email = sig.email().unwrap_or("unknown").to_string();
+                git2::Signature::now(&name, &email).map_err(RepoError::from)
+            }
+            Err(e) => {
+                let msg = e.message().to_string();
+                if msg.contains("user.name") || msg.contains("user.email") || msg.contains("config")
+                {
+                    Err(RepoError::Msg(
+                        "Git user.name / user.email not set. \
+                         Set them in Settings (Git identity), or run: \
+                         git config --global user.name \"Your Name\" && \
+                         git config --global user.email \"you@example.com\""
+                            .into(),
+                    ))
+                } else {
+                    Err(RepoError::Git(e))
+                }
+            }
+        }
+    }
+
+    pub fn commit(
+        &self,
+        message: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<String, RepoError> {
         let repo = self.repo()?;
         let mut index = repo.index()?;
         let tree_id = index.write_tree()?;
         let tree = repo.find_tree(tree_id)?;
-        let sig = repo.signature()?;
+        let sig = self.signature_with(name, email)?;
         let parent = match repo.head() {
             Ok(h) => Some(h.peel_to_commit()?),
             Err(_) => None,
@@ -410,7 +453,7 @@ impl OpenRepo {
             }
             let tree_id = index.write_tree()?;
             let tree = repo.find_tree(tree_id)?;
-            let sig = repo.signature()?;
+            let sig = self.signature_with(None, None)?;
             let parent = repo.head()?.peel_to_commit()?;
             let merge_commit = repo.find_commit(upstream_oid)?;
             repo.commit(

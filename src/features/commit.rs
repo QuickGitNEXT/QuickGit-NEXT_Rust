@@ -19,10 +19,15 @@ impl CommitService {
         repo.unstage_all()
     }
 
-    pub fn commit(repo: &OpenRepo, message: &str) -> Result<String, RepoError> {
+    pub fn commit(
+        repo: &OpenRepo,
+        message: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<String, RepoError> {
         if message.trim().is_empty() {
             return Err(RepoError::Msg("commit message required".into()));
         }
-        repo.commit(message)
+        repo.commit(message, name, email)
     }
 }

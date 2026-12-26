@@ -1493,10 +1493,26 @@ impl QuickGitApp {
                 .desired_width(f32::INFINITY),
         );
         if ui.button("Commit").clicked() {
-            match CommitService::commit(&repo, &self.commit_message) {
+            let (pref_name, pref_email) = self.prefs.git_identity();
+            let name_owned = pref_name
+                .map(|s| s.to_string())
+                .or_else(|| self.prefs.github_username.clone());
+            let email_owned = pref_email.map(|s| s.to_string()).or_else(|| {
+                self.prefs
+                    .github_username
+                    .as_ref()
+                    .map(|u| format!("{u}@users.noreply.github.com"))
+            });
+            match CommitService::commit(
+                &repo,
+                &self.commit_message,
+                name_owned.as_deref(),
+                email_owned.as_deref(),
+            ) {
                 Ok(id) => {
                     self.status_msg = format!("Committed {id}");
                     self.commit_message.clear();
+                    self.error_msg.clear();
                     self.refresh_all();
                 }
                 Err(e) => self.error_msg = e.to_string(),
@@ -1720,6 +1736,47 @@ impl QuickGitApp {
                 let _ = self.prefs.save();
             }
         });
+        ui.add_space(10.0);
+        ui.heading("Git identity");
+        ui.label(
+            "Used for commits when git config user.name / user.email are not set.",
+        );
+        ui.label("Name");
+        let mut name = self.prefs.git_user_name.clone().unwrap_or_default();
+        if ui
+            .add(egui::TextEdit::singleline(&mut name).desired_width(320.0).hint_text("Your Name"))
+            .changed()
+        {
+            self.prefs.git_user_name = if name.trim().is_empty() {
+                None
+            } else {
+                Some(name)
+            };
+            let _ = self.prefs.save();
+        }
+        ui.label("Email");
+        let mut email = self.prefs.git_user_email.clone().unwrap_or_default();
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut email)
+                    .desired_width(320.0)
+                    .hint_text("you@example.com"),
+            )
+            .changed()
+        {
+            self.prefs.git_user_email = if email.trim().is_empty() {
+                None
+            } else {
+                Some(email)
+            };
+            let _ = self.prefs.save();
+        }
+        if self.prefs.git_user_name.is_none() || self.prefs.git_user_email.is_none() {
+            ui.colored_label(
+                egui::Color32::from_rgb(200, 140, 80),
+                "Tip: set both name and email here, or configure git globally.",
+            );
+        }
         ui.add_space(8.0);
         ui.label("Default clone directory");
         ui.horizontal(|ui| {
