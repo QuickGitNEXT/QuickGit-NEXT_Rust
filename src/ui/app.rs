@@ -239,6 +239,8 @@ pub struct QuickGitApp {
     releases_loaded: bool,
     profile_loaded: bool,
     browse_loaded: bool,
+    /// Avoid re-applying visuals every frame (major scroll stutter source).
+    theme_applied_dark: Option<bool>,
 }
 
 impl Default for QuickGitApp {
@@ -342,6 +344,7 @@ impl Default for QuickGitApp {
             releases_loaded: false,
             profile_loaded: false,
             browse_loaded: false,
+            theme_applied_dark: None,
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -1746,17 +1749,13 @@ impl QuickGitApp {
 
         ctx.set_visuals(visuals);
 
-        let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.interact_size.y = 28.0;
-        style.spacing.indent = 18.0;
-        style.visuals = ctx.style().visuals.clone();
-        // Ensure rounded text edits / combo boxes feel modern
-        style.visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
-        style.visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
-        style.visuals.widgets.active.rounding = egui::Rounding::same(8.0);
-        ctx.set_style(style);
+        // Spacing only — do this once with the theme, not every frame.
+        ctx.style_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            style.spacing.interact_size.y = 28.0;
+            style.spacing.indent = 18.0;
+        });
     }
 
     fn accent_color(dark: bool) -> egui::Color32 {
@@ -1869,8 +1868,11 @@ impl QuickGitApp {
 impl eframe::App for QuickGitApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        Self::apply_modern_theme(ctx, self.prefs.dark);
         let dark = self.prefs.dark;
+        if self.theme_applied_dark != Some(dark) {
+            Self::apply_modern_theme(ctx, dark);
+            self.theme_applied_dark = Some(dark);
+        }
         let accent = Self::accent_color(dark);
 
         let has_repo = self.repo.is_some();
@@ -2086,11 +2088,12 @@ impl eframe::App for QuickGitApp {
                                 .size(11.0)
                                 .color(Self::muted_color(dark)),
                         );
-                        let tabs = self.open_tabs.clone();
+                        let tab_names: Vec<String> =
+                            self.open_tabs.iter().map(|t| t.name.clone()).collect();
                         let active = self.active_tab;
                         let mut activate = None;
                         let mut close_idx = None;
-                        for (i, tab) in tabs.iter().enumerate() {
+                        for (i, name) in tab_names.iter().enumerate() {
                             let selected = active == Some(i);
                             let fill = if selected {
                                 if dark {
@@ -2121,15 +2124,15 @@ impl eframe::App for QuickGitApp {
                                 })
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        let name = egui::RichText::new(&tab.name).size(13.0);
-                                        let name = if selected {
-                                            name.strong().color(accent)
+                                        let label = egui::RichText::new(name).size(13.0);
+                                        let label = if selected {
+                                            label.strong().color(accent)
                                         } else {
-                                            name
+                                            label
                                         };
                                         if ui
                                             .add(
-                                                egui::Label::new(name)
+                                                egui::Label::new(label)
                                                     .sense(egui::Sense::click()),
                                             )
                                             .clicked()
@@ -2485,44 +2488,57 @@ impl QuickGitApp {
         ui.label(format!("📁 {cwd_display}  ·  {} selected", self.fm_selected.len()));
         ui.separator();
 
-        let entries = self.fm_entries.clone();
-        let selected = self.fm_selected.clone();
-
-        // 3 columns: list | preview | editor
+        // 3 columns: list | preview | editor — index-based to avoid cloning every frame
         ui.columns(3, |cols| {
             cols[0].set_min_width(220.0);
             cols[0].label("Browser");
             egui::ScrollArea::vertical()
                 .id_salt("fm_list")
                 .show(&mut cols[0], |ui| {
-                    if entries.is_empty() {
+                    if self.fm_entries.is_empty() {
                         ui.label("(empty folder)");
                     }
-                    for e in &entries {
-                        let is_sel = selected.contains(&e.path);
+                    let n = self.fm_entries.len();
+                    let mut toggle = None;
+                    let mut enter = None;
+                    let mut edit = None;
+                    for i in 0..n {
+                        let is_dir = self.fm_entries[i].is_dir;
+                        let name = self.fm_entries[i].name.clone();
+                        let path = self.fm_entries[i].path.clone();
+                        let is_sel = self.fm_selected.contains(&path);
                         ui.horizontal(|ui| {
                             let mut checked = is_sel;
                             if ui.checkbox(&mut checked, "").changed() {
-                                self.fm_toggle_select(e.path.clone());
+                                toggle = Some(path.clone());
                             }
-                            let label = if e.is_dir {
-                                format!("📁 {}/", e.name)
+                            let label = if is_dir {
+                                format!("📁 {name}/")
                             } else {
-                                format!("📄 {}", e.name)
+                                format!("📄 {name}")
                             };
                             let resp = ui.selectable_label(is_sel, label);
                             if resp.clicked() {
-                                self.fm_toggle_select(e.path.clone());
+                                toggle = Some(path.clone());
                             }
-                            if e.is_dir
+                            if is_dir
                                 && (resp.double_clicked() || ui.small_button("Open").clicked())
                             {
-                                self.fm_enter_dir(&e.name);
+                                enter = Some(name.clone());
                             }
-                            if !e.is_dir && ui.small_button("Edit").clicked() {
-                                self.file_open_editor(e.path.clone());
+                            if !is_dir && ui.small_button("Edit").clicked() {
+                                edit = Some(path.clone());
                             }
                         });
+                    }
+                    if let Some(p) = toggle {
+                        self.fm_toggle_select(p);
+                    }
+                    if let Some(name) = enter {
+                        self.fm_enter_dir(&name);
+                    }
+                    if let Some(p) = edit {
+                        self.file_open_editor(p);
                     }
                 });
 
@@ -2530,10 +2546,10 @@ impl QuickGitApp {
             egui::ScrollArea::both()
                 .id_salt("fm_preview")
                 .show(&mut cols[1], |ui| {
-                    if selected.is_empty() {
+                    if self.fm_selected.is_empty() {
                         ui.label("Select or Edit a file.");
                     } else {
-                        for p in selected.iter().take(12) {
+                        for p in self.fm_selected.iter().take(12) {
                             ui.monospace(p.display().to_string());
                         }
                         ui.separator();
@@ -2565,7 +2581,6 @@ impl QuickGitApp {
                     self.file_edit_dirty = false;
                 }
             });
-            let before = self.file_edit_buf.clone();
             egui::ScrollArea::both()
                 .id_salt("fm_editor")
                 .show(&mut cols[2], |ui| {
@@ -2579,7 +2594,6 @@ impl QuickGitApp {
                         self.file_edit_dirty = true;
                     }
                 });
-            let _ = before;
         });
     }
 
@@ -3914,18 +3928,21 @@ impl QuickGitApp {
                                 .selected_text(selected_label)
                                 .width(280.0)
                                 .show_ui(ui, |ui| {
-                                    for w in self.workflows.clone() {
-                                        let sel = self.workflow_selected == Some(w.id);
-                                        if ui
-                                            .selectable_label(
-                                                sel,
-                                                format!("{} ({})", w.name, w.path),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.workflow_selected = Some(w.id);
-                                            self.load_workflow_inputs_for_selected();
+                                    let mut pick = None;
+                                    for wi in 0..self.workflows.len() {
+                                        let id = self.workflows[wi].id;
+                                        let label = format!(
+                                            "{} ({})",
+                                            self.workflows[wi].name, self.workflows[wi].path
+                                        );
+                                        let sel = self.workflow_selected == Some(id);
+                                        if ui.selectable_label(sel, label).clicked() {
+                                            pick = Some(id);
                                         }
+                                    }
+                                    if let Some(id) = pick {
+                                        self.workflow_selected = Some(id);
+                                        self.load_workflow_inputs_for_selected();
                                     }
                                 });
                             if ui.button("Load inputs").clicked() {
@@ -4039,16 +4056,17 @@ impl QuickGitApp {
                         .inner_margin(12.0)
                         .show(ui, |ui| {
                             ui.heading("Live progress");
-                            let watched = self.watched_run.clone();
-                            if let Some(run) = watched {
-                                let status =
-                                    run.status.clone().unwrap_or_else(|| "unknown".into());
-                                let conclusion =
-                                    run.conclusion.clone().unwrap_or_else(|| "—".into());
-                                let run_label =
-                                    format!("Run #{}", run.run_number.unwrap_or(run.id));
-                                let title = run.display_title.clone();
-                                let html_url = run.html_url.clone();
+                            // Snapshot fields so Stop watching can clear state without borrow conflicts.
+                            let snap = self.watched_run.as_ref().map(|run| {
+                                (
+                                    run.status.clone().unwrap_or_else(|| "unknown".into()),
+                                    run.conclusion.clone().unwrap_or_else(|| "—".into()),
+                                    format!("Run #{}", run.run_number.unwrap_or(run.id)),
+                                    run.display_title.clone(),
+                                    run.html_url.clone(),
+                                )
+                            });
+                            if let Some((status, conclusion, run_label, title, html_url)) = snap {
                                 ui.horizontal(|ui| {
                                     ui.strong(&run_label);
                                     ui.label(&status);
@@ -4068,7 +4086,8 @@ impl QuickGitApp {
                                 } else {
                                     (done / total).clamp(0.0, 0.99)
                                 };
-                                let animate = status != "completed";
+                                // Only animate while running — continuous animate forces perpetual repaint/stutter.
+                                let animate = status != "completed" && status != "unknown";
                                 let bar = egui::ProgressBar::new(frac)
                                     .show_percentage()
                                     .animate(animate);
@@ -4089,15 +4108,27 @@ impl QuickGitApp {
                             }
                             ui.separator();
                             ui.label("Jobs / steps");
-                            let jobs = self.watched_jobs.clone();
-                            for job in &jobs {
+                            if self.watched_jobs.is_empty() {
+                                ui.label("Waiting for job details…");
+                            }
+                            for ji in 0..self.watched_jobs.len() {
+                                let name = self.watched_jobs[ji].name.clone();
+                                let status = self.watched_jobs[ji]
+                                    .status
+                                    .clone()
+                                    .unwrap_or_else(|| "?".into());
+                                let conclusion = self.watched_jobs[ji]
+                                    .conclusion
+                                    .clone()
+                                    .unwrap_or_default();
+                                let steps = self.watched_jobs[ji].steps.clone();
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
-                                        ui.strong(&job.name);
-                                        ui.label(job.status.as_deref().unwrap_or("?"));
-                                        ui.label(job.conclusion.as_deref().unwrap_or(""));
+                                        ui.strong(&name);
+                                        ui.label(&status);
+                                        ui.label(&conclusion);
                                     });
-                                    if let Some(steps) = &job.steps {
+                                    if let Some(steps) = steps {
                                         for s in steps {
                                             let mark = match s.conclusion.as_deref() {
                                                 Some("success") => "✓",
@@ -4114,9 +4145,6 @@ impl QuickGitApp {
                                     }
                                 });
                             }
-                            if jobs.is_empty() {
-                                ui.label("Waiting for job details…");
-                            }
                         });
                     ui.add_space(8.0);
                 }
@@ -4126,41 +4154,55 @@ impl QuickGitApp {
                 if self.actions.is_empty() {
                     ui.label("(no workflow runs)");
                 } else {
-                    for r in self.actions.clone() {
+                    let mut watch_id = None;
+                    let mut open_url = None;
+                    for i in 0..self.actions.len() {
+                        let id = self.actions[i].id;
+                        let title = self.actions[i]
+                            .display_title
+                            .clone()
+                            .or_else(|| self.actions[i].name.clone())
+                            .unwrap_or_else(|| format!("run {id}"));
+                        let run_number = self.actions[i].run_number;
+                        let status = self.actions[i].status.clone();
+                        let conclusion = self.actions[i].conclusion.clone();
+                        let html_url = self.actions[i].html_url.clone();
                         ui.group(|ui| {
-                            let title = r
-                                .display_title
-                                .clone()
-                                .or_else(|| r.name.clone())
-                                .unwrap_or_else(|| format!("run {}", r.id));
                             ui.horizontal(|ui| {
                                 ui.strong(title);
-                                if let Some(n) = r.run_number {
+                                if let Some(n) = run_number {
                                     ui.label(format!("#{n}"));
                                 }
-                                if let Some(s) = &r.status {
+                                if let Some(s) = &status {
                                     ui.label(s);
                                 }
-                                if let Some(c) = &r.conclusion {
+                                if let Some(c) = &conclusion {
                                     ui.label(c);
                                 }
                             });
                             ui.horizontal(|ui| {
                                 if ui.small_button("Open").clicked() {
-                                    let _ = open::that(&r.html_url);
+                                    open_url = Some(html_url.clone());
                                 }
                                 if ui.small_button("Watch progress").clicked() {
-                                    self.watched_run_id = Some(r.id);
-                                    self.watched_run = Some(r.clone());
-                                    self.watched_jobs.clear();
-                                    self.watch_last_poll = None;
-                                    self.app_log_push(format!(
-                                        "Watching workflow run {}",
-                                        r.id
-                                    ));
+                                    watch_id = Some(i);
                                 }
                             });
                         });
+                    }
+                    if let Some(url) = open_url {
+                        let _ = open::that(url);
+                    }
+                    if let Some(i) = watch_id {
+                        let run = self.actions[i].clone();
+                        self.watched_run_id = Some(run.id);
+                        self.watched_run = Some(run);
+                        self.watched_jobs.clear();
+                        self.watch_last_poll = None;
+                        self.app_log_push(format!(
+                            "Watching workflow run {}",
+                            self.watched_run_id.unwrap_or(0)
+                        ));
                     }
                 }
             });
@@ -4232,7 +4274,8 @@ impl QuickGitApp {
                 ui.label("(no releases)");
                 return;
             }
-            for r in self.releases.clone() {
+            for i in 0..self.releases.len() {
+                let r = self.releases[i].clone();
                 ui.group(|ui| {
                     let name = r.name.clone().unwrap_or_else(|| r.tag_name.clone());
                     ui.horizontal(|ui| {
@@ -4377,11 +4420,16 @@ impl QuickGitApp {
                 if self.wiki_pages.is_empty() {
                     ui.label("(no .md pages)");
                 }
-                for page in self.wiki_pages.clone() {
+                let mut open_page = None;
+                for i in 0..self.wiki_pages.len() {
+                    let page = self.wiki_pages[i].clone();
                     let sel = self.wiki_current.as_deref() == Some(page.as_str());
                     if ui.selectable_label(sel, &page).clicked() {
-                        self.wiki_open_page(&page);
+                        open_page = Some(page);
                     }
+                }
+                if let Some(page) = open_page {
+                    self.wiki_open_page(&page);
                 }
             });
             cols[1].horizontal(|ui| {
