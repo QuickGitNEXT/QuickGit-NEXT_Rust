@@ -37,8 +37,7 @@
     <Property Id='ARPPRODUCTICON' Value='AppIcon' />
     <Property Id='ARPHELPLINK' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
     <Property Id='ARPURLINFOABOUT' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
-    <!-- Ensure all-users install so shortcuts land in the public Start Menu / Desktop -->
-    <Property Id='ALLUSERS' Value='1' />
+    <!-- ALLUSERS is set by InstallScope=perMachine; do not redefine it -->
 
     <UIRef Id='WixUI_InstallDir' />
     <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
