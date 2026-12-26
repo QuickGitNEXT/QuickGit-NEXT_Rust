@@ -418,7 +418,7 @@ impl GitHubClient {
             "DELETE" => agent.delete(&url),
             _ => agent.get(&url),
         };
-        let mut req = builder
+        let req = builder
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/vnd.github+json")
             .set("X-GitHub-Api-Version", "2022-11-28");
@@ -463,7 +463,7 @@ impl GitHubClient {
             "DELETE" => agent.delete(&url),
             _ => agent.get(&url),
         };
-        let mut req = builder
+        let req = builder
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/vnd.github+json")
             .set("X-GitHub-Api-Version", "2022-11-28");

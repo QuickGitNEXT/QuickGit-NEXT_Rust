@@ -2801,18 +2801,22 @@ impl QuickGitApp {
                 .inner_margin(12.0)
                 .show(ui, |ui| {
                     ui.heading("Live progress");
-                    if let Some(run) = &self.watched_run {
-                        let status = run.status.as_deref().unwrap_or("unknown");
-                        let conclusion = run.conclusion.as_deref().unwrap_or("—");
+                    // Clone fields so UI closures can mutate self without conflicting borrows.
+                    let watched = self.watched_run.clone();
+                    if let Some(run) = watched {
+                        let status = run.status.clone().unwrap_or_else(|| "unknown".into());
+                        let conclusion = run.conclusion.clone().unwrap_or_else(|| "—".into());
+                        let run_label = format!("Run #{}", run.run_number.unwrap_or(run.id));
+                        let title = run.display_title.clone();
+                        let html_url = run.html_url.clone();
                         ui.horizontal(|ui| {
-                            ui.strong(format!("Run #{}", run.run_number.unwrap_or(run.id)));
-                            ui.label(status);
-                            ui.label(conclusion);
+                            ui.strong(&run_label);
+                            ui.label(&status);
+                            ui.label(&conclusion);
                         });
-                        if let Some(t) = &run.display_title {
+                        if let Some(t) = title {
                             ui.label(t);
                         }
-                        // progress bar: completed jobs / total
                         let total = self.watched_jobs.len().max(1) as f32;
                         let done = self
                             .watched_jobs
@@ -2824,13 +2828,14 @@ impl QuickGitApp {
                         } else {
                             (done / total).clamp(0.0, 0.99)
                         };
+                        let animate = status != "completed";
                         let bar = egui::ProgressBar::new(frac)
                             .show_percentage()
-                            .animate(status != "completed");
+                            .animate(animate);
                         ui.add(bar);
                         ui.horizontal(|ui| {
                             if ui.link("Open on GitHub").clicked() {
-                                let _ = open::that(&run.html_url);
+                                let _ = open::that(&html_url);
                             }
                             if ui.button("Stop watching").clicked() {
                                 self.watched_run_id = None;
