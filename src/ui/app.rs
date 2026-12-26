@@ -1317,14 +1317,271 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-impl eframe::App for QuickGitApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let visuals = if self.prefs.dark {
+impl QuickGitApp {
+    fn apply_modern_theme(ctx: &egui::Context, dark: bool) {
+        let mut visuals = if dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
+
+        // Accent (teal) used for selection / focus
+        let accent = if dark {
+            egui::Color32::from_rgb(61, 214, 140)
+        } else {
+            egui::Color32::from_rgb(15, 140, 90)
+        };
+        let accent_soft = if dark {
+            egui::Color32::from_rgba_unmultiplied(61, 214, 140, 40)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(15, 140, 90, 28)
+        };
+
+        if dark {
+            let bg = egui::Color32::from_rgb(15, 17, 21);
+            let panel = egui::Color32::from_rgb(22, 25, 31);
+            let card = egui::Color32::from_rgb(28, 32, 40);
+            let border = egui::Color32::from_rgb(45, 52, 64);
+            let text = egui::Color32::from_rgb(230, 234, 240);
+            let muted = egui::Color32::from_rgb(140, 150, 165);
+
+            visuals.window_fill = bg;
+            visuals.panel_fill = panel;
+            visuals.faint_bg_color = card;
+            visuals.extreme_bg_color = egui::Color32::from_rgb(12, 13, 16);
+            visuals.override_text_color = Some(text);
+            visuals.hyperlink_color = accent;
+            visuals.selection.bg_fill = accent_soft;
+            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.noninteractive.bg_fill = panel;
+            visuals.widgets.noninteractive.weak_bg_fill = card;
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, muted);
+            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.inactive.bg_fill = card;
+            visuals.widgets.inactive.weak_bg_fill = card;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(36, 42, 54);
+            visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(36, 42, 54);
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(45, 55, 70);
+            visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(45, 55, 70);
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, accent);
+            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.open.bg_fill = card;
+            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.open.rounding = egui::Rounding::same(8.0);
+
+            visuals.window_rounding = egui::Rounding::same(12.0);
+            visuals.menu_rounding = egui::Rounding::same(10.0);
+            visuals.popup_shadow = egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 6.0),
+                blur: 18.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(90),
+            };
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 8.0),
+                blur: 24.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(100),
+            };
+        } else {
+            let bg = egui::Color32::from_rgb(246, 248, 250);
+            let panel = egui::Color32::from_rgb(255, 255, 255);
+            let card = egui::Color32::from_rgb(240, 243, 247);
+            let border = egui::Color32::from_rgb(220, 226, 234);
+            let text = egui::Color32::from_rgb(30, 36, 48);
+            let muted = egui::Color32::from_rgb(100, 110, 125);
+
+            visuals.window_fill = bg;
+            visuals.panel_fill = panel;
+            visuals.faint_bg_color = card;
+            visuals.extreme_bg_color = egui::Color32::from_rgb(232, 236, 242);
+            visuals.override_text_color = Some(text);
+            visuals.hyperlink_color = accent;
+            visuals.selection.bg_fill = accent_soft;
+            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.noninteractive.bg_fill = panel;
+            visuals.widgets.noninteractive.weak_bg_fill = card;
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, muted);
+            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.inactive.bg_fill = card;
+            visuals.widgets.inactive.weak_bg_fill = card;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(232, 238, 245);
+            visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(232, 238, 245);
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(220, 230, 240);
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, accent);
+            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, text);
+            visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+
+            visuals.widgets.open.bg_fill = card;
+            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
+            visuals.widgets.open.rounding = egui::Rounding::same(8.0);
+
+            visuals.window_rounding = egui::Rounding::same(12.0);
+            visuals.menu_rounding = egui::Rounding::same(10.0);
+            visuals.popup_shadow = egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 4.0),
+                blur: 14.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(40),
+            };
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 6.0),
+                blur: 20.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(50),
+            };
+        }
+
         ctx.set_visuals(visuals);
+
+        let mut style = (*ctx.style()).clone();
+        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.interact_size.y = 28.0;
+        style.spacing.indent = 18.0;
+        style.visuals = ctx.style().visuals.clone();
+        // Ensure rounded text edits / combo boxes feel modern
+        style.visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+        style.visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+        style.visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+        ctx.set_style(style);
+    }
+
+    fn accent_color(dark: bool) -> egui::Color32 {
+        if dark {
+            egui::Color32::from_rgb(61, 214, 140)
+        } else {
+            egui::Color32::from_rgb(15, 140, 90)
+        }
+    }
+
+    fn muted_color(dark: bool) -> egui::Color32 {
+        if dark {
+            egui::Color32::from_rgb(130, 142, 158)
+        } else {
+            egui::Color32::from_rgb(100, 112, 128)
+        }
+    }
+
+    fn page_title(ui: &mut egui::Ui, title: &str, dark: bool) {
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(title)
+                .size(22.0)
+                .strong()
+                .color(if dark {
+                    egui::Color32::from_rgb(240, 244, 250)
+                } else {
+                    egui::Color32::from_rgb(24, 30, 40)
+                }),
+        );
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(8.0);
+    }
+
+    fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str, dark: bool) -> egui::Response {
+        let accent = Self::accent_color(dark);
+        let full = ui.available_width();
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(full, 32.0),
+            egui::Sense::click(),
+        );
+
+        let fill = if selected {
+            if dark {
+                egui::Color32::from_rgba_unmultiplied(61, 214, 140, 36)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(15, 140, 90, 28)
+            }
+        } else if response.hovered() {
+            if dark {
+                egui::Color32::from_rgb(32, 36, 46)
+            } else {
+                egui::Color32::from_rgb(232, 238, 244)
+            }
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+
+        ui.painter().rect(
+            rect,
+            egui::Rounding::same(8.0),
+            fill,
+            if selected {
+                egui::Stroke::new(1.0, accent.gamma_multiply(0.5))
+            } else {
+                egui::Stroke::NONE
+            },
+        );
+
+        // Accent bar on the left when selected
+        if selected {
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 2.0, rect.top() + 6.0),
+                egui::vec2(3.0, rect.height() - 12.0),
+            );
+            ui.painter().rect_filled(bar, egui::Rounding::same(2.0), accent);
+        }
+
+        let text_color = if selected {
+            accent
+        } else if dark {
+            egui::Color32::from_rgb(200, 208, 220)
+        } else {
+            egui::Color32::from_rgb(40, 48, 60)
+        };
+        ui.painter().text(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(14.0),
+            text_color,
+        );
+
+        response
+    }
+
+    fn section_label(ui: &mut egui::Ui, text: &str, dark: bool) {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(text)
+                .size(11.0)
+                .strong()
+                .color(Self::muted_color(dark)),
+        );
+        ui.add_space(4.0);
+    }
+}
+
+impl eframe::App for QuickGitApp {
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        Self::apply_modern_theme(ctx, self.prefs.dark);
+        let dark = self.prefs.dark;
+        let accent = Self::accent_color(dark);
 
         let has_repo = self.repo.is_some();
         // If repo was closed externally or panel requires repo, bounce home.
@@ -1350,30 +1607,66 @@ impl eframe::App for QuickGitApp {
         }
 
         egui::TopBottomPanel::top("top")
+            .exact_height(if self.status_msg.is_empty() && self.error_msg.is_empty() {
+                52.0
+            } else {
+                72.0
+            })
             .frame(
-                egui::Frame::side_top_panel(&ctx.style())
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                    .fill(if self.prefs.dark {
-                        egui::Color32::from_rgb(22, 24, 28)
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0))
+                    .fill(if dark {
+                        egui::Color32::from_rgb(18, 20, 26)
                     } else {
-                        egui::Color32::from_rgb(245, 247, 250)
-                    }),
+                        egui::Color32::from_rgb(255, 255, 255)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if dark {
+                            egui::Color32::from_rgb(40, 46, 56)
+                        } else {
+                            egui::Color32::from_rgb(226, 232, 240)
+                        },
+                    )),
             )
             .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(
-                    egui::RichText::new("QuickGitRust")
-                        .color(egui::Color32::from_rgb(80, 200, 140))
-                        .strong(),
+                ui.spacing_mut().item_spacing.x = 10.0;
+                // Brand mark
+                let (icon_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(28.0, 28.0),
+                    egui::Sense::hover(),
                 );
-                ui.separator();
-                if ui.button("Home").clicked() {
-                    self.panel = Panel::Home;
-                }
-                if ui.button("Open…").clicked() {
+                ui.painter().rect_filled(
+                    icon_rect,
+                    egui::Rounding::same(8.0),
+                    accent.gamma_multiply(0.85),
+                );
+                ui.painter().text(
+                    icon_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Q",
+                    egui::FontId::proportional(15.0),
+                    egui::Color32::from_rgb(12, 16, 20),
+                );
+                ui.label(
+                    egui::RichText::new("QuickGit")
+                        .size(16.0)
+                        .strong()
+                        .color(accent),
+                );
+                ui.add_space(6.0);
+                if ui
+                    .add(egui::Button::new("Open…").min_size(egui::vec2(0.0, 28.0)))
+                    .clicked()
+                {
                     self.open_folder_dialog();
                 }
-                if has_repo && ui.button("Refresh").clicked() {
+                if has_repo
+                    && ui
+                        .add(egui::Button::new("↻ Refresh").min_size(egui::vec2(0.0, 28.0)))
+                        .clicked()
+                {
                     self.invalidate_git_cache();
                     self.issues_loaded = false;
                     self.pulls_loaded = false;
@@ -1389,13 +1682,41 @@ impl eframe::App for QuickGitApp {
                 }
                 if has_repo {
                     if let Some(repo) = &self.repo {
-                        ui.separator();
-                        ui.label(format!("{}  ·  {}", repo.name, repo.path.display()));
-                        if let Some(st) = &self.status {
-                            ui.label(format!("[{}]", st.branch));
-                        }
+                        ui.add_space(8.0);
+                        // Repo chip
+                        egui::Frame::none()
+                            .fill(if dark {
+                                egui::Color32::from_rgb(32, 36, 46)
+                            } else {
+                                egui::Color32::from_rgb(236, 240, 246)
+                            })
+                            .rounding(egui::Rounding::same(16.0))
+                            .inner_margin(egui::Margin::symmetric(12.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&repo.name)
+                                            .size(13.0)
+                                            .strong(),
+                                    );
+                                    if let Some(st) = &self.status {
+                                        ui.label(
+                                            egui::RichText::new(format!("· {}", st.branch))
+                                                .size(12.0)
+                                                .color(Self::muted_color(dark)),
+                                        );
+                                    }
+                                });
+                            });
                     }
-                    if ui.button("Close repo").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new("Close")
+                                .min_size(egui::vec2(0.0, 28.0))
+                                .fill(egui::Color32::TRANSPARENT),
+                        )
+                        .clicked()
+                    {
                         self.close_repo();
                     }
                 }
@@ -1406,94 +1727,138 @@ impl eframe::App for QuickGitApp {
                             .github_username
                             .as_deref()
                             .unwrap_or("GitHub");
-                        ui.colored_label(
-                            egui::Color32::from_rgb(100, 180, 100),
-                            format!("● {label}"),
-                        );
+                        egui::Frame::none()
+                            .fill(if dark {
+                                egui::Color32::from_rgba_unmultiplied(61, 214, 140, 28)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(15, 140, 90, 22)
+                            })
+                            .rounding(egui::Rounding::same(16.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("● {label}"))
+                                        .size(12.5)
+                                        .color(accent),
+                                );
+                            });
                     } else {
-                        ui.colored_label(egui::Color32::from_rgb(180, 140, 80), "○ GitHub");
+                        ui.label(
+                            egui::RichText::new("○ Not signed in")
+                                .size(12.5)
+                                .color(Self::muted_color(dark)),
+                        );
                     }
                 });
             });
             if !self.status_msg.is_empty() {
-                ui.colored_label(egui::Color32::from_rgb(120, 180, 120), &self.status_msg);
+                ui.label(
+                    egui::RichText::new(&self.status_msg)
+                        .size(12.0)
+                        .color(accent),
+                );
             }
             if !self.error_msg.is_empty() {
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &self.error_msg);
+                ui.label(
+                    egui::RichText::new(&self.error_msg)
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(240, 90, 90)),
+                );
             }
         });
 
         egui::SidePanel::left("nav")
             .resizable(true)
-            .default_width(180.0)
+            .default_width(200.0)
+            .min_width(160.0)
             .frame(
-                egui::Frame::side_top_panel(&ctx.style())
-                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                    .fill(if self.prefs.dark {
-                        egui::Color32::from_rgb(18, 20, 24)
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(12.0, 12.0))
+                    .fill(if dark {
+                        egui::Color32::from_rgb(16, 18, 23)
                     } else {
-                        egui::Color32::from_rgb(236, 239, 244)
-                    }),
+                        egui::Color32::from_rgb(248, 250, 252)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if dark {
+                            egui::Color32::from_rgb(36, 42, 52)
+                        } else {
+                            egui::Color32::from_rgb(226, 232, 240)
+                        },
+                    )),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("APP")
-                        .small()
-                        .color(egui::Color32::from_rgb(120, 140, 160)),
-                );
-                ui.separator();
-                for (label, panel) in [
-                    ("Home", Panel::Home),
-                    ("Clone", Panel::Clone),
-                    ("Browse GitHub", Panel::Browse),
-                    ("Credentials", Panel::Credentials),
-                    ("Profile", Panel::Profile),
-                    ("Settings", Panel::Settings),
-                    ("App log", Panel::AppLog),
-                ] {
-                    let selected = self.panel == panel;
-                    if ui.selectable_label(selected, label).clicked() {
-                        self.panel = panel;
-                        self.ensure_panel_data(panel);
-                    }
-                }
-
-                if has_repo {
-                    ui.add_space(12.0);
-                    ui.label(
-                        egui::RichText::new("REPOSITORY")
-                            .small()
-                            .color(egui::Color32::from_rgb(120, 140, 160)),
-                    );
-                    ui.separator();
-                    for (label, panel) in [
-                        ("Status", Panel::Status),
-                        ("Branches", Panel::Branches),
-                        ("Log", Panel::Log),
-                        ("Diff", Panel::Diff),
-                        ("Remotes", Panel::Remotes),
-                        ("Tags", Panel::Tags),
-                        ("Stash", Panel::Stash),
-                        ("Files", Panel::Files),
-                        ("Issues", Panel::Issues),
-                        ("Pull requests", Panel::Pulls),
-                        ("Actions", Panel::Actions),
-                        ("Releases", Panel::Releases),
-                        ("Wiki", Panel::Wiki),
-                    ] {
-                        let selected = self.panel == panel;
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.panel = panel;
-                            // Instant switch: only fetch if this panel has no cached data yet.
-                            self.ensure_panel_data(panel);
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Self::section_label(ui, "WORKSPACE", dark);
+                        for (label, panel) in [
+                            ("Home", Panel::Home),
+                            ("Clone", Panel::Clone),
+                            ("Browse GitHub", Panel::Browse),
+                            ("Credentials", Panel::Credentials),
+                            ("Profile", Panel::Profile),
+                            ("Settings", Panel::Settings),
+                            ("App log", Panel::AppLog),
+                        ] {
+                            let selected = self.panel == panel;
+                            if Self::nav_item(ui, selected, label, dark).clicked() {
+                                self.panel = panel;
+                                self.ensure_panel_data(panel);
+                            }
                         }
-                    }
-                } else {
-                    ui.add_space(10.0);
-                    ui.label("Open a repo on Home");
-                    ui.label("to unlock Status,");
-                    ui.label("Branches, Files, …");
-                }
+
+                        if has_repo {
+                            Self::section_label(ui, "REPOSITORY", dark);
+                            for (label, panel) in [
+                                ("Status", Panel::Status),
+                                ("Branches", Panel::Branches),
+                                ("Log", Panel::Log),
+                                ("Diff", Panel::Diff),
+                                ("Remotes", Panel::Remotes),
+                                ("Tags", Panel::Tags),
+                                ("Stash", Panel::Stash),
+                                ("Files", Panel::Files),
+                                ("Issues", Panel::Issues),
+                                ("Pull requests", Panel::Pulls),
+                                ("Actions", Panel::Actions),
+                                ("Releases", Panel::Releases),
+                                ("Wiki", Panel::Wiki),
+                            ] {
+                                let selected = self.panel == panel;
+                                if Self::nav_item(ui, selected, label, dark).clicked() {
+                                    self.panel = panel;
+                                    self.ensure_panel_data(panel);
+                                }
+                            }
+                        } else {
+                            ui.add_space(14.0);
+                            egui::Frame::none()
+                                .fill(if dark {
+                                    egui::Color32::from_rgb(28, 32, 40)
+                                } else {
+                                    egui::Color32::from_rgb(236, 240, 246)
+                                })
+                                .rounding(egui::Rounding::same(10.0))
+                                .inner_margin(12.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("No repo open")
+                                            .size(12.5)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Open a repository from Home to unlock Status, Branches, Files, and GitHub tools.",
+                                        )
+                                        .size(11.5)
+                                        .color(Self::muted_color(dark)),
+                                    );
+                                });
+                        }
+                    });
             });
 
         if self.panel == Panel::Actions && self.watched_run_id.is_some() {
@@ -1509,7 +1874,17 @@ impl eframe::App for QuickGitApp {
             }
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.panel {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(if dark {
+                        egui::Color32::from_rgb(20, 22, 28)
+                    } else {
+                        egui::Color32::from_rgb(246, 248, 250)
+                    })
+                    .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
+            )
+            .show(ctx, |ui| match self.panel {
             Panel::Home => self.ui_home(ui),
             Panel::Clone => self.ui_clone(ui),
             Panel::Browse => self.ui_browse(ui),
@@ -1536,7 +1911,7 @@ impl eframe::App for QuickGitApp {
 
 impl QuickGitApp {
     fn ui_home(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Home");
+        Self::page_title(ui, "Home", self.prefs.dark);
         ui.label("Your local repositories. Open one to work with Status, Branches, Files, and more.");
         ui.add_space(8.0);
 
@@ -1631,7 +2006,7 @@ impl QuickGitApp {
     }
 
     fn ui_files(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Files");
+        Self::page_title(ui, "Files", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
             ui.label("Open a repository first.");
             return;
@@ -1783,7 +2158,7 @@ impl QuickGitApp {
     }
 
     fn ui_credentials(&mut self, ui: &mut egui::Ui) {
-        ui.heading("GitHub credentials");
+        Self::page_title(ui, "Credentials", self.prefs.dark);
         ui.label(
             "Sign in with your GitHub username and a Personal Access Token (PAT). \
              Create a token at GitHub → Settings → Developer settings → Personal access tokens.",
@@ -1895,7 +2270,7 @@ impl QuickGitApp {
     }
 
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Browse GitHub");
+        Self::page_title(ui, "Browse GitHub", self.prefs.dark);
         if !self.prefs.is_github_logged_in() {
             ui.label("You are not logged in.");
             if ui.button("Go to Credentials").clicked() {
@@ -2070,7 +2445,7 @@ impl QuickGitApp {
     }
 
     fn ui_status(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Status / Changes");
+        Self::page_title(ui, "Status", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
             ui.label("No repository open.");
             return;
@@ -2234,7 +2609,7 @@ impl QuickGitApp {
     }
 
     fn ui_branches(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Branches");
+        Self::page_title(ui, "Branches", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
             ui.label("No repository open.");
             return;
@@ -2274,7 +2649,7 @@ impl QuickGitApp {
     }
 
     fn ui_log(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Repository log");
+        Self::page_title(ui, "Repository log", self.prefs.dark);
         ui.label("Commit history for the open repository.");
         if self.repo.is_none() {
             ui.label("Open a repository from Home to view its log.");
@@ -2298,7 +2673,7 @@ impl QuickGitApp {
     }
 
     fn ui_diff(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Diff (workdir)");
+        Self::page_title(ui, "Diff", self.prefs.dark);
         if self.repo.is_none() {
             ui.label("No repository open.");
             return;
@@ -2312,7 +2687,7 @@ impl QuickGitApp {
     }
 
     fn ui_remotes(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Remotes");
+        Self::page_title(ui, "Remotes", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
             ui.label("No repository open.");
             return;
@@ -2367,7 +2742,7 @@ impl QuickGitApp {
     }
 
     fn ui_tags(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Tags");
+        Self::page_title(ui, "Tags", self.prefs.dark);
         if self.repo.is_none() {
             ui.label("No repository open.");
             return;
@@ -2380,7 +2755,7 @@ impl QuickGitApp {
     }
 
     fn ui_stash(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Stash");
+        Self::page_title(ui, "Stash", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
             ui.label("No repository open.");
             return;
@@ -2405,7 +2780,7 @@ impl QuickGitApp {
     }
 
     fn ui_clone(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Clone");
+        Self::page_title(ui, "Clone", self.prefs.dark);
         ui.label("Clone URL");
         ui.text_edit_singleline(&mut self.clone_url);
         ui.label("Destination folder");
@@ -2437,7 +2812,7 @@ impl QuickGitApp {
     }
 
     fn ui_app_log(&mut self, ui: &mut egui::Ui) {
-        ui.heading("App log");
+        Self::page_title(ui, "App log", self.prefs.dark);
         ui.label("Internal activity log for this session (commits, API calls, errors).");
         ui.horizontal(|ui| {
             if ui.button("Clear").clicked() {
@@ -2473,7 +2848,7 @@ impl QuickGitApp {
     }
 
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
+        Self::page_title(ui, "Settings", self.prefs.dark);
         ui.label("Appearance");
         ui.horizontal(|ui| {
             if ui.selectable_label(self.prefs.dark, "Dark").clicked() {
@@ -2578,7 +2953,7 @@ impl QuickGitApp {
     }
 
     fn ui_profile(&mut self, ui: &mut egui::Ui) {
-        ui.heading("GitHub profile");
+        Self::page_title(ui, "Profile", self.prefs.dark);
         if !self.prefs.is_github_logged_in() {
             ui.label("Sign in on the Credentials page first.");
             if ui.button("Go to Credentials").clicked() {
@@ -2772,7 +3147,7 @@ impl QuickGitApp {
     }
 
     fn ui_issues(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Issues");
+        Self::page_title(ui, "Issues", self.prefs.dark);
         self.ui_hosted_toolbar(ui, "issues");
         ui.separator();
         ui.collapsing("Create issue", |ui| {
@@ -2923,7 +3298,7 @@ impl QuickGitApp {
     }
 
     fn ui_pulls(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Pull requests");
+        Self::page_title(ui, "Pull requests", self.prefs.dark);
         self.ui_hosted_toolbar(ui, "pulls");
         ui.separator();
         ui.collapsing("Create pull request", |ui| {
@@ -3083,7 +3458,7 @@ impl QuickGitApp {
     }
 
     fn ui_actions(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Actions");
+        Self::page_title(ui, "Actions", self.prefs.dark);
         self.ui_hosted_toolbar(ui, "actions");
         ui.separator();
 
@@ -3366,7 +3741,7 @@ impl QuickGitApp {
     }
 
     fn ui_releases(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Releases");
+        Self::page_title(ui, "Releases", self.prefs.dark);
         self.ui_hosted_toolbar(ui, "releases");
         ui.separator();
         ui.collapsing("Create release", |ui| {
@@ -3537,7 +3912,7 @@ impl QuickGitApp {
     }
 
     fn ui_wiki(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Wiki");
+        Self::page_title(ui, "Wiki", self.prefs.dark);
         let (Some(o), Some(n)) = (self.gh_owner.clone(), self.gh_name.clone()) else {
             ui.label("No GitHub remote detected. Add a github.com remote to use the wiki.");
             return;
