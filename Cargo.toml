@@ -1,16 +1,16 @@
 [package]
 name = "quickgit-rust"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.75"
-description = "QuickGitRust — native Git client (Rust rewrite of QuickGit)"
+rust-version = "1.78"
+description = "QuickGitRust — native graphical Git client (Rust rewrite of QuickGit)"
 license = "MIT"
 readme = "README.md"
 authors = ["QuickGitNEXT"]
 repository = "https://github.com/QuickGitNEXT/QuickGitRust"
 homepage = "https://github.com/QuickGitNEXT/QuickGitRust"
-keywords = ["git", "vcs", "cli", "desktop"]
-categories = ["command-line-utilities", "development-tools"]
+keywords = ["git", "vcs", "gui", "desktop"]
+categories = ["development-tools", "gui"]
 
 [[bin]]
 name = "quickgit-rust"
@@ -30,7 +30,11 @@ regex = "1"
 url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "io-util", "sync", "time"] }
+# GUI
+eframe = { version = "0.29", default-features = true, features = ["default_fonts", "glow"] }
+egui = "0.29"
+rfd = "0.15"
+open = "5"
 
 [dev-dependencies]
 tempfile = "3"
@@ -40,38 +44,31 @@ lto = true
 codegen-units = 1
 strip = true
 
-# --- packaging metadata ---
-
 [package.metadata.deb]
 name = "quickgit-rust"
 maintainer = "QuickGitNEXT <quickgit@users.noreply.github.com>"
 copyright = "2026 QuickGitNEXT"
 license-file = ["LICENSE", "0"]
-extended-description = """QuickGitRust is a native Git *command-line* client written in Rust (rewrite of QuickGit).
-It is not a graphical application yet — run it from a terminal, or use the menu
-launcher which opens a terminal session.
-
-Commands: status, stage/commit, branches, log, diff, remotes, tags, stash, clone."""
+extended-description = """\
+QuickGitRust is a native graphical Git client written in Rust (rewrite of QuickGit-NEXT).
+Open repositories, view status, stage/commit, branches, log, diff, remotes, tags, stash, and clone."""
 section = "vcs"
 priority = "optional"
-depends = "$auto, libc6"
+depends = "$auto"
 assets = [
   ["target/release/quickgit-rust", "usr/bin/", "755"],
-  ["packaging/quickgit-rust-launcher.sh", "usr/bin/quickgit-rust-launcher", "755"],
   ["README.md", "usr/share/doc/quickgit-rust/README.md", "644"],
   ["LICENSE", "usr/share/doc/quickgit-rust/LICENSE", "644"],
   ["packaging/quickgit-rust.desktop", "usr/share/applications/", "644"],
 ]
-conf-files = []
 
 [package.metadata.generate-rpm]
 name = "quickgit-rust"
 license = "MIT"
-summary = "QuickGitRust — native Git CLI client"
+summary = "QuickGitRust — native graphical Git client"
 auto-req = "no"
 assets = [
   { source = "target/release/quickgit-rust", dest = "/usr/bin/quickgit-rust", mode = "755" },
-  { source = "packaging/quickgit-rust-launcher.sh", dest = "/usr/bin/quickgit-rust-launcher", mode = "755" },
   { source = "README.md", dest = "/usr/share/doc/quickgit-rust/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/doc/quickgit-rust/LICENSE", mode = "644" },
   { source = "packaging/quickgit-rust.desktop", dest = "/usr/share/applications/quickgit-rust.desktop", mode = "644" },
@@ -80,6 +77,5 @@ assets = [
 [package.metadata.wix]
 name = "QuickGitRust"
 manufacturer = "QuickGitNEXT"
-product-icon = "packaging/icon.ico"
 license = false
 eula = false

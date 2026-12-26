@@ -33,7 +33,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake binutils xz-utils
+          sudo apt-get install -y libssl-dev pkg-config cmake binutils xz-utils libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
 
       - name: Install cargo-deb
         run: cargo install cargo-deb --locked --force
@@ -67,7 +67,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake rpm
+          sudo apt-get install -y libssl-dev pkg-config cmake rpm libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
       - name: Install cargo-generate-rpm
         run: cargo install cargo-generate-rpm --locked --force
@@ -104,7 +104,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake curl file
+          sudo apt-get install -y libssl-dev pkg-config cmake curl file libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
       - name: Build release binary
         run: cargo build --release

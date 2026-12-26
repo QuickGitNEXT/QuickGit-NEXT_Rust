@@ -22,7 +22,6 @@ APPDIR="$WORKDIR/${APP}.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m755 "$BIN" "$APPDIR/usr/bin/quickgit-rust"
-install -m755 "$ROOT/packaging/quickgit-rust-launcher.sh" "$APPDIR/usr/bin/quickgit-rust-launcher"
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/usr/share/applications/quickgit-rust.desktop"
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/quickgit-rust.desktop"
 
@@ -38,11 +37,7 @@ fi
 cat > "$APPDIR/AppRun" << 'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-if [ "$#" -eq 0 ]; then
-  exec "$HERE/usr/bin/quickgit-rust-launcher"
-else
-  exec "$HERE/usr/bin/quickgit-rust" "$@"
-fi
+exec "$HERE/usr/bin/quickgit-rust" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
 

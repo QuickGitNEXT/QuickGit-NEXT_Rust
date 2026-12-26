@@ -1,4 +1,4 @@
-//! QuickGitRust CLI — full rewrite command surface.
+//! QuickGitRust — graphical Git client with CLI compatibility.
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -15,82 +15,62 @@ use std::path::PathBuf;
 #[command(
     name = "quickgit-rust",
     version,
-    about = "QuickGitRust — native Git client (Rust rewrite of QuickGit)"
+    about = "QuickGitRust — native graphical Git client (Rust rewrite of QuickGit)"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// App name, version, config path
+    /// Launch the graphical application (default when no subcommand)
+    Gui,
     About,
-    /// List remembered repositories
     Repos,
-    /// Open a repository and print summary
     Open { path: PathBuf },
-    /// Working tree status
     Status { path: PathBuf },
-    /// List branches
     Branches {
         path: PathBuf,
         #[arg(long)]
         remotes: bool,
     },
-    /// Create a branch
     BranchCreate { path: PathBuf, name: String },
-    /// Checkout a branch
     Checkout { path: PathBuf, name: String },
-    /// Commit history
     Log {
         path: PathBuf,
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
-    /// Stage all changes
     StageAll { path: PathBuf },
-    /// Stage specific paths
     Stage {
         path: PathBuf,
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// Create a commit
     Commit { path: PathBuf, message: String },
-    /// Show workdir diff
     Diff { path: PathBuf },
-    /// List remotes
     Remotes { path: PathBuf },
-    /// Fetch a remote
     Fetch {
         path: PathBuf,
         #[arg(default_value = "origin")]
         remote: String,
     },
-    /// List tags
     Tags { path: PathBuf },
-    /// List stashes
     StashList { path: PathBuf },
-    /// Save a stash
     StashPush {
         path: PathBuf,
         #[arg(short, long)]
         message: Option<String>,
     },
-    /// Clone a repository
     Clone {
         url: String,
         #[arg(default_value = ".")]
         dest: PathBuf,
     },
-    /// Initialize a new repository
     Init { path: PathBuf },
-    /// Remember a repository path
     Remember { path: PathBuf },
-    /// Set UI mode preference (material|classic|chrome)
     SetMode { mode: String },
-    /// Toggle dark preference
     ToggleDark,
 }
 
@@ -111,14 +91,19 @@ fn main() {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::About => {
+        None | Some(Commands::Gui) => {
+            ui::run_gui().map_err(|e| anyhow::anyhow!("GUI error: {e}"))?;
+            Ok(())
+        }
+        Some(Commands::About) => {
             println!("{} v{}", ui::APP_NAME, env!("CARGO_PKG_VERSION"));
             println!("{}", ui::APP_TAGLINE);
             println!("Config: {}", Prefs::path().display());
             let p = Prefs::load();
             println!("UI mode: {:?} · dark={}", p.ui_mode, p.dark);
+            Ok(())
         }
-        Commands::Repos => {
+        Some(Commands::Repos) => {
             let prefs = Prefs::load();
             if prefs.recent_repos.is_empty() {
                 println!("(no recent repositories)");
@@ -127,21 +112,19 @@ fn run() -> Result<()> {
                     println!("{r}");
                 }
             }
+            Ok(())
         }
-        Commands::Open { path } => {
+        Some(Commands::Open { path }) => {
             let repo = OpenRepo::open(&path)?;
             let mut prefs = Prefs::load();
             prefs.remember_repo(&repo.path.display().to_string());
             println!("{}", StatusService::summary(&repo)?);
-            println!("path: {}", repo.path.display());
+            Ok(())
         }
-        Commands::Status { path } => {
+        Some(Commands::Status { path }) => {
             let repo = OpenRepo::open(&path)?;
             let s = StatusService::snapshot(&repo)?;
             println!("branch: {}", s.branch);
-            if let Some(u) = &s.upstream {
-                println!("upstream: {u} (ahead {}, behind {})", s.ahead, s.behind);
-            }
             if s.entries.is_empty() {
                 println!("Working tree clean.");
             } else {
@@ -149,121 +132,115 @@ fn run() -> Result<()> {
                     println!("{:>4}  {}", e.status, e.path);
                 }
             }
+            Ok(())
         }
-        Commands::Branches { path, remotes } => {
+        Some(Commands::Branches { path, remotes }) => {
             let repo = OpenRepo::open(&path)?;
             for b in BranchService::list(&repo, remotes)? {
                 let mark = if b.is_head { "*" } else { " " };
-                let kind = if b.is_remote { "rem" } else { "loc" };
-                println!("{mark} [{kind}] {}", b.name);
+                println!("{mark} {}", b.name);
             }
+            Ok(())
         }
-        Commands::BranchCreate { path, name } => {
-            let repo = OpenRepo::open(&path)?;
-            BranchService::create(&repo, &name)?;
-            println!("created branch {name}");
+        Some(Commands::BranchCreate { path, name }) => {
+            BranchService::create(&OpenRepo::open(&path)?, &name)?;
+            println!("created {name}");
+            Ok(())
         }
-        Commands::Checkout { path, name } => {
-            let repo = OpenRepo::open(&path)?;
-            BranchService::checkout(&repo, &name)?;
+        Some(Commands::Checkout { path, name }) => {
+            BranchService::checkout(&OpenRepo::open(&path)?, &name)?;
             println!("checked out {name}");
+            Ok(())
         }
-        Commands::Log { path, limit } => {
-            let repo = OpenRepo::open(&path)?;
-            for c in HistoryService::log(&repo, limit)? {
+        Some(Commands::Log { path, limit }) => {
+            for c in HistoryService::log(&OpenRepo::open(&path)?, limit)? {
                 println!("{} {} ({}) {}", c.id, c.time, c.author, c.summary);
             }
+            Ok(())
         }
-        Commands::StageAll { path } => {
-            let repo = OpenRepo::open(&path)?;
-            CommitService::stage_all(&repo)?;
+        Some(Commands::StageAll { path }) => {
+            CommitService::stage_all(&OpenRepo::open(&path)?)?;
             println!("staged all");
+            Ok(())
         }
-        Commands::Stage { path, files } => {
-            let repo = OpenRepo::open(&path)?;
+        Some(Commands::Stage { path, files }) => {
             let refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
-            CommitService::stage_paths(&repo, &refs)?;
-            println!("staged {} path(s)", files.len());
+            CommitService::stage_paths(&OpenRepo::open(&path)?, &refs)?;
+            println!("staged");
+            Ok(())
         }
-        Commands::Commit { path, message } => {
-            let repo = OpenRepo::open(&path)?;
-            let id = CommitService::commit(&repo, &message)?;
+        Some(Commands::Commit { path, message }) => {
+            let id = CommitService::commit(&OpenRepo::open(&path)?, &message)?;
             println!("committed {id}");
+            Ok(())
         }
-        Commands::Diff { path } => {
-            let repo = OpenRepo::open(&path)?;
-            print!("{}", DiffService::workdir(&repo)?);
+        Some(Commands::Diff { path }) => {
+            print!("{}", DiffService::workdir(&OpenRepo::open(&path)?)?);
+            Ok(())
         }
-        Commands::Remotes { path } => {
-            let repo = OpenRepo::open(&path)?;
-            for r in RemoteService::list(&repo)? {
+        Some(Commands::Remotes { path }) => {
+            for r in RemoteService::list(&OpenRepo::open(&path)?)? {
                 println!("{}\t{}", r.name, r.url);
             }
+            Ok(())
         }
-        Commands::Fetch { path, remote } => {
-            let repo = OpenRepo::open(&path)?;
-            RemoteService::fetch(&repo, &remote)?;
+        Some(Commands::Fetch { path, remote }) => {
+            RemoteService::fetch(&OpenRepo::open(&path)?, &remote)?;
             println!("fetched {remote}");
+            Ok(())
         }
-        Commands::Tags { path } => {
-            let repo = OpenRepo::open(&path)?;
-            for t in TagService::list(&repo)? {
+        Some(Commands::Tags { path }) => {
+            for t in TagService::list(&OpenRepo::open(&path)?)? {
                 println!("{}\t{}", t.name, t.target);
             }
+            Ok(())
         }
-        Commands::StashList { path } => {
-            let repo = OpenRepo::open(&path)?;
-            let list = StashService::list(&repo)?;
-            if list.is_empty() {
-                println!("(no stashes)");
-            } else {
-                for s in list {
-                    println!("{s}");
-                }
+        Some(Commands::StashList { path }) => {
+            for s in StashService::list(&OpenRepo::open(&path)?)? {
+                println!("{s}");
             }
+            Ok(())
         }
-        Commands::StashPush { path, message } => {
-            let repo = OpenRepo::open(&path)?;
-            StashService::push(&repo, message.as_deref())?;
+        Some(Commands::StashPush { path, message }) => {
+            StashService::push(&OpenRepo::open(&path)?, message.as_deref())?;
             println!("stash saved");
+            Ok(())
         }
-        Commands::Clone { url, dest } => {
+        Some(Commands::Clone { url, dest }) => {
             CloneService::clone(&url, &dest)?;
             println!("cloned into {}", dest.display());
-            let mut prefs = Prefs::load();
-            if let Ok(repo) = OpenRepo::open(&dest) {
-                prefs.remember_repo(&repo.path.display().to_string());
-            }
+            Ok(())
         }
-        Commands::Init { path } => {
+        Some(Commands::Init { path }) => {
             let repo = OpenRepo::init(&path)?;
-            let mut prefs = Prefs::load();
-            prefs.remember_repo(&repo.path.display().to_string());
             println!("initialized {}", repo.path.display());
+            Ok(())
         }
-        Commands::Remember { path } => {
+        Some(Commands::Remember { path }) => {
             let repo = OpenRepo::open(&path)?;
             let mut prefs = Prefs::load();
             prefs.remember_repo(&repo.path.display().to_string());
             println!("remembered {}", repo.path.display());
+            Ok(())
         }
-        Commands::SetMode { mode } => {
+        Some(Commands::SetMode { mode }) => {
             let mut prefs = Prefs::load();
             prefs.ui_mode = match mode.to_lowercase().as_str() {
                 "material" => UiMode::Material,
                 "classic" | "a11" | "material_classic" => UiMode::MaterialClassicA11,
                 "chrome" => UiMode::Chrome,
-                other => bail!("unknown mode '{other}' (material|classic|chrome)"),
+                other => bail!("unknown mode '{other}'"),
             };
             prefs.save().context("save prefs")?;
-            println!("ui mode set to {:?}", prefs.ui_mode);
+            println!("ui mode {:?}", prefs.ui_mode);
+            Ok(())
         }
-        Commands::ToggleDark => {
+        Some(Commands::ToggleDark) => {
             let mut prefs = Prefs::load();
             prefs.dark = !prefs.dark;
             prefs.save().context("save prefs")?;
             println!("dark={}", prefs.dark);
+            Ok(())
         }
     }
-    Ok(())
 }

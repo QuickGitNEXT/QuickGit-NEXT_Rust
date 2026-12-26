@@ -1,12 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=QuickGitRust
-GenericName=Git CLI
-Comment=QuickGitRust terminal Git client (CLI — not a GUI window)
-Exec=quickgit-rust-launcher
-Icon=utilities-terminal
-Terminal=true
-Categories=Development;RevisionControl;ConsoleOnly;
-Keywords=git;vcs;quickgit;cli;
-StartupNotify=false
-NoDisplay=false
+GenericName=Git Client
+Comment=Native graphical Git client — QuickGit Rust rewrite
+Exec=quickgit-rust
+Icon=quickgit-rust
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;vcs;quickgit;
+StartupNotify=true
