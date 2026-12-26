@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=QuickGitRust
+GenericName=Git Client
+Comment=Native Git client — QuickGit Rust rewrite
+Exec=quickgit-rust about
+Icon=quickgit-rust
+Terminal=true
+Categories=Development;RevisionControl;
+Keywords=git;vcs;quickgit;
+StartupNotify=false

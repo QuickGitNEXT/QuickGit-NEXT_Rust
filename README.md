@@ -53,3 +53,27 @@ src/
 MIT
 
 Co-authored with Grok AI.
+
+## Packages (.deb / .rpm / .AppImage / .msi)
+
+GitHub Actions workflow **Package** (`.github/workflows/package.yml`) builds:
+
+| Format | Runner | Tool |
+|--------|--------|------|
+| `.deb` | Ubuntu | `cargo-deb` |
+| `.rpm` | Ubuntu + rpm | `cargo-generate-rpm` |
+| `.AppImage` | Ubuntu | `scripts/build-appimage.sh` + appimagetool |
+| `.msi` | Windows | `cargo-wix` |
+
+Artifacts upload on every run of the Package workflow; tagged `v*` pushes also attach them to a GitHub Release.
+
+Local (Linux):
+
+```bash
+cargo install cargo-deb cargo-generate-rpm
+cargo deb
+cargo build --release && cargo generate-rpm
+./scripts/build-appimage.sh
+```
+
+Local (Windows): install [WiX Toolset](https://wixtoolset.org/), then `cargo install cargo-wix && cargo wix`.

@@ -1,0 +1,139 @@
+name: Package
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------- Debian .deb ----------
+  deb:
+    name: .deb (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake binutils
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+      - name: Build .deb
+        run: cargo deb --output dist/
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickgit-rust-deb
+          path: dist/*.deb
+
+  # ---------- RPM ----------
+  rpm:
+    name: .rpm (Fedora)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake rpm
+      - name: Install cargo-generate-rpm
+        run: cargo install cargo-generate-rpm --locked
+      - name: Build release binary
+        run: cargo build --release
+      - name: Generate .rpm
+        run: |
+          mkdir -p dist
+          cargo generate-rpm --output dist/
+      - name: Upload .rpm
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickgit-rust-rpm
+          path: dist/*.rpm
+
+  # ---------- AppImage ----------
+  appimage:
+    name: .AppImage (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake curl fuse libfuse2 || true
+      - name: Build release
+        run: cargo build --release
+      - name: Build AppImage
+        run: |
+          chmod +x scripts/build-appimage.sh
+          mkdir -p dist
+          OUT_DIR="$PWD/dist" ./scripts/build-appimage.sh
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickgit-rust-appimage
+          path: dist/*.AppImage
+
+  # ---------- Windows MSI ----------
+  msi:
+    name: .msi (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked
+      - name: Build release
+        run: cargo build --release
+      - name: Init WiX (if missing)
+        shell: bash
+        run: |
+          if [[ ! -f wix/main.wxs ]]; then
+            cargo wix init --force
+          fi
+      - name: Build MSI
+        run: cargo wix --nocapture --package quickgit-rust
+      - name: Upload MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickgit-rust-msi
+          path: |
+            target/wix/*.msi
+            target/wix/**/*.msi
+
+  # ---------- Collect release assets ----------
+  release:
+    name: GitHub Release assets
+    needs: [deb, rpm, appimage, msi]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: List artifacts
+        run: find artifacts -type f
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*.deb
+            artifacts/**/*.rpm
+            artifacts/**/*.AppImage
+            artifacts/**/*.msi
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

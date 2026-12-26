@@ -3,11 +3,14 @@ name = "quickgit-rust"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "QuickGitRust — full Rust rewrite of QuickGit desktop"
+description = "QuickGitRust — native Git client (Rust rewrite of QuickGit)"
 license = "MIT"
 readme = "README.md"
 authors = ["QuickGitNEXT"]
 repository = "https://github.com/QuickGitNEXT/QuickGitRust"
+homepage = "https://github.com/QuickGitNEXT/QuickGitRust"
+keywords = ["git", "vcs", "cli", "desktop"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "quickgit-rust"
@@ -36,3 +39,43 @@ tempfile = "3"
 lto = true
 codegen-units = 1
 strip = true
+
+# --- packaging metadata ---
+
+[package.metadata.deb]
+name = "quickgit-rust"
+maintainer = "QuickGitNEXT <quickgit@users.noreply.github.com>"
+copyright = "2026 QuickGitNEXT"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+QuickGitRust is a native Git client written in Rust, the rewrite track of QuickGit.
+Provides status, stage/commit, branches, log, diff, remotes, tags, stash, and clone."""
+section = "vcs"
+priority = "optional"
+depends = "$auto"
+assets = [
+  ["target/release/quickgit-rust", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/quickgit-rust/README.md", "644"],
+  ["LICENSE", "usr/share/doc/quickgit-rust/LICENSE", "644"],
+  ["packaging/quickgit-rust.desktop", "usr/share/applications/", "644"],
+]
+conf-files = []
+
+[package.metadata.generate-rpm]
+name = "quickgit-rust"
+license = "MIT"
+summary = "QuickGitRust — native Git client"
+auto-req = "no"
+assets = [
+  { source = "target/release/quickgit-rust", dest = "/usr/bin/quickgit-rust", mode = "755" },
+  { source = "README.md", dest = "/usr/share/doc/quickgit-rust/README.md", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/doc/quickgit-rust/LICENSE", mode = "644" },
+  { source = "packaging/quickgit-rust.desktop", dest = "/usr/share/applications/quickgit-rust.desktop", mode = "644" },
+]
+
+[package.metadata.wix]
+name = "QuickGitRust"
+manufacturer = "QuickGitNEXT"
+product-icon = "packaging/icon.ico"
+license = false
+eula = false
