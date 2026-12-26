@@ -11,6 +11,14 @@ impl CommitService {
         repo.stage_paths(paths)
     }
 
+    pub fn unstage_paths(repo: &OpenRepo, paths: &[&str]) -> Result<(), RepoError> {
+        repo.unstage_paths(paths)
+    }
+
+    pub fn unstage_all(repo: &OpenRepo) -> Result<(), RepoError> {
+        repo.unstage_all()
+    }
+
     pub fn commit(repo: &OpenRepo, message: &str) -> Result<String, RepoError> {
         if message.trim().is_empty() {
             return Err(RepoError::Msg("commit message required".into()));

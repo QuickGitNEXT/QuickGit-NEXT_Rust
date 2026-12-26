@@ -223,9 +223,48 @@ impl OpenRepo {
         let repo = self.repo()?;
         let mut index = repo.index()?;
         for p in paths {
-            index.add_path(Path::new(p))?;
+            // Untracked / modified: add_path; deleted paths need remove
+            let path = Path::new(p);
+            if path.exists() {
+                index.add_path(path)?;
+            } else {
+                // stage deletion
+                let _ = index.remove_path(path);
+            }
         }
         index.write()?;
+        Ok(())
+    }
+
+    pub fn unstage_paths(&self, paths: &[&str]) -> Result<(), RepoError> {
+        let repo = self.repo()?;
+        match repo.revparse_single("HEAD") {
+            Ok(obj) => {
+                repo.reset_default(Some(&obj), paths)?;
+            }
+            Err(_) => {
+                let mut index = repo.index()?;
+                for p in paths {
+                    let _ = index.remove_path(Path::new(p));
+                }
+                index.write()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unstage_all(&self) -> Result<(), RepoError> {
+        let repo = self.repo()?;
+        match repo.revparse_single("HEAD") {
+            Ok(obj) => {
+                repo.reset_default(Some(&obj), &["."] as &[&str])?;
+            }
+            Err(_) => {
+                let mut index = repo.index()?;
+                index.clear()?;
+                index.write()?;
+            }
+        }
         Ok(())
     }
 
@@ -263,14 +302,131 @@ impl OpenRepo {
     }
 
     pub fn fetch(&self, remote_name: &str) -> Result<(), RepoError> {
+        self.fetch_with_token(remote_name, None)
+    }
+
+    pub fn fetch_with_token(&self, remote_name: &str, token: Option<&str>) -> Result<(), RepoError> {
         let repo = self.repo()?;
         let mut remote = repo.find_remote(remote_name)?;
+        let token_owned = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
-        cbs.credentials(|_url, username, _| Cred::ssh_key_from_agent(username.unwrap_or("git")));
+        cbs.credentials(move |_url, username, allowed| {
+            if allowed.contains(git2::CredentialType::SSH_KEY) {
+                Cred::ssh_key_from_agent(username.unwrap_or("git"))
+            } else if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
+                if let Some(ref t) = token_owned {
+                    Cred::userpass_plaintext(username.unwrap_or("git"), t)
+                } else {
+                    Cred::default()
+                }
+            } else {
+                Cred::default()
+            }
+        });
         let mut opts = FetchOptions::new();
         opts.remote_callbacks(cbs);
         remote.fetch(&[] as &[&str], Some(&mut opts), None)?;
         Ok(())
+    }
+
+    /// Push the current branch to `remote_name` (e.g. origin).
+    pub fn push(&self, remote_name: &str, token: Option<&str>) -> Result<(), RepoError> {
+        let repo = self.repo()?;
+        let head = repo.head()?;
+        if !head.is_branch() {
+            return Err(RepoError::Msg(
+                "detached HEAD — checkout a branch before push".into(),
+            ));
+        }
+        let branch = head
+            .shorthand()
+            .ok_or_else(|| RepoError::Msg("cannot determine branch name".into()))?
+            .to_string();
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let mut remote = repo.find_remote(remote_name)?;
+        let token_owned = token.map(|s| s.to_string());
+        let mut cbs = RemoteCallbacks::new();
+        cbs.credentials(move |_url, username, allowed| {
+            if allowed.contains(git2::CredentialType::SSH_KEY) {
+                Cred::ssh_key_from_agent(username.unwrap_or("git"))
+            } else if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
+                if let Some(ref t) = token_owned {
+                    Cred::userpass_plaintext(username.unwrap_or("git"), t)
+                } else {
+                    Cred::default()
+                }
+            } else {
+                Cred::default()
+            }
+        });
+        let mut push_opts = git2::PushOptions::new();
+        push_opts.remote_callbacks(cbs);
+        remote.push(&[refspec.as_str()], Some(&mut push_opts))?;
+        Ok(())
+    }
+
+    /// Fetch from remote then merge the upstream tracking branch into HEAD.
+    pub fn pull(&self, remote_name: &str, token: Option<&str>) -> Result<String, RepoError> {
+        self.fetch_with_token(remote_name, token)?;
+        let repo = self.repo()?;
+        let head = repo.head()?;
+        if !head.is_branch() {
+            return Err(RepoError::Msg("detached HEAD — cannot pull".into()));
+        }
+        let local_branch_name = head
+            .shorthand()
+            .ok_or_else(|| RepoError::Msg("cannot determine branch name".into()))?
+            .to_string();
+        let local_branch = repo.find_branch(&local_branch_name, BranchType::Local)?;
+        let upstream = local_branch.upstream().map_err(|_| {
+            RepoError::Msg(format!(
+                "branch '{local_branch_name}' has no upstream — set upstream or push first"
+            ))
+        })?;
+        let upstream_oid = upstream
+            .get()
+            .target()
+            .ok_or_else(|| RepoError::Msg("upstream has no target".into()))?;
+        let annotated = repo.find_annotated_commit(upstream_oid)?;
+        let (analysis, _pref) = repo.merge_analysis(&[&annotated])?;
+        if analysis.is_up_to_date() {
+            return Ok("Already up to date.".into());
+        }
+        if analysis.is_fast_forward() {
+            let refname = format!("refs/heads/{local_branch_name}");
+            let mut reference = repo.find_reference(&refname)?;
+            reference.set_target(upstream_oid, "pull: fast-forward")?;
+            repo.set_head(&refname)?;
+            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
+            return Ok(format!("Fast-forwarded {local_branch_name}."));
+        }
+        if analysis.is_normal() {
+            repo.merge(&[&annotated], None, None)?;
+            let mut index = repo.index()?;
+            if index.has_conflicts() {
+                return Err(RepoError::Msg(
+                    "merge conflicts — resolve in the working tree, then commit".into(),
+                ));
+            }
+            let tree_id = index.write_tree()?;
+            let tree = repo.find_tree(tree_id)?;
+            let sig = repo.signature()?;
+            let parent = repo.head()?.peel_to_commit()?;
+            let merge_commit = repo.find_commit(upstream_oid)?;
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                &format!("Merge branch '{local_branch_name}' of {remote_name}"),
+                &tree,
+                &[&parent, &merge_commit],
+            )?;
+            repo.cleanup_state()?;
+            return Ok(format!("Merged upstream into {local_branch_name}."));
+        }
+        Err(RepoError::Msg(
+            "pull: unsupported merge analysis result".into(),
+        ))
     }
 
     pub fn diff_workdir(&self) -> Result<String, RepoError> {

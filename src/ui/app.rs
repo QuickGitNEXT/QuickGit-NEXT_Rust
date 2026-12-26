@@ -1153,6 +1153,63 @@ impl QuickGitApp {
             ui.label("No repository open.");
             return;
         };
+        let remote_name = self
+            .remotes
+            .first()
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "origin".into());
+        let token = self.token_opt().map(|s| s.to_string());
+
+        // Sync actions
+        ui.horizontal(|ui| {
+            if ui
+                .button("⬇ Pull")
+                .on_hover_text(format!("git pull ({remote_name})"))
+                .clicked()
+            {
+                match RemoteService::pull(&repo, &remote_name, token.as_deref()) {
+                    Ok(msg) => {
+                        self.status_msg = msg;
+                        self.error_msg.clear();
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+            if ui
+                .button("⬆ Push")
+                .on_hover_text(format!("git push ({remote_name})"))
+                .clicked()
+            {
+                match RemoteService::push(&repo, &remote_name, token.as_deref()) {
+                    Ok(()) => {
+                        self.status_msg = format!("Pushed to {remote_name}.");
+                        self.error_msg.clear();
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+            if ui
+                .button("Fetch")
+                .on_hover_text(format!("git fetch ({remote_name})"))
+                .clicked()
+            {
+                match RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref()) {
+                    Ok(()) => {
+                        self.status_msg = format!("Fetched {remote_name}.");
+                        self.error_msg.clear();
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+            ui.separator();
+            if ui.button("Refresh").clicked() {
+                self.refresh_all();
+            }
+        });
+
         if let Some(st) = &self.status {
             ui.label(format!(
                 "Branch: {}  ·  {} change(s)  ·  ahead {}  behind {}",
@@ -1165,16 +1222,38 @@ impl QuickGitApp {
                 ui.label(format!("Upstream: {u}"));
             }
             ui.separator();
+            let entries = st.entries.clone();
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                if st.entries.is_empty() {
+                if entries.is_empty() {
                     ui.label("Working tree clean.");
                 } else {
-                    for e in &st.entries {
-                        ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                    for e in &entries {
+                        ui.horizontal(|ui| {
+                            ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                            if ui.small_button("Stage").clicked() {
+                                match CommitService::stage_paths(&repo, &[&e.path]) {
+                                    Ok(()) => {
+                                        self.status_msg = format!("Staged {}", e.path);
+                                        self.refresh_all();
+                                    }
+                                    Err(err) => self.error_msg = err.to_string(),
+                                }
+                            }
+                            if ui.small_button("Unstage").clicked() {
+                                match CommitService::unstage_paths(&repo, &[&e.path]) {
+                                    Ok(()) => {
+                                        self.status_msg = format!("Unstaged {}", e.path);
+                                        self.refresh_all();
+                                    }
+                                    Err(err) => self.error_msg = err.to_string(),
+                                }
+                            }
+                        });
                     }
                 }
             });
         }
+
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button("Stage all").clicked() {
@@ -1186,12 +1265,24 @@ impl QuickGitApp {
                     Err(e) => self.error_msg = e.to_string(),
                 }
             }
-            if ui.button("Refresh").clicked() {
-                self.refresh_all();
+            if ui.button("Unstage all").clicked() {
+                match CommitService::unstage_all(&repo) {
+                    Ok(()) => {
+                        self.status_msg = "Unstaged all.".into();
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
             }
         });
+
+        ui.add_space(6.0);
         ui.label("Commit message");
-        ui.text_edit_singleline(&mut self.commit_message);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.commit_message)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
         if ui.button("Commit").clicked() {
             match CommitService::commit(&repo, &self.commit_message) {
                 Ok(id) => {
@@ -1287,20 +1378,52 @@ impl QuickGitApp {
             ui.label("No repository open.");
             return;
         };
+        let token = self.token_opt().map(|s| s.to_string());
+        if self.remotes.is_empty() {
+            ui.label("(no remotes configured)");
+            return;
+        }
         for r in self.remotes.clone() {
-            ui.horizontal(|ui| {
-                ui.strong(&r.name);
-                ui.label(&r.url);
-                if ui.small_button("Fetch").clicked() {
-                    match RemoteService::fetch(&repo, &r.name) {
-                        Ok(()) => {
-                            self.status_msg = format!("Fetched {}", r.name);
-                            self.refresh_all();
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(&r.name);
+                    ui.label(&r.url);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Fetch").clicked() {
+                        match RemoteService::fetch_with_token(
+                            &repo,
+                            &r.name,
+                            token.as_deref(),
+                        ) {
+                            Ok(()) => {
+                                self.status_msg = format!("Fetched {}", r.name);
+                                self.refresh_all();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
                         }
-                        Err(e) => self.error_msg = e.to_string(),
                     }
-                }
+                    if ui.button("Pull").clicked() {
+                        match RemoteService::pull(&repo, &r.name, token.as_deref()) {
+                            Ok(msg) => {
+                                self.status_msg = msg;
+                                self.refresh_all();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                    }
+                    if ui.button("Push").clicked() {
+                        match RemoteService::push(&repo, &r.name, token.as_deref()) {
+                            Ok(()) => {
+                                self.status_msg = format!("Pushed to {}", r.name);
+                                self.refresh_all();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                    }
+                });
             });
+            ui.add_space(4.0);
         }
     }
 
