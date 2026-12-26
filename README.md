@@ -16,6 +16,8 @@ Native **graphical** Git client written in Rust — rewrite track of QuickGit / 
 | Stash list / push | Yes | Yes |
 | Clone | Yes | Yes |
 | Dark / light + layout prefs | Yes | Yes |
+| GitHub login (PAT) | Yes | — |
+| Browse personal / org repos + clone | Yes | — |
 | Hosted PR / Issues / Actions | Planned | — |
 | Full theme catalogue / Chrome shell | Planned | — |
 

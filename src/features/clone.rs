@@ -6,7 +6,13 @@ use std::path::Path;
 pub struct CloneService;
 
 impl CloneService {
-    pub fn clone(url: &str, dest: impl AsRef<Path>) -> Result<(), RepoError> {
+    /// Clone a repository. When `token` is provided, HTTPS clones authenticate
+    /// as that GitHub (or compatible) Personal Access Token.
+    pub fn clone(
+        url: &str,
+        dest: impl AsRef<Path>,
+        token: Option<&str>,
+    ) -> Result<(), RepoError> {
         let dest = dest.as_ref();
         if dest.exists()
             && dest
@@ -19,13 +25,19 @@ impl CloneService {
                 dest.display()
             )));
         }
+
+        let token = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
-        cbs.credentials(|_url, username, allowed| {
+        cbs.credentials(move |_url, username, allowed| {
             if allowed.contains(git2::CredentialType::SSH_KEY) {
                 Cred::ssh_key_from_agent(username.unwrap_or("git"))
             } else if allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
-                // Prefer credential helper / env in later revisions.
-                Cred::default()
+                if let Some(ref t) = token {
+                    // GitHub HTTPS: username can be anything non-empty; token is the password.
+                    Cred::userpass_plaintext(username.unwrap_or("git"), t)
+                } else {
+                    Cred::default()
+                }
             } else {
                 Cred::default()
             }

@@ -207,7 +207,9 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Commands::Clone { url, dest }) => {
-            CloneService::clone(&url, &dest)?;
+            let prefs = Prefs::load();
+            let token = prefs.github_token.as_deref();
+            CloneService::clone(&url, &dest, token)?;
             println!("cloned into {}", dest.display());
             Ok(())
         }

@@ -2,17 +2,20 @@
 
 | QuickGit-NEXT area | QuickGitRust status |
 |--------------------|---------------------|
-| Open / discover repo | CLI + lib |
-| Status / changes | CLI + lib |
-| Stage / commit | CLI + lib |
-| Branches create/checkout | CLI + lib |
-| Log / history | CLI + lib |
-| Diff | CLI + lib |
-| Remotes / fetch | CLI + lib |
-| Tags | CLI + lib |
-| Stash list/push | CLI + lib |
-| Clone / init | CLI + lib |
-| Recent repos prefs | CLI + lib |
+| Open / discover repo | CLI + GUI |
+| Status / changes | CLI + GUI |
+| Stage / commit | CLI + GUI |
+| Branches create/checkout | CLI + GUI |
+| Log / history | CLI + GUI |
+| Diff | CLI + GUI |
+| Remotes / fetch | CLI + GUI |
+| Tags | CLI + GUI |
+| Stash list/push | CLI + GUI |
+| Clone / init | CLI + GUI |
+| Recent repos prefs | CLI + GUI |
+| GitHub credentials (PAT) | GUI |
+| Browse personal / org repos | GUI |
+| Clone from GitHub browse | GUI |
 | UI modes (Material / Classic A11 / Chrome) | Prefs only |
 | Themes / NamedPalettes | Planned (GUI) |
 | PR / Issues / Actions | Planned (API clients) |

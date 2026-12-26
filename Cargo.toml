@@ -30,6 +30,7 @@ regex = "1"
 url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2", features = ["json"] }
 # GUI
 eframe = { version = "0.29", default-features = true, features = ["default_fonts", "glow"] }
 egui = "0.29"

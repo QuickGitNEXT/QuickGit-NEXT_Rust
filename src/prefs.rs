@@ -17,6 +17,12 @@ pub struct Prefs {
     pub ui_mode: UiMode,
     pub dark: bool,
     pub default_clone_dir: Option<String>,
+    /// GitHub Personal Access Token (stored locally; treat config dir as sensitive).
+    #[serde(default)]
+    pub github_token: Option<String>,
+    /// Cached GitHub username from last successful auth.
+    #[serde(default)]
+    pub github_username: Option<String>,
 }
 
 impl Default for Prefs {
@@ -26,6 +32,8 @@ impl Default for Prefs {
             ui_mode: UiMode::Material,
             dark: true,
             default_clone_dir: None,
+            github_token: None,
+            github_username: None,
         }
     }
 }
@@ -60,6 +68,19 @@ impl Prefs {
         self.recent_repos.retain(|p| p != path);
         self.recent_repos.insert(0, path.to_string());
         self.recent_repos.truncate(30);
+        let _ = self.save();
+    }
+
+    pub fn is_github_logged_in(&self) -> bool {
+        self.github_token
+            .as_ref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn clear_github(&mut self) {
+        self.github_token = None;
+        self.github_username = None;
         let _ = self.save();
     }
 }
