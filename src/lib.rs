@@ -15,4 +15,4 @@ pub use github::{
     parse_github_owner_repo, GitHubClient, GitHubError, GitHubIssue, GitHubOrg, GitHubOwner,
     GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflowRun,
 };
-pub use prefs::{Prefs, UiMode};
+pub use prefs::Prefs;

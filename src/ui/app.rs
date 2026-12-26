@@ -10,7 +10,7 @@ use crate::github::{
     GitHubOrg, GitHubOwner, GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow,
     GitHubWorkflowRun,
 };
-use crate::prefs::{Prefs, UiMode};
+use crate::prefs::Prefs;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -3366,21 +3366,6 @@ impl QuickGitApp {
                 }
             }
         });
-        ui.add_space(8.0);
-        ui.label("Layout mode preference (for future chrome parity)");
-        for (label, mode) in [
-            ("Material", UiMode::Material),
-            ("Material Classic (A11)", UiMode::MaterialClassicA11),
-            ("Chrome", UiMode::Chrome),
-        ] {
-            if ui
-                .selectable_label(self.prefs.ui_mode == mode, label)
-                .clicked()
-            {
-                self.prefs.ui_mode = mode;
-                let _ = self.prefs.save();
-            }
-        }
         ui.add_space(12.0);
         ui.separator();
         ui.label("Logs");

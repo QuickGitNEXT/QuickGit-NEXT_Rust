@@ -7,7 +7,7 @@ use quickgit_rust::features::{
     StashService, StatusService, TagService,
 };
 use quickgit_rust::git::OpenRepo;
-use quickgit_rust::prefs::{Prefs, UiMode};
+use quickgit_rust::prefs::Prefs;
 use quickgit_rust::ui;
 use std::path::PathBuf;
 
@@ -70,7 +70,6 @@ enum Commands {
     },
     Init { path: PathBuf },
     Remember { path: PathBuf },
-    SetMode { mode: String },
     ToggleDark,
 }
 
@@ -100,7 +99,7 @@ fn run() -> Result<()> {
             println!("{}", ui::APP_TAGLINE);
             println!("Config: {}", Prefs::path().display());
             let p = Prefs::load();
-            println!("UI mode: {:?} · dark={}", p.ui_mode, p.dark);
+            println!("dark={}", p.dark);
             Ok(())
         }
         Some(Commands::Repos) => {
@@ -225,18 +224,6 @@ fn run() -> Result<()> {
             let mut prefs = Prefs::load();
             prefs.remember_repo(&repo.path.display().to_string());
             println!("remembered {}", repo.path.display());
-            Ok(())
-        }
-        Some(Commands::SetMode { mode }) => {
-            let mut prefs = Prefs::load();
-            prefs.ui_mode = match mode.to_lowercase().as_str() {
-                "material" => UiMode::Material,
-                "classic" | "a11" | "material_classic" => UiMode::MaterialClassicA11,
-                "chrome" => UiMode::Chrome,
-                other => bail!("unknown mode '{other}'"),
-            };
-            prefs.save().context("save prefs")?;
-            println!("ui mode {:?}", prefs.ui_mode);
             Ok(())
         }
         Some(Commands::ToggleDark) => {

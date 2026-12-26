@@ -2,19 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum UiMode {
-    #[default]
-    Material,
-    MaterialClassicA11,
-    Chrome,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prefs {
     pub recent_repos: Vec<String>,
-    pub ui_mode: UiMode,
     pub dark: bool,
     pub default_clone_dir: Option<String>,
     /// GitHub Personal Access Token (stored locally; treat config dir as sensitive).
@@ -35,7 +25,6 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             recent_repos: Vec::new(),
-            ui_mode: UiMode::Material,
             dark: true,
             default_clone_dir: None,
             github_token: None,
