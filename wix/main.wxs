@@ -3,7 +3,10 @@
   InstallerVersion must stay an integer (200+). Product Version is the app semver.
   Do not run a blind s/Version=/ replace — it corrupts InstallerVersion.
 
-  All components are per-machine (no HKCU / user PATH) to satisfy ICE57.
+  Shortcuts live under the user profile (Start Menu / Desktop) so their KeyPath
+  must be HKCU (ICE38/ICE43). EXE + system PATH stay per-machine under Program Files.
+  ICE57 may still warn about shortcut Target pointing at Program Files; the package
+  job passes -sice:ICE57 to light for that known pattern.
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -53,7 +56,6 @@
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='ProgramFiles64Folder'>
         <Directory Id='INSTALLDIR' Name='QuickGitRust'>
-          <!-- File only — KeyPath is the EXE (per-machine). No HKCU / user env here (ICE57). -->
           <Component Id='MainExecutable'
                      Guid='B2C3D4E5-F6A7-8901-BCDE-F12345678901'
                      Win64='yes'>
@@ -64,7 +66,6 @@
                   Vital='yes'
                   Checksum='yes' />
           </Component>
-          <!-- Machine PATH entry (System=yes) + HKLM keypath — all per-machine. -->
           <Component Id='MachinePath'
                      Guid='E5F6A7B8-C9D0-1234-EF01-345678901234'
                      Win64='yes'>
@@ -94,6 +95,7 @@
   </Fragment>
 
   <Fragment>
+    <!-- Start Menu / Desktop are user-profile paths → HKCU KeyPath (ICE38/ICE43). -->
     <DirectoryRef Id='ApplicationProgramsFolder'>
       <Component Id='ApplicationShortcut'
                  Guid='C3D4E5F6-A7B8-9012-CDEF-123456789012'
@@ -105,7 +107,7 @@
                   WorkingDirectory='INSTALLDIR'
                   Icon='AppIcon' />
         <RemoveFolder Id='RemoveApplicationProgramsFolder' On='uninstall' />
-        <RegistryValue Root='HKLM'
+        <RegistryValue Root='HKCU'
                        Key='Software\QuickGitNEXT\QuickGitRust'
                        Name='StartMenuShortcut'
                        Type='integer'
@@ -124,7 +126,7 @@
                   Target='[INSTALLDIR]quickgit-rust.exe'
                   WorkingDirectory='INSTALLDIR'
                   Icon='AppIcon' />
-        <RegistryValue Root='HKLM'
+        <RegistryValue Root='HKCU'
                        Key='Software\QuickGitNEXT\QuickGitRust'
                        Name='DesktopShortcut'
                        Type='integer'

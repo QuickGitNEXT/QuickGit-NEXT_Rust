@@ -248,7 +248,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cargo wix --nocapture -v
+          cargo wix --nocapture -v -- -sice:ICE57
           find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
           ls -la dist/ || ls -laR target/wix
 
