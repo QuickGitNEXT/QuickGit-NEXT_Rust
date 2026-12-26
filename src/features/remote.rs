@@ -27,11 +27,27 @@ impl RemoteService {
         repo.push(name, token)
     }
 
+    pub fn push_force(
+        repo: &OpenRepo,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<(), RepoError> {
+        repo.push_force(name, token)
+    }
+
     pub fn pull(
         repo: &OpenRepo,
         name: &str,
         token: Option<&str>,
     ) -> Result<String, RepoError> {
         repo.pull(name, token)
+    }
+
+    pub fn pull_force(
+        repo: &OpenRepo,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<String, RepoError> {
+        repo.pull_force(name, token)
     }
 }

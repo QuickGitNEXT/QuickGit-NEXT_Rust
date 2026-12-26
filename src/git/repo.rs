@@ -374,6 +374,20 @@ impl OpenRepo {
 
     /// Push the current branch to `remote_name` (e.g. origin).
     pub fn push(&self, remote_name: &str, token: Option<&str>) -> Result<(), RepoError> {
+        self.push_inner(remote_name, token, false)
+    }
+
+    /// Force-push the current branch (`+refs/heads/…`).
+    pub fn push_force(&self, remote_name: &str, token: Option<&str>) -> Result<(), RepoError> {
+        self.push_inner(remote_name, token, true)
+    }
+
+    fn push_inner(
+        &self,
+        remote_name: &str,
+        token: Option<&str>,
+        force: bool,
+    ) -> Result<(), RepoError> {
         let repo = self.repo()?;
         let head = repo.head()?;
         if !head.is_branch() {
@@ -385,7 +399,11 @@ impl OpenRepo {
             .shorthand()
             .ok_or_else(|| RepoError::Msg("cannot determine branch name".into()))?
             .to_string();
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let refspec = if force {
+            format!("+refs/heads/{branch}:refs/heads/{branch}")
+        } else {
+            format!("refs/heads/{branch}:refs/heads/{branch}")
+        };
         let mut remote = repo.find_remote(remote_name)?;
         let token_owned = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
@@ -469,6 +487,39 @@ impl OpenRepo {
         }
         Err(RepoError::Msg(
             "pull: unsupported merge analysis result".into(),
+        ))
+    }
+
+    /// Force-pull: fetch, then hard-reset the current branch to its upstream.
+    /// Discards local commits and uncommitted changes on the checked-out branch.
+    pub fn pull_force(&self, remote_name: &str, token: Option<&str>) -> Result<String, RepoError> {
+        self.fetch_with_token(remote_name, token)?;
+        let repo = self.repo()?;
+        let head = repo.head()?;
+        if !head.is_branch() {
+            return Err(RepoError::Msg("detached HEAD — cannot force-pull".into()));
+        }
+        let local_branch_name = head
+            .shorthand()
+            .ok_or_else(|| RepoError::Msg("cannot determine branch name".into()))?
+            .to_string();
+        let local_branch = repo.find_branch(&local_branch_name, BranchType::Local)?;
+        let upstream = local_branch.upstream().map_err(|_| {
+            RepoError::Msg(format!(
+                "branch '{local_branch_name}' has no upstream — set upstream or push first"
+            ))
+        })?;
+        let upstream_oid = upstream
+            .get()
+            .target()
+            .ok_or_else(|| RepoError::Msg("upstream has no target".into()))?;
+        let refname = format!("refs/heads/{local_branch_name}");
+        let mut reference = repo.find_reference(&refname)?;
+        reference.set_target(upstream_oid, "pull --force: hard reset to upstream")?;
+        repo.set_head(&refname)?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
+        Ok(format!(
+            "Force-pulled {local_branch_name} (hard reset to upstream)."
         ))
     }
 

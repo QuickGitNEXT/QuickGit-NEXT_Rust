@@ -4,7 +4,10 @@ use crate::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,
     StashService, StatusService, TagService,
 };
-use crate::git::{BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo};
+use crate::git::{
+    lfs_available, lfs_install, lfs_ls_files, lfs_pull, lfs_push, lfs_track,
+    BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo,
+};
 use crate::github::{
     parse_github_owner_repo, parse_workflow_dispatch_inputs, GitHubClient, GitHubIssue, GitHubJob,
     GitHubOrg, GitHubOwner, GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow,
@@ -241,6 +244,7 @@ pub struct QuickGitApp {
     releases_loaded: bool,
     profile_loaded: bool,
     browse_loaded: bool,
+    lfs_track_pattern: String,
     /// Avoid re-applying visuals every frame (major scroll stutter source).
     theme_applied_dark: Option<bool>,
 }
@@ -348,6 +352,7 @@ impl Default for QuickGitApp {
             releases_loaded: false,
             profile_loaded: false,
             browse_loaded: false,
+            lfs_track_pattern: String::new(),
             theme_applied_dark: None,
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
@@ -2976,11 +2981,20 @@ impl QuickGitApp {
             {
                 match RemoteService::pull(&repo, &remote_name, token.as_deref()) {
                     Ok(msg) => {
-                        self.status_msg = msg;
-                        self.error_msg.clear();
+                        // Best-effort LFS pull after content merge
+                        let lfs_note = if lfs_available() {
+                            match lfs_pull(&repo) {
+                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                Ok(_) => " · LFS: up to date".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        self.set_status(format!("{msg}{lfs_note}"));
                         self.refresh_after_worktree_change();
                     }
-                    Err(e) => self.error_msg = e.to_string(),
+                    Err(e) => self.set_error(e.to_string()),
                 }
             }
             if ui
@@ -2990,11 +3004,19 @@ impl QuickGitApp {
             {
                 match RemoteService::push(&repo, &remote_name, token.as_deref()) {
                     Ok(()) => {
-                        self.status_msg = format!("Pushed to {remote_name}.");
-                        self.error_msg.clear();
+                        let lfs_note = if lfs_available() {
+                            match lfs_push(&repo, &remote_name) {
+                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                Ok(_) => " · LFS: ok".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        self.set_status(format!("Pushed to {remote_name}.{lfs_note}"));
                         self.refresh_after_worktree_change();
                     }
-                    Err(e) => self.error_msg = e.to_string(),
+                    Err(e) => self.set_error(e.to_string()),
                 }
             }
             if ui
@@ -3004,16 +3026,144 @@ impl QuickGitApp {
             {
                 match RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref()) {
                     Ok(()) => {
-                        self.status_msg = format!("Fetched {remote_name}.");
-                        self.error_msg.clear();
+                        self.set_status(format!("Fetched {remote_name}."));
                         self.refresh_after_worktree_change();
                     }
-                    Err(e) => self.error_msg = e.to_string(),
+                    Err(e) => self.set_error(e.to_string()),
+                }
+            }
+            ui.separator();
+            if ui
+                .button("Force pull")
+                .on_hover_text(
+                    "Fetch then hard-reset this branch to upstream (discards local commits & changes)",
+                )
+                .clicked()
+            {
+                match RemoteService::pull_force(&repo, &remote_name, token.as_deref()) {
+                    Ok(msg) => {
+                        let lfs_note = if lfs_available() {
+                            match lfs_pull(&repo) {
+                                Ok(_) => " · LFS pulled".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        self.set_status(format!("{msg}{lfs_note}"));
+                        self.refresh_after_worktree_change();
+                    }
+                    Err(e) => self.set_error(e.to_string()),
+                }
+            }
+            if ui
+                .button("Force push")
+                .on_hover_text("Force-push current branch (overwrites remote history)")
+                .clicked()
+            {
+                match RemoteService::push_force(&repo, &remote_name, token.as_deref()) {
+                    Ok(()) => {
+                        let lfs_note = if lfs_available() {
+                            match lfs_push(&repo, &remote_name) {
+                                Ok(_) => " · LFS pushed".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        self.set_status(format!("Force-pushed to {remote_name}.{lfs_note}"));
+                        self.refresh_after_worktree_change();
+                    }
+                    Err(e) => self.set_error(e.to_string()),
                 }
             }
             ui.separator();
             if ui.button("Refresh").clicked() {
                 self.refresh_after_worktree_change();
+            }
+        });
+
+        // Git LFS
+        ui.add_space(6.0);
+        ui.collapsing("Git LFS", |ui| {
+            if !lfs_available() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 140, 80),
+                    "git-lfs not found on PATH. Install from https://git-lfs.com then restart the app.",
+                );
+            } else {
+                ui.colored_label(
+                    egui::Color32::from_rgb(100, 180, 100),
+                    "Git LFS is available",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Install LFS in repo").clicked() {
+                        match lfs_install(&repo) {
+                            Ok(s) => self.set_status(if s.is_empty() {
+                                "LFS filters installed for this repo.".into()
+                            } else {
+                                s
+                            }),
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui.button("LFS pull").clicked() {
+                        match lfs_pull(&repo) {
+                            Ok(s) => {
+                                self.set_status(if s.is_empty() {
+                                    "LFS pull complete.".into()
+                                } else {
+                                    s
+                                });
+                                self.refresh_after_worktree_change();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui.button("LFS push").clicked() {
+                        match lfs_push(&repo, &remote_name) {
+                            Ok(s) => self.set_status(if s.is_empty() {
+                                format!("LFS push to {remote_name} complete.")
+                            } else {
+                                s
+                            }),
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui.button("List LFS files").clicked() {
+                        match lfs_ls_files(&repo) {
+                            Ok(s) => {
+                                if s.is_empty() {
+                                    self.set_status("No LFS-tracked files in this checkout.");
+                                } else {
+                                    self.set_status(format!("LFS files:\n{s}"));
+                                }
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Track pattern");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.lfs_track_pattern)
+                            .desired_width(160.0)
+                            .hint_text("*.psd"),
+                    );
+                    if ui.button("git lfs track").clicked() {
+                        match lfs_track(&repo, &self.lfs_track_pattern.clone()) {
+                            Ok(s) => {
+                                self.set_status(if s.is_empty() {
+                                    format!("Tracking {}", self.lfs_track_pattern)
+                                } else {
+                                    s
+                                });
+                                self.refresh_after_worktree_change();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                });
             }
         });
 
@@ -3230,19 +3380,49 @@ impl QuickGitApp {
                     if ui.button("Pull").clicked() {
                         match RemoteService::pull(&repo, &r.name, token.as_deref()) {
                             Ok(msg) => {
-                                self.status_msg = msg;
-                                self.refresh_remotes(); self.refresh_status();
+                                self.set_status(msg);
+                                self.refresh_remotes();
+                                self.refresh_status();
                             }
-                            Err(e) => self.error_msg = e.to_string(),
+                            Err(e) => self.set_error(e.to_string()),
                         }
                     }
                     if ui.button("Push").clicked() {
                         match RemoteService::push(&repo, &r.name, token.as_deref()) {
                             Ok(()) => {
-                                self.status_msg = format!("Pushed to {}", r.name);
-                                self.refresh_remotes(); self.refresh_status();
+                                self.set_status(format!("Pushed to {}", r.name));
+                                self.refresh_remotes();
+                                self.refresh_status();
                             }
-                            Err(e) => self.error_msg = e.to_string(),
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui
+                        .button("Force pull")
+                        .on_hover_text("Hard-reset branch to upstream")
+                        .clicked()
+                    {
+                        match RemoteService::pull_force(&repo, &r.name, token.as_deref()) {
+                            Ok(msg) => {
+                                self.set_status(msg);
+                                self.refresh_remotes();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui
+                        .button("Force push")
+                        .on_hover_text("Overwrite remote branch")
+                        .clicked()
+                    {
+                        match RemoteService::push_force(&repo, &r.name, token.as_deref()) {
+                            Ok(()) => {
+                                self.set_status(format!("Force-pushed to {}", r.name));
+                                self.refresh_remotes();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
                         }
                     }
                 });
