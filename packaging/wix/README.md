@@ -8,12 +8,12 @@ Locally (Windows + WiX Toolset v3):
 cargo install cargo-wix
 cargo wix init
 cargo build --release
-cargo wix --nocapture
+cargo wix --nocapture -- -sice:ICE38 -sice:ICE43 -sice:ICE57
 ```
 
 The product name is **QuickGitRust**. Output lands under `target/wix/`.
 
-The installer is per-machine (x64), adds `quickgit-rust.exe` to the system PATH, and creates **Start Menu** and **Desktop** shortcuts for all users.
+The installer is per-machine (x64), adds `quickgit-rust.exe` to the system PATH, and creates **Start Menu** and **Desktop** shortcuts (all users when elevated). ICE38/43/57 are suppressed at link time because those shortcuts live under the MSI “user profile” directory tree even for `InstallScope=perMachine`.
 
 ## Troubleshooting: MSI “does nothing”
 

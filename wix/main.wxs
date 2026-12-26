@@ -4,7 +4,12 @@
   Do not run a blind s/Version=/ replace — it corrupts InstallerVersion.
 
   Per-machine x64 install (EXE + system PATH + Start Menu + Desktop shortcuts).
-  Shortcut components use HKLM registry KeyPaths so ICE38/ICE57 stay clean.
+
+  Start Menu / Desktop live under the user-profile tree in the MSI directory
+  table, so ICE38/43 require an HKCU KeyPath and ICE57 complains about mixing
+  per-user dirs with a per-machine product. Those ICEs are suppressed at link
+  time (-sice:ICE38 -sice:ICE43 -sice:ICE57) — standard for all-users shortcuts
+  with InstallScope=perMachine.
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -32,6 +37,8 @@
     <Property Id='ARPPRODUCTICON' Value='AppIcon' />
     <Property Id='ARPHELPLINK' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
     <Property Id='ARPURLINFOABOUT' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
+    <!-- Ensure all-users install so shortcuts land in the public Start Menu / Desktop -->
+    <Property Id='ALLUSERS' Value='1' />
 
     <UIRef Id='WixUI_InstallDir' />
     <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
@@ -82,7 +89,7 @@
         </Directory>
       </Directory>
 
-      <!-- Start Menu shortcut (all users) -->
+      <!-- Start Menu shortcut (all users when ALLUSERS=1) -->
       <Directory Id='ProgramMenuFolder'>
         <Directory Id='ApplicationProgramsFolder' Name='QuickGitRust'>
           <Component Id='StartMenuShortcut'
@@ -97,7 +104,8 @@
             <RemoveFolder Id='RemoveApplicationProgramsFolder'
                           Directory='ApplicationProgramsFolder'
                           On='uninstall' />
-            <RegistryValue Root='HKLM'
+            <!-- HKCU KeyPath satisfies ICE38/ICE43 for profile-tree directories -->
+            <RegistryValue Root='HKCU'
                            Key='Software\QuickGitNEXT\QuickGitRust'
                            Name='StartMenuShortcut'
                            Type='integer'
@@ -107,7 +115,7 @@
         </Directory>
       </Directory>
 
-      <!-- Desktop shortcut (all users) -->
+      <!-- Desktop shortcut (all users when ALLUSERS=1) -->
       <Directory Id='DesktopFolder' Name='Desktop'>
         <Component Id='DesktopShortcut'
                    Guid='D4E5F6A7-B8C9-0123-DEF0-234567890123'
@@ -118,7 +126,7 @@
                     Target='[INSTALLDIR]quickgit-rust.exe'
                     WorkingDirectory='INSTALLDIR'
                     Icon='AppIcon' />
-          <RegistryValue Root='HKLM'
+          <RegistryValue Root='HKCU'
                          Key='Software\QuickGitNEXT\QuickGitRust'
                          Name='DesktopShortcut'
                          Type='integer'
