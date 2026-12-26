@@ -1632,7 +1632,6 @@ impl QuickGitApp {
     }
 }
 
-
 fn repo_name_from_url(url: &str) -> Option<String> {
     let u = url.trim().trim_end_matches('/');
     let u = u.strip_suffix(".git").unwrap_or(u);
@@ -2946,7 +2945,6 @@ impl QuickGitApp {
             }
         });
     }
-
 
     /// Resolve clone destination: explicit path, else default base + repo name from URL.
     fn resolve_clone_dest(&self) -> PathBuf {
