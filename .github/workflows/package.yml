@@ -210,16 +210,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Apply version to Cargo.toml
+      - name: Apply version to Cargo.toml and WiX Product
         shell: bash
         env:
           VER: ${{ needs.version.outputs.version }}
         run: |
+          set -euo pipefail
           sed -i "0,/^version = /s/^version = \".*\"/version = \"${VER}\"/" Cargo.toml
           grep -m1 '^version' Cargo.toml
-          # Keep WiX Product Version in sync when present
           if [[ -f wix/main.wxs ]]; then
-            sed -i "s/Version='[0-9][0-9.]*'/Version='${VER}'/" wix/main.wxs || true
+            # Match Version= only when not preceded by Installer (lookbehind via perl)
+            perl -i -pe "s/(?<!Installer)Version='[0-9][0-9.]*'/Version='${VER}'/" wix/main.wxs
+            echo "WiX after stamp:"
+            grep -E "Version=|InstallerVersion=" wix/main.wxs
+            grep -q "InstallerVersion='200'" wix/main.wxs
           fi
 
       - uses: dtolnay/rust-toolchain@stable
