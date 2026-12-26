@@ -5,7 +5,10 @@ use crate::features::{
     StashService, StatusService, TagService,
 };
 use crate::git::{BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo};
-use crate::github::{GitHubClient, GitHubOrg, GitHubRepo};
+use crate::github::{
+    parse_github_owner_repo, GitHubClient, GitHubIssue, GitHubOrg, GitHubOwner, GitHubPull,
+    GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflowRun,
+};
 use crate::prefs::{Prefs, UiMode};
 use eframe::egui;
 use std::fs;
@@ -18,16 +21,22 @@ enum Panel {
     Clone,
     Browse,
     Credentials,
+    Profile,
     Settings,
+    Log, // history — under Settings group in nav
     // Shown only when a repository is open:
     Status,
     Branches,
-    Log,
     Diff,
     Remotes,
     Tags,
     Stash,
     Files,
+    Issues,
+    Pulls,
+    Actions,
+    Releases,
+    Wiki,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +88,23 @@ pub struct QuickGitApp {
     fm_entries: Vec<FmEntry>,
     fm_selected: Option<PathBuf>,
     fm_preview: String,
+    // GitHub profile
+    profile_user: Option<GitHubUser>,
+    profile_repos: Vec<GitHubRepo>,
+    profile_followers: Vec<GitHubOwner>,
+    profile_following: Vec<GitHubOwner>,
+    profile_tab: usize, // 0 repos 1 followers 2 following
+    profile_page: u32,
+    // Hosted repo features (owner/name from remote)
+    gh_owner: Option<String>,
+    gh_name: Option<String>,
+    gh_repo_meta: Option<GitHubRepo>,
+    issues: Vec<GitHubIssue>,
+    pulls: Vec<GitHubPull>,
+    actions: Vec<GitHubWorkflowRun>,
+    releases: Vec<GitHubRelease>,
+    hosted_state: String, // open | closed | all
+    hosted_page: u32,
 }
 
 impl Default for QuickGitApp {
@@ -116,6 +142,21 @@ impl Default for QuickGitApp {
             fm_entries: Vec::new(),
             fm_selected: None,
             fm_preview: String::new(),
+            profile_user: None,
+            profile_repos: Vec::new(),
+            profile_followers: Vec::new(),
+            profile_following: Vec::new(),
+            profile_tab: 0,
+            profile_page: 1,
+            gh_owner: None,
+            gh_name: None,
+            gh_repo_meta: None,
+            issues: Vec::new(),
+            pulls: Vec::new(),
+            actions: Vec::new(),
+            releases: Vec::new(),
+            hosted_state: "open".into(),
+            hosted_page: 1,
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -141,6 +182,7 @@ impl QuickGitApp {
                 self.fm_preview.clear();
                 self.refresh_all();
                 self.refresh_fm();
+                self.resolve_github_remote();
                 self.panel = Panel::Status;
                 self.status_msg = format!("Opened {}", path.display());
                 true
@@ -165,6 +207,13 @@ impl QuickGitApp {
         self.fm_entries.clear();
         self.fm_selected = None;
         self.fm_preview.clear();
+        self.gh_owner = None;
+        self.gh_name = None;
+        self.gh_repo_meta = None;
+        self.issues.clear();
+        self.pulls.clear();
+        self.actions.clear();
+        self.releases.clear();
         self.panel = Panel::Home;
         self.status_msg = "Repository closed.".into();
     }
@@ -277,6 +326,130 @@ impl QuickGitApp {
             .github_token
             .as_deref()
             .filter(|t| !t.trim().is_empty())
+    }
+
+    fn resolve_github_remote(&mut self) {
+        self.gh_owner = None;
+        self.gh_name = None;
+        self.gh_repo_meta = None;
+        for r in &self.remotes {
+            if let Some((o, n)) = parse_github_owner_repo(&r.url) {
+                self.gh_owner = Some(o);
+                self.gh_name = Some(n);
+                break;
+            }
+        }
+        if self.gh_owner.is_some() {
+            if let Some(client) = self.github_client() {
+                if let (Some(o), Some(n)) = (self.gh_owner.clone(), self.gh_name.clone()) {
+                    match client.get_repo(&o, &n) {
+                        Ok(meta) => self.gh_repo_meta = Some(meta),
+                        Err(e) => tracing::warn!("github repo meta: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn load_profile(&mut self) {
+        let Some(client) = self.github_client() else {
+            self.error_msg = "Not logged in to GitHub.".into();
+            return;
+        };
+        match client.whoami() {
+            Ok(u) => {
+                let login = u.login.clone();
+                self.profile_user = Some(u);
+                self.prefs.github_username = Some(login.clone());
+                let _ = self.prefs.save();
+                match client.list_user_repos(self.profile_page) {
+                    Ok(r) => self.profile_repos = r,
+                    Err(e) => self.error_msg = format!("repos: {e}"),
+                }
+                match client.list_followers(&login, self.profile_page) {
+                    Ok(f) => self.profile_followers = f,
+                    Err(e) => self.error_msg = format!("followers: {e}"),
+                }
+                match client.list_following(&login, self.profile_page) {
+                    Ok(f) => self.profile_following = f,
+                    Err(e) => self.error_msg = format!("following: {e}"),
+                }
+                self.status_msg = format!("Loaded profile for {login}");
+            }
+            Err(e) => self.error_msg = format!("profile: {e}"),
+        }
+    }
+
+    fn load_issues(&mut self) {
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            return;
+        };
+        match client.list_issues(&o, &n, &self.hosted_state, self.hosted_page) {
+            Ok(v) => {
+                self.issues = v;
+                self.status_msg = format!("Loaded {} issue(s).", self.issues.len());
+            }
+            Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    fn load_pulls(&mut self) {
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            return;
+        };
+        match client.list_pulls(&o, &n, &self.hosted_state, self.hosted_page) {
+            Ok(v) => {
+                self.pulls = v;
+                self.status_msg = format!("Loaded {} pull request(s).", self.pulls.len());
+            }
+            Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    fn load_actions(&mut self) {
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            return;
+        };
+        match client.list_workflow_runs(&o, &n, self.hosted_page) {
+            Ok(v) => {
+                self.actions = v;
+                self.status_msg = format!("Loaded {} workflow run(s).", self.actions.len());
+            }
+            Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    fn load_releases(&mut self) {
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            return;
+        };
+        match client.list_releases(&o, &n, self.hosted_page) {
+            Ok(v) => {
+                self.releases = v;
+                self.status_msg = format!("Loaded {} release(s).", self.releases.len());
+            }
+            Err(e) => self.error_msg = e.to_string(),
+        }
     }
 
     fn repo_root(&self) -> Option<PathBuf> {
@@ -524,12 +697,16 @@ impl eframe::App for QuickGitApp {
                 self.panel,
                 Panel::Status
                     | Panel::Branches
-                    | Panel::Log
                     | Panel::Diff
                     | Panel::Remotes
                     | Panel::Tags
                     | Panel::Stash
                     | Panel::Files
+                    | Panel::Issues
+                    | Panel::Pulls
+                    | Panel::Actions
+                    | Panel::Releases
+                    | Panel::Wiki
             )
         {
             self.panel = Panel::Home;
@@ -599,7 +776,9 @@ impl eframe::App for QuickGitApp {
                     ("Clone", Panel::Clone),
                     ("Browse GitHub", Panel::Browse),
                     ("Credentials", Panel::Credentials),
+                    ("Profile", Panel::Profile),
                     ("Settings", Panel::Settings),
+                    ("Log", Panel::Log),
                 ] {
                     let selected = self.panel == panel;
                     if ui.selectable_label(selected, label).clicked() {
@@ -612,6 +791,12 @@ impl eframe::App for QuickGitApp {
                                 self.load_browse_repos();
                             }
                         }
+                        if panel == Panel::Profile && self.prefs.is_github_logged_in() {
+                            self.load_profile();
+                        }
+                        if panel == Panel::Log {
+                            self.refresh_all();
+                        }
                     }
                 }
 
@@ -622,18 +807,36 @@ impl eframe::App for QuickGitApp {
                     for (label, panel) in [
                         ("Status", Panel::Status),
                         ("Branches", Panel::Branches),
-                        ("Log", Panel::Log),
                         ("Diff", Panel::Diff),
                         ("Remotes", Panel::Remotes),
                         ("Tags", Panel::Tags),
                         ("Stash", Panel::Stash),
                         ("Files", Panel::Files),
+                        ("Issues", Panel::Issues),
+                        ("Pull requests", Panel::Pulls),
+                        ("Actions", Panel::Actions),
+                        ("Releases", Panel::Releases),
+                        ("Wiki", Panel::Wiki),
                     ] {
                         let selected = self.panel == panel;
                         if ui.selectable_label(selected, label).clicked() {
                             self.panel = panel;
                             if panel == Panel::Files {
                                 self.refresh_fm();
+                            } else if panel == Panel::Issues {
+                                self.hosted_page = 1;
+                                self.load_issues();
+                            } else if panel == Panel::Pulls {
+                                self.hosted_page = 1;
+                                self.load_pulls();
+                            } else if panel == Panel::Actions {
+                                self.hosted_page = 1;
+                                self.load_actions();
+                            } else if panel == Panel::Releases {
+                                self.hosted_page = 1;
+                                self.load_releases();
+                            } else if panel == Panel::Wiki {
+                                // meta already resolved when repo opened
                             } else {
                                 self.refresh_all();
                             }
@@ -652,15 +855,21 @@ impl eframe::App for QuickGitApp {
             Panel::Clone => self.ui_clone(ui),
             Panel::Browse => self.ui_browse(ui),
             Panel::Credentials => self.ui_credentials(ui),
+            Panel::Profile => self.ui_profile(ui),
             Panel::Settings => self.ui_settings(ui),
+            Panel::Log => self.ui_log(ui),
             Panel::Status => self.ui_status(ui),
             Panel::Branches => self.ui_branches(ui),
-            Panel::Log => self.ui_log(ui),
             Panel::Diff => self.ui_diff(ui),
             Panel::Remotes => self.ui_remotes(ui),
             Panel::Tags => self.ui_tags(ui),
             Panel::Stash => self.ui_stash(ui),
             Panel::Files => self.ui_files(ui),
+            Panel::Issues => self.ui_issues(ui),
+            Panel::Pulls => self.ui_pulls(ui),
+            Panel::Actions => self.ui_actions(ui),
+            Panel::Releases => self.ui_releases(ui),
+            Panel::Wiki => self.ui_wiki(ui),
         });
     }
 }
@@ -1336,9 +1545,10 @@ impl QuickGitApp {
     }
 
     fn ui_log(&mut self, ui: &mut egui::Ui) {
-        ui.heading("History");
+        ui.heading("History / Log");
+        ui.label("Commit history for the currently open repository (also listed under Settings).");
         if self.repo.is_none() {
-            ui.label("No repository open.");
+            ui.label("Open a repository from Home to view its log.");
             return;
         }
         ui.horizontal(|ui| {
@@ -1551,10 +1761,403 @@ impl QuickGitApp {
             }
         }
         ui.add_space(12.0);
+        ui.separator();
+        ui.label("Repository log");
+        ui.label("Commit history lives on the Log page (under Settings in the sidebar).");
+        if self.repo.is_some() {
+            if ui.button("Open Log").clicked() {
+                self.panel = Panel::Log;
+                self.refresh_all();
+            }
+        } else {
+            ui.label("Open a repository first to view its log.");
+        }
+        ui.add_space(12.0);
         ui.label(format!("Config: {}", Prefs::path().display()));
         ui.label(format!("Version: {}", env!("CARGO_PKG_VERSION")));
         ui.label("QuickGitRust — graphical rewrite foundation of QuickGit-NEXT.");
     }
+
+    fn ui_profile(&mut self, ui: &mut egui::Ui) {
+        ui.heading("GitHub profile");
+        if !self.prefs.is_github_logged_in() {
+            ui.label("Sign in on the Credentials page first.");
+            if ui.button("Go to Credentials").clicked() {
+                self.panel = Panel::Credentials;
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("↻ Reload").clicked() {
+                self.load_profile();
+            }
+            ui.label("Page");
+            if ui.button("−").clicked() && self.profile_page > 1 {
+                self.profile_page -= 1;
+                self.load_profile();
+            }
+            ui.label(format!("{}", self.profile_page));
+            if ui.button("+").clicked() {
+                self.profile_page += 1;
+                self.load_profile();
+            }
+        });
+        if let Some(u) = &self.profile_user {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(&u.login);
+                    if let Some(n) = &u.name {
+                        ui.label(n);
+                    }
+                });
+                if let Some(bio) = &u.bio {
+                    ui.label(bio);
+                }
+                ui.horizontal(|ui| {
+                    if let Some(c) = &u.company {
+                        ui.label(format!("🏢 {c}"));
+                    }
+                    if let Some(l) = &u.location {
+                        ui.label(format!("📍 {l}"));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(format!("Repos: {}", u.public_repos.unwrap_or(0)));
+                    ui.label(format!("Followers: {}", u.followers.unwrap_or(0)));
+                    ui.label(format!("Following: {}", u.following.unwrap_or(0)));
+                });
+                if let Some(url) = &u.html_url {
+                    if ui.link("Open on GitHub").clicked() {
+                        let _ = open::that(url);
+                    }
+                }
+            });
+        } else {
+            ui.label("Loading profile…");
+            if ui.button("Load").clicked() {
+                self.load_profile();
+            }
+            return;
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for (i, label) in ["Repositories", "Followers", "Following"].iter().enumerate() {
+                if ui
+                    .selectable_label(self.profile_tab == i, *label)
+                    .clicked()
+                {
+                    self.profile_tab = i;
+                }
+            }
+        });
+        ui.separator();
+        match self.profile_tab {
+            1 => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.profile_followers.is_empty() {
+                        ui.label("(no followers loaded)");
+                    }
+                    for f in &self.profile_followers {
+                        ui.horizontal(|ui| {
+                            ui.strong(&f.login);
+                            if ui.small_button("Open").clicked() {
+                                let _ = open::that(format!("https://github.com/{}", f.login));
+                            }
+                        });
+                    }
+                });
+            }
+            2 => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.profile_following.is_empty() {
+                        ui.label("(not following anyone / none loaded)");
+                    }
+                    for f in &self.profile_following {
+                        ui.horizontal(|ui| {
+                            ui.strong(&f.login);
+                            if ui.small_button("Open").clicked() {
+                                let _ = open::that(format!("https://github.com/{}", f.login));
+                            }
+                        });
+                    }
+                });
+            }
+            _ => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.profile_repos.is_empty() {
+                        ui.label("(no repositories)");
+                    }
+                    for r in &self.profile_repos {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&r.full_name);
+                                if r.private {
+                                    ui.label("private");
+                                }
+                                if let Some(s) = r.stargazers_count {
+                                    ui.label(format!("★ {s}"));
+                                }
+                            });
+                            if let Some(d) = &r.description {
+                                ui.label(d);
+                            }
+                            if ui.small_button("Open on GitHub").clicked() {
+                                let _ = open::that(&r.html_url);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+    }
+
+    fn ui_hosted_toolbar(&mut self, ui: &mut egui::Ui, kind: &str) {
+        ui.horizontal(|ui| {
+            if kind != "actions" && kind != "releases" {
+                for s in ["open", "closed", "all"] {
+                    if ui
+                        .selectable_label(self.hosted_state == s, s)
+                        .clicked()
+                    {
+                        self.hosted_state = s.into();
+                        self.hosted_page = 1;
+                        match kind {
+                            "issues" => self.load_issues(),
+                            "pulls" => self.load_pulls(),
+                            _ => {}
+                        }
+                    }
+                }
+                ui.separator();
+            }
+            ui.label("Page");
+            if ui.button("−").clicked() && self.hosted_page > 1 {
+                self.hosted_page -= 1;
+                match kind {
+                    "issues" => self.load_issues(),
+                    "pulls" => self.load_pulls(),
+                    "actions" => self.load_actions(),
+                    "releases" => self.load_releases(),
+                    _ => {}
+                }
+            }
+            ui.label(format!("{}", self.hosted_page));
+            if ui.button("+").clicked() {
+                self.hosted_page += 1;
+                match kind {
+                    "issues" => self.load_issues(),
+                    "pulls" => self.load_pulls(),
+                    "actions" => self.load_actions(),
+                    "releases" => self.load_releases(),
+                    _ => {}
+                }
+            }
+            if ui.button("↻ Reload").clicked() {
+                match kind {
+                    "issues" => self.load_issues(),
+                    "pulls" => self.load_pulls(),
+                    "actions" => self.load_actions(),
+                    "releases" => self.load_releases(),
+                    _ => {}
+                }
+            }
+        });
+        if let (Some(o), Some(n)) = (&self.gh_owner, &self.gh_name) {
+            ui.label(format!("Repository: {o}/{n}"));
+        } else {
+            ui.colored_label(
+                egui::Color32::from_rgb(200, 140, 80),
+                "No GitHub remote detected on this repo — add an origin pointing at github.com.",
+            );
+        }
+    }
+
+    fn ui_issues(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Issues");
+        self.ui_hosted_toolbar(ui, "issues");
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.issues.is_empty() {
+                ui.label("(no issues)");
+                return;
+            }
+            for i in &self.issues {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("#{}  {}", i.number, i.title));
+                        ui.label(&i.state);
+                    });
+                    if let Some(u) = &i.user {
+                        ui.label(format!("by {}", u.login));
+                    }
+                    if let Some(labels) = &i.labels {
+                        ui.horizontal(|ui| {
+                            for l in labels {
+                                ui.label(format!("[{}]", l.name));
+                            }
+                        });
+                    }
+                    if ui.small_button("Open on GitHub").clicked() {
+                        let _ = open::that(&i.html_url);
+                    }
+                });
+            }
+        });
+    }
+
+    fn ui_pulls(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Pull requests");
+        self.ui_hosted_toolbar(ui, "pulls");
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.pulls.is_empty() {
+                ui.label("(no pull requests)");
+                return;
+            }
+            for p in &self.pulls {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("#{}  {}", p.number, p.title));
+                        ui.label(&p.state);
+                        if p.draft == Some(true) {
+                            ui.label("draft");
+                        }
+                        if p.merged_at.is_some() {
+                            ui.label("merged");
+                        }
+                    });
+                    if let (Some(h), Some(b)) = (&p.head, &p.base) {
+                        ui.label(format!(
+                            "{} → {}",
+                            h.label.as_deref().or(h.r#ref.as_deref()).unwrap_or("?"),
+                            b.label.as_deref().or(b.r#ref.as_deref()).unwrap_or("?")
+                        ));
+                    }
+                    if ui.small_button("Open on GitHub").clicked() {
+                        let _ = open::that(&p.html_url);
+                    }
+                });
+            }
+        });
+    }
+
+    fn ui_actions(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Actions");
+        self.ui_hosted_toolbar(ui, "actions");
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.actions.is_empty() {
+                ui.label("(no workflow runs)");
+                return;
+            }
+            for r in &self.actions {
+                ui.group(|ui| {
+                    let title = r
+                        .display_title
+                        .clone()
+                        .or_else(|| r.name.clone())
+                        .unwrap_or_else(|| format!("run {}", r.id));
+                    ui.horizontal(|ui| {
+                        ui.strong(title);
+                        if let Some(n) = r.run_number {
+                            ui.label(format!("#{n}"));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if let Some(s) = &r.status {
+                            ui.label(s);
+                        }
+                        if let Some(c) = &r.conclusion {
+                            ui.label(c);
+                        }
+                        if let Some(b) = &r.head_branch {
+                            ui.label(b);
+                        }
+                        if let Some(e) = &r.event {
+                            ui.label(e);
+                        }
+                    });
+                    if ui.small_button("Open on GitHub").clicked() {
+                        let _ = open::that(&r.html_url);
+                    }
+                });
+            }
+        });
+    }
+
+    fn ui_releases(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Releases");
+        self.ui_hosted_toolbar(ui, "releases");
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.releases.is_empty() {
+                ui.label("(no releases)");
+                return;
+            }
+            for r in &self.releases {
+                ui.group(|ui| {
+                    let name = r.name.clone().unwrap_or_else(|| r.tag_name.clone());
+                    ui.horizontal(|ui| {
+                        ui.strong(&name);
+                        ui.label(&r.tag_name);
+                        if r.draft {
+                            ui.label("draft");
+                        }
+                        if r.prerelease {
+                            ui.label("pre-release");
+                        }
+                    });
+                    if let Some(body) = &r.body {
+                        let preview: String = body.chars().take(200).collect();
+                        ui.label(preview);
+                    }
+                    if ui.small_button("Open on GitHub").clicked() {
+                        let _ = open::that(&r.html_url);
+                    }
+                });
+            }
+        });
+    }
+
+    fn ui_wiki(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Wiki");
+        let (Some(o), Some(n)) = (self.gh_owner.clone(), self.gh_name.clone()) else {
+            ui.label("No GitHub remote detected. Add a github.com remote to use the wiki.");
+            return;
+        };
+        let has_wiki = self
+            .gh_repo_meta
+            .as_ref()
+            .and_then(|m| m.has_wiki)
+            .unwrap_or(true);
+        ui.label(format!("Repository: {o}/{n}"));
+        if !has_wiki {
+            ui.colored_label(
+                egui::Color32::from_rgb(200, 140, 80),
+                "This repository reports has_wiki=false (wiki may be disabled).",
+            );
+        }
+        ui.add_space(8.0);
+        ui.label(
+            "GitHub wikis are separate git repositories. QuickGitRust opens the hosted wiki in your browser.",
+        );
+        let wiki_url = format!("https://github.com/{o}/{n}/wiki");
+        ui.horizontal(|ui| {
+            if ui.button("Open wiki on GitHub").clicked() {
+                let _ = open::that(&wiki_url);
+            }
+            if ui.button("Open wiki.git clone URL").clicked() {
+                let _ = open::that(format!("https://github.com/{o}/{n}.wiki.git"));
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(format!("Wiki URL: {wiki_url}"));
+        if ui.button("↻ Refresh repo metadata").clicked() {
+            self.resolve_github_remote();
+        }
+    }
+
+
 }
 
 fn format_size(n: u64) -> String {

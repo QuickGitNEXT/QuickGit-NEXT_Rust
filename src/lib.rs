@@ -11,5 +11,8 @@ pub use features::{
     StashService, StatusService, TagService,
 };
 pub use git::{OpenRepo, RepoError};
-pub use github::{GitHubClient, GitHubError, GitHubOrg, GitHubRepo, GitHubUser};
+pub use github::{
+    parse_github_owner_repo, GitHubClient, GitHubError, GitHubIssue, GitHubOrg, GitHubOwner,
+    GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflowRun,
+};
 pub use prefs::{Prefs, UiMode};
