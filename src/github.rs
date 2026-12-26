@@ -740,6 +740,7 @@ impl GitHubClient {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_release(
         &self,
         owner: &str,

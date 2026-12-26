@@ -54,6 +54,7 @@ struct FmEntry {
     name: String,
     path: PathBuf,
     is_dir: bool,
+    #[allow(dead_code)]
     size: u64,
 }
 
@@ -1210,12 +1211,6 @@ impl QuickGitApp {
         }
     }
 
-    fn wiki_local_dir(&self) -> Option<PathBuf> {
-        let o = self.gh_owner.as_ref()?;
-        let n = self.gh_name.as_ref()?;
-        Some(Prefs::config_dir().join("wikis").join(format!("{o}_{n}")))
-    }
-
     fn wiki_clone_or_open(&mut self) {
         let (Some(o), Some(n)) = (self.gh_owner.clone(), self.gh_name.clone()) else {
             self.set_error("No GitHub remote for wiki.");
@@ -1691,47 +1686,47 @@ impl QuickGitApp {
             visuals.override_text_color = Some(text);
             visuals.hyperlink_color = accent;
             visuals.selection.bg_fill = accent_soft;
-            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+            visuals.selection.stroke = egui::Stroke::new(1.0_f32, accent);
             visuals.widgets.noninteractive.bg_fill = panel;
             visuals.widgets.noninteractive.weak_bg_fill = card;
-            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
-            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, muted);
-            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, muted);
+            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.inactive.bg_fill = card;
             visuals.widgets.inactive.weak_bg_fill = card;
-            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
-            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(36, 42, 54);
             visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(36, 42, 54);
-            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
-            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.active.bg_fill = egui::Color32::from_rgb(45, 55, 70);
             visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(45, 55, 70);
-            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, accent);
-            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, accent);
+            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.active.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.open.bg_fill = card;
-            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
-            visuals.widgets.open.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+            visuals.widgets.open.rounding = egui::Rounding::same(8.0_f32);
 
-            visuals.window_rounding = egui::Rounding::same(12.0);
-            visuals.menu_rounding = egui::Rounding::same(10.0);
+            visuals.window_rounding = egui::Rounding::same(12.0_f32);
+            visuals.menu_rounding = egui::Rounding::same(10.0_f32);
             visuals.popup_shadow = egui::epaint::Shadow {
-                offset: egui::vec2(0.0, 6.0),
-                blur: 18.0,
-                spread: 0.0,
+                offset: egui::vec2(0.0_f32, 6.0_f32),
+                blur: 18.0_f32,
+                spread: 0.0_f32,
                 color: egui::Color32::from_black_alpha(90),
             };
             visuals.window_shadow = egui::epaint::Shadow {
-                offset: egui::vec2(0.0, 8.0),
-                blur: 24.0,
-                spread: 0.0,
+                offset: egui::vec2(0.0_f32, 8.0_f32),
+                blur: 24.0_f32,
+                spread: 0.0_f32,
                 color: egui::Color32::from_black_alpha(100),
             };
         } else {
@@ -1749,46 +1744,46 @@ impl QuickGitApp {
             visuals.override_text_color = Some(text);
             visuals.hyperlink_color = accent;
             visuals.selection.bg_fill = accent_soft;
-            visuals.selection.stroke = egui::Stroke::new(1.0, accent);
+            visuals.selection.stroke = egui::Stroke::new(1.0_f32, accent);
             visuals.widgets.noninteractive.bg_fill = panel;
             visuals.widgets.noninteractive.weak_bg_fill = card;
-            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
-            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, muted);
-            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+            visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, muted);
+            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.inactive.bg_fill = card;
             visuals.widgets.inactive.weak_bg_fill = card;
-            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
-            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.inactive.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(232, 238, 245);
             visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(232, 238, 245);
-            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
-            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.hovered.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.active.bg_fill = egui::Color32::from_rgb(220, 230, 240);
-            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, accent);
-            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, text);
-            visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, accent);
+            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text);
+            visuals.widgets.active.rounding = egui::Rounding::same(8.0_f32);
 
             visuals.widgets.open.bg_fill = card;
-            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
-            visuals.widgets.open.rounding = egui::Rounding::same(8.0);
+            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+            visuals.widgets.open.rounding = egui::Rounding::same(8.0_f32);
 
-            visuals.window_rounding = egui::Rounding::same(12.0);
-            visuals.menu_rounding = egui::Rounding::same(10.0);
+            visuals.window_rounding = egui::Rounding::same(12.0_f32);
+            visuals.menu_rounding = egui::Rounding::same(10.0_f32);
             visuals.popup_shadow = egui::epaint::Shadow {
-                offset: egui::vec2(0.0, 4.0),
-                blur: 14.0,
-                spread: 0.0,
+                offset: egui::vec2(0.0_f32, 4.0_f32),
+                blur: 14.0_f32,
+                spread: 0.0_f32,
                 color: egui::Color32::from_black_alpha(40),
             };
             visuals.window_shadow = egui::epaint::Shadow {
-                offset: egui::vec2(0.0, 6.0),
-                blur: 20.0,
-                spread: 0.0,
+                offset: egui::vec2(0.0_f32, 6.0_f32),
+                blur: 20.0_f32,
+                spread: 0.0_f32,
                 color: egui::Color32::from_black_alpha(50),
             };
         }
@@ -1797,8 +1792,8 @@ impl QuickGitApp {
 
         // Spacing only — do this once with the theme, not every frame.
         ctx.style_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            style.spacing.item_spacing = egui::vec2(10.0_f32, 8.0_f32);
+            style.spacing.button_padding = egui::vec2(12.0_f32, 6.0_f32);
             style.spacing.interact_size.y = 28.0;
             style.spacing.indent = 18.0;
         });
@@ -1824,7 +1819,7 @@ impl QuickGitApp {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(title)
-                .size(22.0)
+                .size(22.0_f32)
                 .strong()
                 .color(if dark {
                     egui::Color32::from_rgb(240, 244, 250)
@@ -1860,10 +1855,10 @@ impl QuickGitApp {
 
         ui.painter().rect(
             rect,
-            egui::Rounding::same(8.0),
+            egui::Rounding::same(8.0_f32),
             fill,
             if selected {
-                egui::Stroke::new(1.0, accent.gamma_multiply(0.5))
+                egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.5_f32))
             } else {
                 egui::Stroke::NONE
             },
@@ -1876,7 +1871,7 @@ impl QuickGitApp {
                 egui::vec2(3.0, rect.height() - 12.0),
             );
             ui.painter()
-                .rect_filled(bar, egui::Rounding::same(2.0), accent);
+                .rect_filled(bar, egui::Rounding::same(2.0_f32), accent);
         }
 
         let text_color = if selected {
@@ -1890,7 +1885,7 @@ impl QuickGitApp {
             egui::pos2(rect.left() + 14.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(14.0),
+            egui::FontId::proportional(14.0_f32),
             text_color,
         );
 
@@ -1901,7 +1896,7 @@ impl QuickGitApp {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(text)
-                .size(11.0)
+                .size(11.0_f32)
                 .strong()
                 .color(Self::muted_color(dark)),
         );
@@ -1946,7 +1941,7 @@ impl eframe::App for QuickGitApp {
             })
             .frame(
                 egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(16.0, 10.0))
+                    .inner_margin(egui::Margin::symmetric(16.0_f32, 10.0_f32))
                     .fill(if dark {
                         egui::Color32::from_rgb(18, 20, 26)
                     } else {
@@ -1965,36 +1960,39 @@ impl eframe::App for QuickGitApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     // Brand mark
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                    let (icon_rect, _) = ui
+                        .allocate_exact_size(egui::vec2(28.0_f32, 28.0_f32), egui::Sense::hover());
                     ui.painter().rect_filled(
                         icon_rect,
-                        egui::Rounding::same(8.0),
-                        accent.gamma_multiply(0.85),
+                        egui::Rounding::same(8.0_f32),
+                        accent.gamma_multiply(0.85_f32),
                     );
                     ui.painter().text(
                         icon_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         "Q",
-                        egui::FontId::proportional(15.0),
+                        egui::FontId::proportional(15.0_f32),
                         egui::Color32::from_rgb(12, 16, 20),
                     );
                     ui.label(
                         egui::RichText::new("QuickGit")
-                            .size(16.0)
+                            .size(16.0_f32)
                             .strong()
                             .color(accent),
                     );
                     ui.add_space(6.0);
                     if ui
-                        .add(egui::Button::new("Open…").min_size(egui::vec2(0.0, 28.0)))
+                        .add(egui::Button::new("Open…").min_size(egui::vec2(0.0_f32, 28.0_f32)))
                         .clicked()
                     {
                         self.open_folder_dialog();
                     }
                     if has_repo
                         && ui
-                            .add(egui::Button::new("↻ Refresh").min_size(egui::vec2(0.0, 28.0)))
+                            .add(
+                                egui::Button::new("↻ Refresh")
+                                    .min_size(egui::vec2(0.0_f32, 28.0_f32)),
+                            )
                             .clicked()
                     {
                         self.invalidate_git_cache();
@@ -2020,17 +2018,17 @@ impl eframe::App for QuickGitApp {
                                 } else {
                                     egui::Color32::from_rgb(236, 240, 246)
                                 })
-                                .rounding(egui::Rounding::same(16.0))
-                                .inner_margin(egui::Margin::symmetric(12.0, 4.0))
+                                .rounding(egui::Rounding::same(16.0_f32))
+                                .inner_margin(egui::Margin::symmetric(12.0_f32, 4.0_f32))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(&repo.name).size(13.0).strong(),
+                                            egui::RichText::new(&repo.name).size(13.0_f32).strong(),
                                         );
                                         if let Some(st) = &self.status {
                                             ui.label(
                                                 egui::RichText::new(format!("· {}", st.branch))
-                                                    .size(12.0)
+                                                    .size(12.0_f32)
                                                     .color(Self::muted_color(dark)),
                                             );
                                         }
@@ -2040,7 +2038,7 @@ impl eframe::App for QuickGitApp {
                         if ui
                             .add(
                                 egui::Button::new("Close")
-                                    .min_size(egui::vec2(0.0, 28.0))
+                                    .min_size(egui::vec2(0.0_f32, 28.0_f32))
                                     .fill(egui::Color32::TRANSPARENT),
                             )
                             .clicked()
@@ -2057,19 +2055,19 @@ impl eframe::App for QuickGitApp {
                                 } else {
                                     egui::Color32::from_rgba_unmultiplied(15, 140, 90, 22)
                                 })
-                                .rounding(egui::Rounding::same(16.0))
-                                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                                .rounding(egui::Rounding::same(16.0_f32))
+                                .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(format!("● {label}"))
-                                            .size(12.5)
+                                            .size(12.5_f32)
                                             .color(accent),
                                     );
                                 });
                         } else {
                             ui.label(
                                 egui::RichText::new("○ Not signed in")
-                                    .size(12.5)
+                                    .size(12.5_f32)
                                     .color(Self::muted_color(dark)),
                             );
                         }
@@ -2078,14 +2076,14 @@ impl eframe::App for QuickGitApp {
                 if !self.status_msg.is_empty() {
                     ui.label(
                         egui::RichText::new(&self.status_msg)
-                            .size(12.0)
+                            .size(12.0_f32)
                             .color(accent),
                     );
                 }
                 if !self.error_msg.is_empty() {
                     ui.label(
                         egui::RichText::new(&self.error_msg)
-                            .size(12.0)
+                            .size(12.0_f32)
                             .color(egui::Color32::from_rgb(240, 90, 90)),
                     );
                 }
@@ -2094,10 +2092,10 @@ impl eframe::App for QuickGitApp {
         // ---- Open-repo tabs (multi-repo) ----
         if !self.open_tabs.is_empty() {
             egui::TopBottomPanel::top("repo_tabs")
-                .exact_height(38.0)
+                .exact_height(38.0_f32)
                 .frame(
                     egui::Frame::none()
-                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
                         .fill(if dark {
                             egui::Color32::from_rgb(14, 16, 20)
                         } else {
@@ -2117,7 +2115,7 @@ impl eframe::App for QuickGitApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             egui::RichText::new("Repos")
-                                .size(11.0)
+                                .size(11.0_f32)
                                 .color(Self::muted_color(dark)),
                         );
                         let tab_names: Vec<String> =
@@ -2140,10 +2138,10 @@ impl eframe::App for QuickGitApp {
                             };
                             egui::Frame::none()
                                 .fill(fill)
-                                .rounding(egui::Rounding::same(8.0))
-                                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                                .rounding(egui::Rounding::same(8.0_f32))
+                                .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
                                 .stroke(if selected {
-                                    egui::Stroke::new(1.0, accent.gamma_multiply(0.6))
+                                    egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.6_f32))
                                 } else {
                                     egui::Stroke::new(
                                         1.0,
@@ -2156,7 +2154,7 @@ impl eframe::App for QuickGitApp {
                                 })
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        let label = egui::RichText::new(name).size(13.0);
+                                        let label = egui::RichText::new(name).size(13.0_f32);
                                         let label = if selected {
                                             label.strong().color(accent)
                                         } else {
@@ -2173,10 +2171,10 @@ impl eframe::App for QuickGitApp {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    egui::RichText::new("×").size(14.0),
+                                                    egui::RichText::new("×").size(14.0_f32),
                                                 )
                                                 .frame(false)
-                                                .min_size(egui::vec2(18.0, 18.0)),
+                                                .min_size(egui::vec2(18.0_f32, 18.0_f32)),
                                             )
                                             .on_hover_text("Close tab")
                                             .clicked()
@@ -2188,8 +2186,8 @@ impl eframe::App for QuickGitApp {
                         }
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("+ Open").size(12.5))
-                                    .min_size(egui::vec2(0.0, 26.0)),
+                                egui::Button::new(egui::RichText::new("+ Open").size(12.5_f32))
+                                    .min_size(egui::vec2(0.0_f32, 26.0_f32)),
                             )
                             .clicked()
                         {
@@ -2207,11 +2205,11 @@ impl eframe::App for QuickGitApp {
 
         egui::SidePanel::left("nav")
             .resizable(true)
-            .default_width(200.0)
-            .min_width(160.0)
+            .default_width(200.0_f32)
+            .min_width(160.0_f32)
             .frame(
                 egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(12.0, 12.0))
+                    .inner_margin(egui::Margin::symmetric(12.0_f32, 12.0_f32))
                     .fill(if dark {
                         egui::Color32::from_rgb(16, 18, 23)
                     } else {
@@ -2276,19 +2274,19 @@ impl eframe::App for QuickGitApp {
                                 } else {
                                     egui::Color32::from_rgb(236, 240, 246)
                                 })
-                                .rounding(egui::Rounding::same(10.0))
-                                .inner_margin(12.0)
+                                .rounding(egui::Rounding::same(10.0_f32))
+                                .inner_margin(12.0_f32)
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new("No repo open")
-                                            .size(12.5)
+                                            .size(12.5_f32)
                                             .strong(),
                                     );
                                     ui.label(
                                         egui::RichText::new(
                                             "Open a repository from Home to unlock Status, Branches, Files, and GitHub tools.",
                                         )
-                                        .size(11.5)
+                                        .size(11.5_f32)
                                         .color(Self::muted_color(dark)),
                                     );
                                 });
@@ -2312,7 +2310,7 @@ impl eframe::App for QuickGitApp {
                     } else {
                         egui::Color32::from_rgb(246, 248, 250)
                     })
-                    .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
+                    .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32)),
             )
             .show(ctx, |ui| match self.panel {
                 Panel::Home => self.ui_home(ui),
@@ -2389,7 +2387,7 @@ impl QuickGitApp {
                     ui.label(format!("{mark} {}", tab.name));
                     ui.label(
                         egui::RichText::new(tab.path.display().to_string())
-                            .size(11.0)
+                            .size(11.0_f32)
                             .color(Self::muted_color(self.prefs.dark)),
                     );
                     if ui.button("Focus").clicked() {
@@ -2513,14 +2511,15 @@ impl QuickGitApp {
                     if self.fm_entries.is_empty() {
                         ui.label("(empty folder)");
                     }
-                    let n = self.fm_entries.len();
                     let mut toggle = None;
                     let mut enter = None;
                     let mut edit = None;
-                    for i in 0..n {
-                        let is_dir = self.fm_entries[i].is_dir;
-                        let name = self.fm_entries[i].name.clone();
-                        let path = self.fm_entries[i].path.clone();
+                    let rows: Vec<_> = self
+                        .fm_entries
+                        .iter()
+                        .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
+                        .collect();
+                    for (is_dir, name, path) in rows {
                         let is_sel = self.fm_selected.contains(&path);
                         ui.horizontal(|ui| {
                             let mut checked = is_sel;
@@ -2624,7 +2623,7 @@ impl QuickGitApp {
         ui.label("Username");
         ui.add(
             egui::TextEdit::singleline(&mut self.cred_username_input)
-                .desired_width(320.0)
+                .desired_width(320.0_f32)
                 .hint_text("your-github-username"),
         );
         ui.add_space(6.0);
@@ -2632,7 +2631,7 @@ impl QuickGitApp {
         ui.add(
             egui::TextEdit::singleline(&mut self.cred_token_input)
                 .password(true)
-                .desired_width(400.0)
+                .desired_width(400.0_f32)
                 .hint_text("ghp_… or github_pat_…"),
         );
         ui.add_space(10.0);
@@ -2688,14 +2687,14 @@ impl QuickGitApp {
         ui.label("Name");
         ui.add(
             egui::TextEdit::singleline(&mut self.cred_git_name_input)
-                .desired_width(320.0)
+                .desired_width(320.0_f32)
                 .hint_text("Your Name"),
         );
         ui.add_space(4.0);
         ui.label("Email");
         ui.add(
             egui::TextEdit::singleline(&mut self.cred_git_email_input)
-                .desired_width(320.0)
+                .desired_width(320.0_f32)
                 .hint_text("you@example.com"),
         );
         ui.add_space(8.0);
@@ -3148,7 +3147,7 @@ impl QuickGitApp {
                     ui.label("Track pattern");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.lfs_track_pattern)
-                            .desired_width(160.0)
+                            .desired_width(160.0_f32)
                             .hint_text("*.psd"),
                     );
                     if ui.button("git lfs track").clicked() {
@@ -3182,7 +3181,7 @@ impl QuickGitApp {
             ui.separator();
             let entries = st.entries.clone();
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height(280.0_f32)
                 .show(ui, |ui| {
                     if entries.is_empty() {
                         ui.label("Working tree clean.");
@@ -3882,7 +3881,7 @@ impl QuickGitApp {
             ui.separator();
             ui.heading(format!("Issue #{num} — comments / reply"));
             egui::ScrollArea::vertical()
-                .max_height(160.0)
+                .max_height(160.0_f32)
                 .show(ui, |ui| {
                     for c in &self.issue_comments {
                         ui.group(|ui| {
@@ -4044,7 +4043,7 @@ impl QuickGitApp {
             ui.separator();
             ui.heading(format!("PR #{num} — comments / reply"));
             egui::ScrollArea::vertical()
-                .max_height(160.0)
+                .max_height(160.0_f32)
                 .show(ui, |ui| {
                     for c in &self.issue_comments {
                         ui.group(|ui| {
@@ -4098,7 +4097,7 @@ impl QuickGitApp {
                 // ---- Run workflow card ----
                 egui::Frame::group(ui.style())
                     .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(10.0)
+                    .inner_margin(10.0_f32)
                     .show(ui, |ui| {
                         ui.heading("Run workflow");
                         ui.label(
@@ -4114,15 +4113,12 @@ impl QuickGitApp {
                                 .unwrap_or_else(|| "(select)".into());
                             egui::ComboBox::from_id_salt("wf_picker")
                                 .selected_text(selected_label)
-                                .width(280.0)
+                                .width(280.0_f32)
                                 .show_ui(ui, |ui| {
                                     let mut pick = None;
-                                    for wi in 0..self.workflows.len() {
-                                        let id = self.workflows[wi].id;
-                                        let label = format!(
-                                            "{} ({})",
-                                            self.workflows[wi].name, self.workflows[wi].path
-                                        );
+                                    for w in &self.workflows {
+                                        let id = w.id;
+                                        let label = format!("{} ({})", w.name, w.path);
                                         let sel = self.workflow_selected == Some(id);
                                         if ui.selectable_label(sel, label).clicked() {
                                             pick = Some(id);
@@ -4141,7 +4137,7 @@ impl QuickGitApp {
                             ui.label("Ref (branch / tag)");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.workflow_ref)
-                                    .desired_width(200.0)
+                                    .desired_width(200.0_f32)
                                     .hint_text("main"),
                             );
                         });
@@ -4157,13 +4153,13 @@ impl QuickGitApp {
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(k)
-                                        .desired_width(140.0)
+                                        .desired_width(140.0_f32)
                                         .hint_text("input name"),
                                 );
                                 ui.label("=");
                                 ui.add(
                                     egui::TextEdit::singleline(v)
-                                        .desired_width(220.0)
+                                        .desired_width(220.0_f32)
                                         .hint_text("value (e.g. 1.2.3)"),
                                 );
                                 if ui.small_button("×").clicked() {
@@ -4241,7 +4237,7 @@ impl QuickGitApp {
                 if self.watched_run.is_some() {
                     egui::Frame::group(ui.style())
                         .fill(egui::Color32::from_rgb(30, 40, 50))
-                        .inner_margin(12.0)
+                        .inner_margin(12.0_f32)
                         .show(ui, |ui| {
                             ui.heading("Live progress");
                             // Snapshot fields so Stop watching can clear state without borrow conflicts.
@@ -4299,17 +4295,19 @@ impl QuickGitApp {
                             if self.watched_jobs.is_empty() {
                                 ui.label("Waiting for job details…");
                             }
-                            for ji in 0..self.watched_jobs.len() {
-                                let name = self.watched_jobs[ji].name.clone();
-                                let status = self.watched_jobs[ji]
-                                    .status
-                                    .clone()
-                                    .unwrap_or_else(|| "?".into());
-                                let conclusion = self.watched_jobs[ji]
-                                    .conclusion
-                                    .clone()
-                                    .unwrap_or_default();
-                                let steps = self.watched_jobs[ji].steps.clone();
+                            let job_rows: Vec<_> = self
+                                .watched_jobs
+                                .iter()
+                                .map(|j| {
+                                    (
+                                        j.name.clone(),
+                                        j.status.clone().unwrap_or_else(|| "?".into()),
+                                        j.conclusion.clone().unwrap_or_default(),
+                                        j.steps.clone(),
+                                    )
+                                })
+                                .collect();
+                            for (name, status, conclusion, steps) in job_rows {
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
                                         ui.strong(&name);
@@ -4344,17 +4342,27 @@ impl QuickGitApp {
                 } else {
                     let mut watch_id = None;
                     let mut open_url = None;
-                    for i in 0..self.actions.len() {
-                        let id = self.actions[i].id;
-                        let title = self.actions[i]
-                            .display_title
-                            .clone()
-                            .or_else(|| self.actions[i].name.clone())
-                            .unwrap_or_else(|| format!("run {id}"));
-                        let run_number = self.actions[i].run_number;
-                        let status = self.actions[i].status.clone();
-                        let conclusion = self.actions[i].conclusion.clone();
-                        let html_url = self.actions[i].html_url.clone();
+                    let action_rows: Vec<_> = self
+                        .actions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            (
+                                i,
+                                r.id,
+                                r.display_title
+                                    .clone()
+                                    .or_else(|| r.name.clone())
+                                    .unwrap_or_else(|| format!("run {}", r.id)),
+                                r.run_number,
+                                r.status.clone(),
+                                r.conclusion.clone(),
+                                r.html_url.clone(),
+                            )
+                        })
+                        .collect();
+                    for (i, id, title, run_number, status, conclusion, html_url) in action_rows {
+                        let _ = id;
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(title);
@@ -4475,8 +4483,7 @@ impl QuickGitApp {
                 ui.label("(no releases)");
                 return;
             }
-            for i in 0..self.releases.len() {
-                let r = self.releases[i].clone();
+            for r in self.releases.clone() {
                 ui.group(|ui| {
                     let name = r.name.clone().unwrap_or_else(|| r.tag_name.clone());
                     ui.horizontal(|ui| {
@@ -4626,8 +4633,7 @@ impl QuickGitApp {
                         ui.label("(no .md pages)");
                     }
                     let mut open_page = None;
-                    for i in 0..self.wiki_pages.len() {
-                        let page = self.wiki_pages[i].clone();
+                    for page in self.wiki_pages.clone() {
                         let sel = self.wiki_current.as_deref() == Some(page.as_str());
                         if ui.selectable_label(sel, &page).clicked() {
                             open_page = Some(page);
@@ -4676,6 +4682,7 @@ impl QuickGitApp {
     }
 }
 
+#[allow(dead_code)]
 fn format_size(n: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
@@ -4694,7 +4701,7 @@ pub fn run_gui() -> eframe::Result<()> {
     // instead of showing a second icon.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
+            .with_inner_size([1100.0_f32, 720.0_f32])
             .with_title("QuickGitRust")
             .with_app_id("quickgit-rust"),
         ..Default::default()
