@@ -32,7 +32,7 @@ fn init_status_commit_log() {
     assert!(!st.entries.is_empty());
 
     CommitService::stage_all(&repo).expect("stage");
-    let id = CommitService::commit(&repo, "initial").expect("commit");
+    let id = CommitService::commit(&repo, "initial", Some("Test"), Some("test@example.com")).expect("commit");
     assert!(!id.is_empty());
 
     let log = HistoryService::log(&repo, 5).expect("log");
