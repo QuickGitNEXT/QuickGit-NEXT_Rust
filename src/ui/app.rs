@@ -1948,7 +1948,7 @@ impl eframe::App for QuickGitApp {
                         egui::Color32::from_rgb(255, 255, 255)
                     })
                     .stroke(egui::Stroke::new(
-                                        1.0_f32,
+                        1.0_f32,
                         if dark {
                             egui::Color32::from_rgb(40, 46, 56)
                         } else {
@@ -2102,7 +2102,7 @@ impl eframe::App for QuickGitApp {
                             egui::Color32::from_rgb(240, 243, 247)
                         })
                         .stroke(egui::Stroke::new(
-                                        1.0_f32,
+                        1.0_f32,
                             if dark {
                                 egui::Color32::from_rgb(36, 42, 52)
                             } else {
@@ -2216,7 +2216,7 @@ impl eframe::App for QuickGitApp {
                         egui::Color32::from_rgb(248, 250, 252)
                     })
                     .stroke(egui::Stroke::new(
-                                        1.0_f32,
+                        1.0_f32,
                         if dark {
                             egui::Color32::from_rgb(36, 42, 52)
                         } else {
