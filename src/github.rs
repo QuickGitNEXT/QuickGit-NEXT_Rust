@@ -140,6 +140,29 @@ struct WorkflowRunsResponse {
     workflow_runs: Vec<GitHubWorkflowRun>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitHubWorkflow {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub state: Option<String>,
+    pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WorkflowsResponse {
+    workflows: Vec<GitHubWorkflow>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitHubComment {
+    pub id: u64,
+    pub body: String,
+    pub user: Option<GitHubOwner>,
+    pub created_at: Option<String>,
+    pub html_url: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GitHubError {
     #[error("HTTP error: {0}")]
@@ -336,5 +359,246 @@ impl GitHubClient {
             "/repos/{owner}/{repo}/actions/runs?per_page=30&page={page}"
         ))?;
         Ok(resp.workflow_runs)
+    }
+
+    pub fn list_workflows(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Vec<GitHubWorkflow>, GitHubError> {
+        let resp: WorkflowsResponse =
+            self.get_json(&format!("/repos/{owner}/{repo}/actions/workflows?per_page=100"))?;
+        Ok(resp.workflows)
+    }
+
+    pub fn get_workflow_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+    ) -> Result<GitHubWorkflowRun, GitHubError> {
+        self.get_json(&format!("/repos/{owner}/{repo}/actions/runs/{run_id}"))
+    }
+
+    fn request_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<T, GitHubError> {
+        if self.token.is_empty() {
+            return Err(GitHubError::NotAuthenticated);
+        }
+        let url = format!("https://api.github.com{path}");
+        let agent = Self::agent();
+        let builder = match method {
+            "POST" => agent.post(&url),
+            "PATCH" => agent.request("PATCH", &url),
+            "PUT" => agent.put(&url),
+            "DELETE" => agent.delete(&url),
+            _ => agent.get(&url),
+        };
+        let mut req = builder
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/vnd.github+json")
+            .set("X-GitHub-Api-Version", "2022-11-28");
+        let resp = if let Some(b) = body {
+            req.set("Content-Type", "application/json")
+                .send_json(b)
+                .map_err(|e| GitHubError::Http(e.to_string()))?
+        } else {
+            req.call().map_err(|e| GitHubError::Http(e.to_string()))?
+        };
+        let status = resp.status();
+        if status == 204 {
+            // empty body — caller should use a unit-friendly type or handle separately
+            return serde_json::from_str("null").map_err(|e| GitHubError::Msg(e.to_string()));
+        }
+        if !(200..300).contains(&status) {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        resp.into_json()
+            .map_err(|e| GitHubError::Msg(e.to_string()))
+    }
+
+    fn request_empty(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(), GitHubError> {
+        if self.token.is_empty() {
+            return Err(GitHubError::NotAuthenticated);
+        }
+        let url = format!("https://api.github.com{path}");
+        let agent = Self::agent();
+        let builder = match method {
+            "POST" => agent.post(&url),
+            "PATCH" => agent.request("PATCH", &url),
+            "PUT" => agent.put(&url),
+            "DELETE" => agent.delete(&url),
+            _ => agent.get(&url),
+        };
+        let mut req = builder
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/vnd.github+json")
+            .set("X-GitHub-Api-Version", "2022-11-28");
+        let resp = if let Some(b) = body {
+            req.set("Content-Type", "application/json")
+                .send_json(b)
+                .map_err(|e| GitHubError::Http(e.to_string()))?
+        } else {
+            req.call().map_err(|e| GitHubError::Http(e.to_string()))?
+        };
+        let status = resp.status();
+        if !(200..300).contains(&status) {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        Ok(())
+    }
+
+    /// Dispatch a workflow by numeric id (requires `workflow_dispatch` trigger).
+    pub fn dispatch_workflow(
+        &self,
+        owner: &str,
+        repo: &str,
+        workflow_id: u64,
+        r#ref: &str,
+    ) -> Result<(), GitHubError> {
+        let body = serde_json::json!({ "ref": r#ref });
+        self.request_empty(
+            "POST",
+            &format!("/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches"),
+            Some(&body),
+        )
+    }
+
+    pub fn create_issue(
+        &self,
+        owner: &str,
+        repo: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<GitHubIssue, GitHubError> {
+        let payload = serde_json::json!({ "title": title, "body": body });
+        self.request_json(
+            "POST",
+            &format!("/repos/{owner}/{repo}/issues"),
+            Some(&payload),
+        )
+    }
+
+    pub fn update_issue_state(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        state: &str,
+    ) -> Result<GitHubIssue, GitHubError> {
+        let payload = serde_json::json!({ "state": state });
+        self.request_json(
+            "PATCH",
+            &format!("/repos/{owner}/{repo}/issues/{number}"),
+            Some(&payload),
+        )
+    }
+
+    pub fn create_issue_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        body: &str,
+    ) -> Result<GitHubComment, GitHubError> {
+        let payload = serde_json::json!({ "body": body });
+        self.request_json(
+            "POST",
+            &format!("/repos/{owner}/{repo}/issues/{number}/comments"),
+            Some(&payload),
+        )
+    }
+
+    pub fn list_issue_comments(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> Result<Vec<GitHubComment>, GitHubError> {
+        self.get_json(&format!(
+            "/repos/{owner}/{repo}/issues/{number}/comments?per_page=50"
+        ))
+    }
+
+    pub fn create_pull(
+        &self,
+        owner: &str,
+        repo: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<GitHubPull, GitHubError> {
+        let payload = serde_json::json!({
+            "title": title,
+            "head": head,
+            "base": base,
+            "body": body,
+        });
+        self.request_json(
+            "POST",
+            &format!("/repos/{owner}/{repo}/pulls"),
+            Some(&payload),
+        )
+    }
+
+    pub fn update_pull_state(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        state: &str,
+    ) -> Result<GitHubPull, GitHubError> {
+        let payload = serde_json::json!({ "state": state });
+        self.request_json(
+            "PATCH",
+            &format!("/repos/{owner}/{repo}/pulls/{number}"),
+            Some(&payload),
+        )
+    }
+
+    pub fn create_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag_name: &str,
+        name: &str,
+        body: &str,
+        draft: bool,
+        prerelease: bool,
+        target_commitish: Option<&str>,
+    ) -> Result<GitHubRelease, GitHubError> {
+        let mut payload = serde_json::json!({
+            "tag_name": tag_name,
+            "name": name,
+            "body": body,
+            "draft": draft,
+            "prerelease": prerelease,
+        });
+        if let Some(t) = target_commitish {
+            payload["target_commitish"] = serde_json::json!(t);
+        }
+        self.request_json(
+            "POST",
+            &format!("/repos/{owner}/{repo}/releases"),
+            Some(&payload),
+        )
     }
 }

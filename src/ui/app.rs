@@ -7,12 +7,14 @@ use crate::features::{
 use crate::git::{BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo};
 use crate::github::{
     parse_github_owner_repo, GitHubClient, GitHubIssue, GitHubOrg, GitHubOwner, GitHubPull,
-    GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflowRun,
+    GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow, GitHubWorkflowRun,
 };
 use crate::prefs::{Prefs, UiMode};
 use eframe::egui;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
@@ -86,7 +88,7 @@ pub struct QuickGitApp {
     // In-repo file manager
     fm_rel: PathBuf,
     fm_entries: Vec<FmEntry>,
-    fm_selected: Option<PathBuf>,
+    fm_selected: HashSet<PathBuf>,
     fm_preview: String,
     // GitHub profile
     profile_user: Option<GitHubUser>,
@@ -105,6 +107,29 @@ pub struct QuickGitApp {
     releases: Vec<GitHubRelease>,
     hosted_state: String, // open | closed | all
     hosted_page: u32,
+    // Create / interact forms
+    issue_title: String,
+    issue_body: String,
+    issue_comment: String,
+    issue_selected: Option<u64>,
+    issue_comments: Vec<crate::github::GitHubComment>,
+    pr_title: String,
+    pr_body: String,
+    pr_head: String,
+    pr_base: String,
+    pr_comment: String,
+    pr_selected: Option<u64>,
+    release_tag: String,
+    release_name: String,
+    release_body: String,
+    release_draft: bool,
+    release_prerelease: bool,
+    workflows: Vec<GitHubWorkflow>,
+    workflow_selected: Option<u64>,
+    workflow_ref: String,
+    watched_run_id: Option<u64>,
+    watched_run: Option<GitHubWorkflowRun>,
+    watch_last_poll: Option<Instant>,
 }
 
 impl Default for QuickGitApp {
@@ -140,7 +165,7 @@ impl Default for QuickGitApp {
             browse_clone_dest: String::new(),
             fm_rel: PathBuf::new(),
             fm_entries: Vec::new(),
-            fm_selected: None,
+            fm_selected: HashSet::new(),
             fm_preview: String::new(),
             profile_user: None,
             profile_repos: Vec::new(),
@@ -157,6 +182,28 @@ impl Default for QuickGitApp {
             releases: Vec::new(),
             hosted_state: "open".into(),
             hosted_page: 1,
+            issue_title: String::new(),
+            issue_body: String::new(),
+            issue_comment: String::new(),
+            issue_selected: None,
+            issue_comments: Vec::new(),
+            pr_title: String::new(),
+            pr_body: String::new(),
+            pr_head: String::new(),
+            pr_base: "main".into(),
+            pr_comment: String::new(),
+            pr_selected: None,
+            release_tag: String::new(),
+            release_name: String::new(),
+            release_body: String::new(),
+            release_draft: false,
+            release_prerelease: false,
+            workflows: Vec::new(),
+            workflow_selected: None,
+            workflow_ref: "main".into(),
+            watched_run_id: None,
+            watched_run: None,
+            watch_last_poll: None,
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -178,7 +225,7 @@ impl QuickGitApp {
                 self.repo = Some(repo);
                 self.error_msg.clear();
                 self.fm_rel = PathBuf::new();
-                self.fm_selected = None;
+                self.fm_selected.clear();
                 self.fm_preview.clear();
                 self.refresh_all();
                 self.refresh_fm();
@@ -205,7 +252,7 @@ impl QuickGitApp {
         self.diff_text.clear();
         self.fm_rel = PathBuf::new();
         self.fm_entries.clear();
-        self.fm_selected = None;
+        self.fm_selected.clear();
         self.fm_preview.clear();
         self.gh_owner = None;
         self.gh_name = None;
@@ -425,12 +472,47 @@ impl QuickGitApp {
             self.error_msg = "GitHub remote or login required.".into();
             return;
         };
+        match client.list_workflows(&o, &n) {
+            Ok(w) => self.workflows = w,
+            Err(e) => self.error_msg = format!("workflows: {e}"),
+        }
         match client.list_workflow_runs(&o, &n, self.hosted_page) {
             Ok(v) => {
                 self.actions = v;
                 self.status_msg = format!("Loaded {} workflow run(s).", self.actions.len());
             }
             Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    fn poll_watched_run(&mut self) {
+        let Some(run_id) = self.watched_run_id else {
+            return;
+        };
+        let should = match self.watch_last_poll {
+            None => true,
+            Some(t) => t.elapsed() >= Duration::from_secs(3),
+        };
+        if !should {
+            return;
+        }
+        self.watch_last_poll = Some(Instant::now());
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            return;
+        };
+        match client.get_workflow_run(&o, &n, run_id) {
+            Ok(run) => {
+                let done = run.status.as_deref() == Some("completed");
+                self.watched_run = Some(run);
+                if done {
+                    self.status_msg = format!("Workflow run {run_id} completed.");
+                }
+            }
+            Err(e) => self.error_msg = format!("watch: {e}"),
         }
     }
 
@@ -498,84 +580,147 @@ impl QuickGitApp {
 
     fn fm_enter_dir(&mut self, name: &str) {
         self.fm_rel = self.fm_rel.join(name);
-        self.fm_selected = None;
+        self.fm_selected.clear();
         self.fm_preview.clear();
         self.refresh_fm();
     }
 
     fn fm_go_up(&mut self) {
         if self.fm_rel.pop() {
-            self.fm_selected = None;
+            self.fm_selected.clear();
             self.fm_preview.clear();
             self.refresh_fm();
         }
     }
 
-    fn fm_select_file(&mut self, path: PathBuf) {
-        self.fm_selected = Some(path.clone());
+    fn fm_toggle_select(&mut self, path: PathBuf) {
+        if self.fm_selected.contains(&path) {
+            self.fm_selected.remove(&path);
+        } else {
+            self.fm_selected.insert(path.clone());
+        }
+        // Preview last selected single file
         self.fm_preview.clear();
-        if path.is_file() {
-            match fs::read(&path) {
-                Ok(bytes) => {
-                    if bytes.len() > 256 * 1024 {
-                        self.fm_preview = format!(
-                            "(file too large to preview: {} bytes)",
-                            bytes.len()
-                        );
-                    } else if bytes
-                        .iter()
-                        .any(|&b| b == 0 || (b < 9 && b != b'\t' && b != b'\n' && b != b'\r'))
-                    {
-                        self.fm_preview = format!("(binary file, {} bytes)", bytes.len());
-                    } else {
-                        self.fm_preview = String::from_utf8_lossy(&bytes).into_owned();
-                    }
-                }
-                Err(e) => self.fm_preview = format!("(read error: {e})"),
+        if self.fm_selected.len() == 1 {
+            if let Some(p) = self.fm_selected.iter().next().cloned() {
+                self.fm_load_preview(&p);
             }
+        } else if self.fm_selected.len() > 1 {
+            self.fm_preview = format!("({} items selected)", self.fm_selected.len());
         }
     }
 
-    /// Overwrite the selected path in the repo with a user-picked local file or folder.
-    fn fm_overwrite_from_local(&mut self) {
-        let Some(target) = self.fm_selected.clone() else {
-            self.error_msg = "Select a file or folder in the repo first.".into();
+    fn fm_load_preview(&mut self, path: &Path) {
+        self.fm_preview.clear();
+        if !path.is_file() {
             return;
-        };
-        let is_dir = target.is_dir();
-        if is_dir {
-            if let Some(src) = rfd::FileDialog::new()
-                .set_title("Choose local folder to copy over the selected folder")
-                .pick_folder()
+        }
+        match fs::read(path) {
+            Ok(bytes) => {
+                if bytes.len() > 256 * 1024 {
+                    self.fm_preview = format!("(file too large to preview: {} bytes)", bytes.len());
+                } else if bytes
+                    .iter()
+                    .any(|&b| b == 0 || (b < 9 && b != b'\t' && b != b'\n' && b != b'\r'))
+                {
+                    self.fm_preview = format!("(binary file, {} bytes)", bytes.len());
+                } else {
+                    self.fm_preview = String::from_utf8_lossy(&bytes).into_owned();
+                }
+            }
+            Err(e) => self.fm_preview = format!("(read error: {e})"),
+        }
+    }
+
+    /// Overwrite each selected path. For multiple selections, pick a source
+    /// directory and match files by name, or pick one file if a single file is selected.
+    fn fm_overwrite_from_local(&mut self) {
+        if self.fm_selected.is_empty() {
+            self.error_msg = "Select one or more files/folders in the repo first.".into();
+            return;
+        }
+        let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
+        let only_files = targets.iter().all(|p| p.is_file());
+        let only_dirs = targets.iter().all(|p| p.is_dir());
+
+        if targets.len() == 1 {
+            let target = &targets[0];
+            if target.is_dir() {
+                if let Some(src) = rfd::FileDialog::new()
+                    .set_title("Choose local folder to copy over the selected folder")
+                    .pick_folder()
+                {
+                    match copy_dir_recursive(&src, target) {
+                        Ok(()) => {
+                            self.status_msg = format!(
+                                "Overwrote folder {} with {}",
+                                target.display(),
+                                src.display()
+                            );
+                            self.error_msg.clear();
+                            self.refresh_fm();
+                            self.refresh_all();
+                        }
+                        Err(e) => self.error_msg = e,
+                    }
+                }
+            } else if let Some(src) = rfd::FileDialog::new()
+                .set_title("Choose local file to overwrite the selected file")
+                .pick_file()
             {
-                match copy_dir_recursive(&src, &target) {
-                    Ok(()) => {
-                        self.status_msg = format!(
-                            "Overwrote folder {} with {}",
-                            target.display(),
-                            src.display()
-                        );
+                match fs::copy(&src, target) {
+                    Ok(_) => {
+                        self.status_msg =
+                            format!("Overwrote {} with {}", target.display(), src.display());
                         self.error_msg.clear();
-                        self.refresh_fm();
+                        self.fm_load_preview(target);
                         self.refresh_all();
                     }
-                    Err(e) => self.error_msg = e,
+                    Err(e) => self.error_msg = e.to_string(),
                 }
             }
-        } else if let Some(src) = rfd::FileDialog::new()
-            .set_title("Choose local file to overwrite the selected file")
-            .pick_file()
+            return;
+        }
+
+        // Multi-select: pick a local directory; overwrite each selected item by basename.
+        if let Some(src_root) = rfd::FileDialog::new()
+            .set_title("Choose local folder — matching names overwrite selected items")
+            .pick_folder()
         {
-            match fs::copy(&src, &target) {
-                Ok(_) => {
-                    self.status_msg =
-                        format!("Overwrote {} with {}", target.display(), src.display());
-                    self.error_msg.clear();
-                    self.fm_select_file(target);
-                    self.refresh_all();
+            let mut ok = 0usize;
+            let mut errors = Vec::new();
+            for target in &targets {
+                let name = target
+                    .file_name()
+                    .map(|s| s.to_os_string())
+                    .unwrap_or_default();
+                let src = src_root.join(&name);
+                if !src.exists() {
+                    errors.push(format!("missing source: {}", src.display()));
+                    continue;
                 }
-                Err(e) => self.error_msg = e.to_string(),
+                if target.is_dir() || src.is_dir() {
+                    if let Err(e) = copy_dir_recursive(&src, target) {
+                        errors.push(format!("{}: {e}", target.display()));
+                    } else {
+                        ok += 1;
+                    }
+                } else {
+                    match fs::copy(&src, target) {
+                        Ok(_) => ok += 1,
+                        Err(e) => errors.push(format!("{}: {e}", target.display())),
+                    }
+                }
             }
+            self.status_msg = format!("Overwrote {ok} of {} selected item(s).", targets.len());
+            if errors.is_empty() {
+                self.error_msg.clear();
+            } else {
+                self.error_msg = errors.join("; ");
+            }
+            self.refresh_fm();
+            self.refresh_all();
+            let _ = (only_files, only_dirs);
         }
     }
 
@@ -630,33 +775,35 @@ impl QuickGitApp {
     }
 
     fn fm_delete_selected(&mut self) {
-        let Some(target) = self.fm_selected.clone() else {
+        if self.fm_selected.is_empty() {
             self.error_msg = "Nothing selected.".into();
             return;
-        };
-        // Safety: never delete outside repo root
+        }
         let Some(root) = self.repo_root() else {
             return;
         };
-        if !target.starts_with(&root) {
-            self.error_msg = "Refusing to delete outside repository.".into();
-            return;
-        }
-        let result = if target.is_dir() {
-            fs::remove_dir_all(&target)
-        } else {
-            fs::remove_file(&target)
-        };
-        match result {
-            Ok(()) => {
-                self.status_msg = format!("Deleted {}", target.display());
-                self.fm_selected = None;
-                self.fm_preview.clear();
-                self.refresh_fm();
-                self.refresh_all();
+        let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
+        let mut ok = 0usize;
+        for target in targets {
+            if !target.starts_with(&root) {
+                self.error_msg = "Refusing to delete outside repository.".into();
+                continue;
             }
-            Err(e) => self.error_msg = e.to_string(),
+            let result = if target.is_dir() {
+                fs::remove_dir_all(&target)
+            } else {
+                fs::remove_file(&target)
+            };
+            match result {
+                Ok(()) => ok += 1,
+                Err(e) => self.error_msg = e.to_string(),
+            }
         }
+        self.status_msg = format!("Deleted {ok} item(s).");
+        self.fm_selected.clear();
+        self.fm_preview.clear();
+        self.refresh_fm();
+        self.refresh_all();
     }
 }
 
@@ -850,6 +997,19 @@ impl eframe::App for QuickGitApp {
                 }
             });
 
+        if self.panel == Panel::Actions && self.watched_run_id.is_some() {
+            self.poll_watched_run();
+            // Keep repainting while watching a run
+            if self
+                .watched_run
+                .as_ref()
+                .and_then(|r| r.status.as_deref())
+                != Some("completed")
+            {
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| match self.panel {
             Panel::Home => self.ui_home(ui),
             Panel::Clone => self.ui_clone(ui),
@@ -990,13 +1150,23 @@ impl QuickGitApp {
             }
             if ui
                 .button("Overwrite selected…")
-                .on_hover_text("Replace the selected file/folder with a local copy")
+                .on_hover_text(
+                    "One item: pick a matching local file/folder. Multiple: pick a folder whose basenames match.",
+                )
                 .clicked()
             {
                 self.fm_overwrite_from_local();
             }
             if ui.button("Delete selected").clicked() {
                 self.fm_delete_selected();
+            }
+            if ui.button("Select all").clicked() {
+                self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
+                self.fm_preview = format!("({} items selected)", self.fm_selected.len());
+            }
+            if ui.button("Clear selection").clicked() {
+                self.fm_selected.clear();
+                self.fm_preview.clear();
             }
         });
 
@@ -1005,7 +1175,7 @@ impl QuickGitApp {
         } else {
             format!("{}/{}", repo.path.display(), self.fm_rel.display())
         };
-        ui.label(format!("📁 {cwd_display}"));
+        ui.label(format!("📁 {cwd_display}  ·  {} selected", self.fm_selected.len()));
         ui.separator();
 
         let entries = self.fm_entries.clone();
@@ -1020,51 +1190,46 @@ impl QuickGitApp {
                         ui.label("(empty folder)");
                     }
                     for e in &entries {
-                        let is_sel = selected.as_ref() == Some(&e.path);
-                        let label = if e.is_dir {
-                            format!("📁 {}/", e.name)
-                        } else {
-                            format!("📄 {}  ({})", e.name, format_size(e.size))
-                        };
-                        let resp = ui.selectable_label(is_sel, label);
-                        if resp.clicked() {
-                            if e.is_dir {
-                                // single click select, double open — for simplicity: button open
-                                self.fm_selected = Some(e.path.clone());
-                                self.fm_preview = String::new();
-                            } else {
-                                self.fm_select_file(e.path.clone());
+                        let is_sel = selected.contains(&e.path);
+                        ui.horizontal(|ui| {
+                            let mut checked = is_sel;
+                            if ui.checkbox(&mut checked, "").changed() {
+                                self.fm_toggle_select(e.path.clone());
                             }
-                        }
-                        if e.is_dir && resp.double_clicked() {
-                            self.fm_enter_dir(&e.name);
-                        }
-                        if e.is_dir {
-                            ui.horizontal(|ui| {
-                                if ui.small_button("Open").clicked() {
-                                    self.fm_enter_dir(&e.name);
-                                }
-                            });
-                        }
+                            let label = if e.is_dir {
+                                format!("📁 {}/", e.name)
+                            } else {
+                                format!("📄 {}  ({})", e.name, format_size(e.size))
+                            };
+                            let resp = ui.selectable_label(is_sel, label);
+                            if resp.clicked() {
+                                self.fm_toggle_select(e.path.clone());
+                            }
+                            if e.is_dir && (resp.double_clicked() || ui.small_button("Open").clicked())
+                            {
+                                self.fm_enter_dir(&e.name);
+                            }
+                        });
                     }
                 });
 
             cols[1].heading("Preview / selection");
-            if let Some(sel) = &selected {
-                cols[1].label(sel.display().to_string());
-                if sel.is_dir() {
-                    cols[1].label("Directory — use Overwrite selected… to replace its contents with a local folder.");
-                } else {
-                    egui::ScrollArea::both()
-                        .id_salt("fm_preview")
-                        .show(&mut cols[1], |ui| {
-                            ui.monospace(&self.fm_preview);
-                        });
-                }
+            cols[1].label(format!("{} selected", selected.len()));
+            if selected.is_empty() {
+                cols[1].label("Check items to multi-select, then Overwrite or Delete.");
+                cols[1].label("Import adds new files/folders into the current directory.");
             } else {
-                cols[1].label("Select a file or folder.");
-                cols[1].label("Overwrite selected… replaces it with a local file/folder you choose.");
-                cols[1].label("Import adds a new file/folder into the current directory.");
+                for p in selected.iter().take(20) {
+                    cols[1].monospace(p.display().to_string());
+                }
+                if selected.len() > 20 {
+                    cols[1].label(format!("… and {} more", selected.len() - 20));
+                }
+                egui::ScrollArea::both()
+                    .id_salt("fm_preview")
+                    .show(&mut cols[1], |ui| {
+                        ui.monospace(&self.fm_preview);
+                    });
             }
         });
     }
@@ -2033,12 +2198,47 @@ impl QuickGitApp {
         ui.heading("Issues");
         self.ui_hosted_toolbar(ui, "issues");
         ui.separator();
+        ui.collapsing("Create issue", |ui| {
+            ui.label("Title");
+            ui.text_edit_singleline(&mut self.issue_title);
+            ui.label("Body");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.issue_body)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Create issue").clicked() {
+                let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) else {
+                    self.error_msg = "GitHub remote or login required.".into();
+                    return;
+                };
+                if self.issue_title.trim().is_empty() {
+                    self.error_msg = "Issue title required.".into();
+                    return;
+                }
+                match client.create_issue(&o, &n, &self.issue_title, &self.issue_body) {
+                    Ok(issue) => {
+                        self.status_msg = format!("Created issue #{}", issue.number);
+                        self.issue_title.clear();
+                        self.issue_body.clear();
+                        self.error_msg.clear();
+                        self.load_issues();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+        });
+        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.issues.is_empty() {
                 ui.label("(no issues)");
                 return;
             }
-            for i in &self.issues {
+            for i in self.issues.clone() {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.strong(format!("#{}  {}", i.number, i.title));
@@ -2047,31 +2247,161 @@ impl QuickGitApp {
                     if let Some(u) = &i.user {
                         ui.label(format!("by {}", u.login));
                     }
-                    if let Some(labels) = &i.labels {
-                        ui.horizontal(|ui| {
-                            for l in labels {
-                                ui.label(format!("[{}]", l.name));
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open on GitHub").clicked() {
+                            let _ = open::that(&i.html_url);
+                        }
+                        if ui.small_button("Select").clicked() {
+                            self.issue_selected = Some(i.number);
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.list_issue_comments(&o, &n, i.number) {
+                                    Ok(c) => self.issue_comments = c,
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
                             }
-                        });
-                    }
-                    if ui.small_button("Open on GitHub").clicked() {
-                        let _ = open::that(&i.html_url);
-                    }
+                        }
+                        if i.state == "open"
+                            && ui.small_button("Close").clicked()
+                        {
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.update_issue_state(&o, &n, i.number, "closed") {
+                                    Ok(_) => {
+                                        self.status_msg = format!("Closed #{}", i.number);
+                                        self.load_issues();
+                                    }
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
+                            }
+                        }
+                        if i.state == "closed"
+                            && ui.small_button("Reopen").clicked()
+                        {
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.update_issue_state(&o, &n, i.number, "open") {
+                                    Ok(_) => {
+                                        self.status_msg = format!("Reopened #{}", i.number);
+                                        self.load_issues();
+                                    }
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
+                            }
+                        }
+                    });
                 });
             }
         });
+        if let Some(num) = self.issue_selected {
+            ui.separator();
+            ui.heading(format!("Issue #{num} — comments / reply"));
+            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                for c in &self.issue_comments {
+                    ui.group(|ui| {
+                        if let Some(u) = &c.user {
+                            ui.strong(&u.login);
+                        }
+                        ui.label(&c.body);
+                    });
+                }
+            });
+            ui.label("Reply");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.issue_comment)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Post comment").clicked() {
+                let body = self.issue_comment.clone();
+                if body.trim().is_empty() {
+                    self.error_msg = "Comment cannot be empty.".into();
+                } else if let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) {
+                    match client.create_issue_comment(&o, &n, num, &body) {
+                        Ok(_) => {
+                            self.status_msg = "Comment posted.".into();
+                            self.issue_comment.clear();
+                            if let Ok(c) = client.list_issue_comments(&o, &n, num) {
+                                self.issue_comments = c;
+                            }
+                        }
+                        Err(e) => self.error_msg = e.to_string(),
+                    }
+                }
+            }
+        }
     }
 
     fn ui_pulls(&mut self, ui: &mut egui::Ui) {
         ui.heading("Pull requests");
         self.ui_hosted_toolbar(ui, "pulls");
         ui.separator();
+        ui.collapsing("Create pull request", |ui| {
+            ui.label("Title");
+            ui.text_edit_singleline(&mut self.pr_title);
+            ui.horizontal(|ui| {
+                ui.label("Head (branch)");
+                ui.text_edit_singleline(&mut self.pr_head);
+                ui.label("Base");
+                ui.text_edit_singleline(&mut self.pr_base);
+            });
+            ui.label("Body");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.pr_body)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Create PR").clicked() {
+                let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) else {
+                    self.error_msg = "GitHub remote or login required.".into();
+                    return;
+                };
+                if self.pr_title.trim().is_empty() || self.pr_head.trim().is_empty() {
+                    self.error_msg = "Title and head branch required.".into();
+                    return;
+                }
+                match client.create_pull(
+                    &o,
+                    &n,
+                    &self.pr_title,
+                    &self.pr_head,
+                    &self.pr_base,
+                    &self.pr_body,
+                ) {
+                    Ok(pr) => {
+                        self.status_msg = format!("Created PR #{}", pr.number);
+                        self.pr_title.clear();
+                        self.pr_body.clear();
+                        self.load_pulls();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+        });
+        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.pulls.is_empty() {
                 ui.label("(no pull requests)");
                 return;
             }
-            for p in &self.pulls {
+            for p in self.pulls.clone() {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.strong(format!("#{}  {}", p.number, p.title));
@@ -2079,35 +2409,196 @@ impl QuickGitApp {
                         if p.draft == Some(true) {
                             ui.label("draft");
                         }
-                        if p.merged_at.is_some() {
-                            ui.label("merged");
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open on GitHub").clicked() {
+                            let _ = open::that(&p.html_url);
+                        }
+                        if ui.small_button("Select").clicked() {
+                            self.pr_selected = Some(p.number);
+                            self.issue_selected = Some(p.number); // comments share issues API
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.list_issue_comments(&o, &n, p.number) {
+                                    Ok(c) => self.issue_comments = c,
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
+                            }
+                        }
+                        if p.state == "open" && ui.small_button("Close").clicked() {
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.update_pull_state(&o, &n, p.number, "closed") {
+                                    Ok(_) => {
+                                        self.status_msg = format!("Closed PR #{}", p.number);
+                                        self.load_pulls();
+                                    }
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
+                            }
+                        }
+                        if p.state == "closed" && ui.small_button("Reopen").clicked() {
+                            if let (Some(o), Some(n), Some(client)) = (
+                                self.gh_owner.clone(),
+                                self.gh_name.clone(),
+                                self.github_client(),
+                            ) {
+                                match client.update_pull_state(&o, &n, p.number, "open") {
+                                    Ok(_) => {
+                                        self.status_msg = format!("Reopened PR #{}", p.number);
+                                        self.load_pulls();
+                                    }
+                                    Err(e) => self.error_msg = e.to_string(),
+                                }
+                            }
                         }
                     });
-                    if let (Some(h), Some(b)) = (&p.head, &p.base) {
-                        ui.label(format!(
-                            "{} → {}",
-                            h.label.as_deref().or(h.r#ref.as_deref()).unwrap_or("?"),
-                            b.label.as_deref().or(b.r#ref.as_deref()).unwrap_or("?")
-                        ));
-                    }
-                    if ui.small_button("Open on GitHub").clicked() {
-                        let _ = open::that(&p.html_url);
-                    }
                 });
             }
         });
+        if let Some(num) = self.pr_selected {
+            ui.separator();
+            ui.heading(format!("PR #{num} — comments / reply"));
+            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                for c in &self.issue_comments {
+                    ui.group(|ui| {
+                        if let Some(u) = &c.user {
+                            ui.strong(&u.login);
+                        }
+                        ui.label(&c.body);
+                    });
+                }
+            });
+            ui.label("Reply");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.pr_comment)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Post comment").clicked() {
+                let body = self.pr_comment.clone();
+                if body.trim().is_empty() {
+                    self.error_msg = "Comment cannot be empty.".into();
+                } else if let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) {
+                    match client.create_issue_comment(&o, &n, num, &body) {
+                        Ok(_) => {
+                            self.status_msg = "Comment posted.".into();
+                            self.pr_comment.clear();
+                            if let Ok(c) = client.list_issue_comments(&o, &n, num) {
+                                self.issue_comments = c;
+                            }
+                        }
+                        Err(e) => self.error_msg = e.to_string(),
+                    }
+                }
+            }
+        }
     }
 
     fn ui_actions(&mut self, ui: &mut egui::Ui) {
         ui.heading("Actions");
         self.ui_hosted_toolbar(ui, "actions");
         ui.separator();
+        ui.collapsing("Run workflow", |ui| {
+            ui.label(
+                "Requires workflow_dispatch on the workflow. Choose a workflow and branch/ref.",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Workflow");
+                let selected_label = self
+                    .workflows
+                    .iter()
+                    .find(|w| Some(w.id) == self.workflow_selected)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| "(select)".into());
+                egui::ComboBox::from_id_salt("wf_picker")
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for w in self.workflows.clone() {
+                            let sel = self.workflow_selected == Some(w.id);
+                            if ui.selectable_label(sel, format!("{} ({})", w.name, w.path)).clicked()
+                            {
+                                self.workflow_selected = Some(w.id);
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Ref (branch or tag)");
+                ui.text_edit_singleline(&mut self.workflow_ref);
+            });
+            if ui.button("▶ Run workflow").clicked() {
+                let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) else {
+                    self.error_msg = "GitHub remote or login required.".into();
+                    return;
+                };
+                let Some(wid) = self.workflow_selected else {
+                    self.error_msg = "Select a workflow.".into();
+                    return;
+                };
+                match client.dispatch_workflow(&o, &n, wid, &self.workflow_ref) {
+                    Ok(()) => {
+                        self.status_msg =
+                            "Workflow dispatched. Refreshing runs in a moment…".into();
+                        self.error_msg.clear();
+                        // Refresh runs list; user can Watch the newest matching run
+                        self.load_actions();
+                    }
+                    Err(e) => {
+                        self.error_msg = format!(
+                            "Dispatch failed (workflow may lack workflow_dispatch): {e}"
+                        );
+                    }
+                }
+            }
+        });
+
+        if let Some(run) = &self.watched_run {
+            ui.separator();
+            ui.heading("Watching run");
+            ui.label(format!(
+                "id {} · status {} · conclusion {}",
+                run.id,
+                run.status.as_deref().unwrap_or("?"),
+                run.conclusion.as_deref().unwrap_or("—")
+            ));
+            if let Some(t) = &run.display_title {
+                ui.label(t);
+            }
+            if ui.link("Open on GitHub").clicked() {
+                let _ = open::that(&run.html_url);
+            }
+            if run.status.as_deref() == Some("completed") {
+                if ui.button("Stop watching").clicked() {
+                    self.watched_run_id = None;
+                    self.watched_run = None;
+                }
+            } else {
+                ui.label("Auto-refreshing every few seconds…");
+            }
+        }
+
+        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.actions.is_empty() {
                 ui.label("(no workflow runs)");
                 return;
             }
-            for r in &self.actions {
+            for r in self.actions.clone() {
                 ui.group(|ui| {
                     let title = r
                         .display_title
@@ -2130,13 +2621,17 @@ impl QuickGitApp {
                         if let Some(b) = &r.head_branch {
                             ui.label(b);
                         }
-                        if let Some(e) = &r.event {
-                            ui.label(e);
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open on GitHub").clicked() {
+                            let _ = open::that(&r.html_url);
+                        }
+                        if ui.small_button("Watch progress").clicked() {
+                            self.watched_run_id = Some(r.id);
+                            self.watched_run = Some(r.clone());
+                            self.watch_last_poll = None;
                         }
                     });
-                    if ui.small_button("Open on GitHub").clicked() {
-                        let _ = open::that(&r.html_url);
-                    }
                 });
             }
         });
@@ -2145,6 +2640,61 @@ impl QuickGitApp {
     fn ui_releases(&mut self, ui: &mut egui::Ui) {
         ui.heading("Releases");
         self.ui_hosted_toolbar(ui, "releases");
+        ui.separator();
+        ui.collapsing("Create release", |ui| {
+            ui.label("Tag name");
+            ui.text_edit_singleline(&mut self.release_tag);
+            ui.label("Release title");
+            ui.text_edit_singleline(&mut self.release_name);
+            ui.label("Notes");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.release_body)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.release_draft, "Draft");
+                ui.checkbox(&mut self.release_prerelease, "Pre-release");
+            });
+            if ui.button("Create release").clicked() {
+                let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) else {
+                    self.error_msg = "GitHub remote or login required.".into();
+                    return;
+                };
+                if self.release_tag.trim().is_empty() {
+                    self.error_msg = "Tag name required.".into();
+                    return;
+                }
+                let name = if self.release_name.trim().is_empty() {
+                    self.release_tag.clone()
+                } else {
+                    self.release_name.clone()
+                };
+                match client.create_release(
+                    &o,
+                    &n,
+                    &self.release_tag,
+                    &name,
+                    &self.release_body,
+                    self.release_draft,
+                    self.release_prerelease,
+                    None,
+                ) {
+                    Ok(rel) => {
+                        self.status_msg = format!("Created release {}", rel.tag_name);
+                        self.release_tag.clear();
+                        self.release_name.clear();
+                        self.release_body.clear();
+                        self.load_releases();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+        });
         ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.releases.is_empty() {
