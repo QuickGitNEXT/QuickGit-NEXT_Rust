@@ -42,6 +42,29 @@ impl Prefs {
             .join("QuickGitRust")
     }
 
+    /// Writable base directory for clones when the user has not set one.
+    /// Prefer Documents/Repos, then home/Repos — never the process CWD
+    /// (GUI launches from Start Menu often start in Program Files → access denied).
+    pub fn default_clone_base() -> PathBuf {
+        if let Some(docs) = dirs::document_dir() {
+            return docs.join("Repos");
+        }
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Repos");
+        }
+        Self::config_dir().join("clones")
+    }
+
+    /// Effective clone base: user preference if set and non-empty, else default_clone_base().
+    pub fn effective_clone_base(&self) -> PathBuf {
+        self.default_clone_dir
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::default_clone_base)
+    }
+
     pub fn path() -> PathBuf {
         Self::config_dir().join("prefs.json")
     }

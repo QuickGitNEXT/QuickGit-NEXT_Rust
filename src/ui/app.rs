@@ -353,9 +353,11 @@ impl Default for QuickGitApp {
             lfs_track_pattern: String::new(),
             theme_applied_dark: None,
         };
-        if let Some(dir) = app.prefs.default_clone_dir.clone() {
-            app.clone_dest = dir.clone();
-            app.browse_clone_dest = dir;
+        // Always seed a writable clone base (never process CWD / Program Files).
+        let base = app.prefs.effective_clone_base().display().to_string();
+        app.browse_clone_dest = base.clone();
+        if app.clone_dest.trim().is_empty() {
+            app.clone_dest = base;
         }
         if let Some(u) = app.prefs.github_username.clone() {
             app.cred_username_input = u;
@@ -1627,6 +1629,18 @@ impl QuickGitApp {
         self.fm_preview.clear();
         self.refresh_fm();
         self.refresh_after_worktree_change();
+    }
+}
+
+
+fn repo_name_from_url(url: &str) -> Option<String> {
+    let u = url.trim().trim_end_matches('/');
+    let u = u.strip_suffix(".git").unwrap_or(u);
+    let name = u.rsplit(['/', ':']).next()?.trim();
+    if name.is_empty() || name.contains('@') {
+        None
+    } else {
+        Some(name.to_string())
     }
 }
 
@@ -2933,16 +2947,25 @@ impl QuickGitApp {
         });
     }
 
+
+    /// Resolve clone destination: explicit path, else default base + repo name from URL.
+    fn resolve_clone_dest(&self) -> PathBuf {
+        let dest = self.clone_dest.trim();
+        if !dest.is_empty() && dest != "." {
+            return PathBuf::from(dest);
+        }
+        let base = self.prefs.effective_clone_base();
+        let name = repo_name_from_url(&self.clone_url).unwrap_or_else(|| "repo".into());
+        base.join(name)
+    }
+
     fn clone_github_repo(&mut self, repo: &GitHubRepo, use_ssh: bool) {
         let base = if self.browse_clone_dest.trim().is_empty() {
-            self.prefs
-                .default_clone_dir
-                .clone()
-                .unwrap_or_else(|| ".".into())
+            self.prefs.effective_clone_base()
         } else {
-            self.browse_clone_dest.clone()
+            PathBuf::from(self.browse_clone_dest.trim())
         };
-        let dest = PathBuf::from(&base).join(&repo.name);
+        let dest = base.join(&repo.name);
         let url = if use_ssh {
             repo.ssh_url.clone()
         } else {
@@ -3474,22 +3497,25 @@ impl QuickGitApp {
         ui.text_edit_singleline(&mut self.clone_url);
         ui.label("Destination folder");
         ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut self.clone_dest);
+            let placeholder = self.prefs.effective_clone_base().display().to_string();
+            let edit = egui::TextEdit::singleline(&mut self.clone_dest)
+                .hint_text(format!("{placeholder}\\<repo-name>"));
+            ui.add(edit);
             if ui.button("Browse…").clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
                     self.clone_dest = p.display().to_string();
                 }
             }
         });
+        ui.small(format!(
+            "Empty destination uses {}\\<name-from-url>",
+            self.prefs.effective_clone_base().display()
+        ));
         if self.prefs.is_github_logged_in() {
             ui.label("HTTPS clones will use your saved GitHub token.");
         }
         if ui.button("Clone").clicked() {
-            let dest = if self.clone_dest.is_empty() {
-                PathBuf::from(".")
-            } else {
-                PathBuf::from(&self.clone_dest)
-            };
+            let dest = self.resolve_clone_dest();
             match CloneService::clone(&self.clone_url, &dest, self.token_opt()) {
                 Ok(()) => {
                     self.status_msg = format!("Cloned into {}", dest.display());
