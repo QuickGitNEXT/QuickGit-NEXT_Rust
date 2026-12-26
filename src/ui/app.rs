@@ -8,11 +8,18 @@ use crate::git::{BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, T
 use crate::github::{GitHubClient, GitHubOrg, GitHubRepo};
 use crate::prefs::{Prefs, UiMode};
 use eframe::egui;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
-    Repos,
+    /// Landing: list of local repos + links to app-level tools.
+    Home,
+    Clone,
+    Browse,
+    Credentials,
+    Settings,
+    // Shown only when a repository is open:
     Status,
     Branches,
     Log,
@@ -20,16 +27,21 @@ enum Panel {
     Remotes,
     Tags,
     Stash,
-    Clone,
-    Browse,
-    Credentials,
-    Settings,
+    Files,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowseSource {
     Personal,
     Org,
+}
+
+#[derive(Debug, Clone)]
+struct FmEntry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    size: u64,
 }
 
 pub struct QuickGitApp {
@@ -62,6 +74,11 @@ pub struct QuickGitApp {
     browse_loading: bool,
     browse_filter: String,
     browse_clone_dest: String,
+    // In-repo file manager
+    fm_rel: PathBuf,
+    fm_entries: Vec<FmEntry>,
+    fm_selected: Option<PathBuf>,
+    fm_preview: String,
 }
 
 impl Default for QuickGitApp {
@@ -69,7 +86,7 @@ impl Default for QuickGitApp {
         let prefs = Prefs::load();
         let mut app = Self {
             prefs,
-            panel: Panel::Repos,
+            panel: Panel::Home,
             repo: None,
             status: None,
             branches: Vec::new(),
@@ -78,7 +95,7 @@ impl Default for QuickGitApp {
             tags: Vec::new(),
             stashes: Vec::new(),
             diff_text: String::new(),
-            status_msg: "Open a repository to get started.".into(),
+            status_msg: "Select a repository from Home, or open one.".into(),
             error_msg: String::new(),
             commit_message: String::new(),
             new_branch_name: String::new(),
@@ -95,6 +112,10 @@ impl Default for QuickGitApp {
             browse_loading: false,
             browse_filter: String::new(),
             browse_clone_dest: String::new(),
+            fm_rel: PathBuf::new(),
+            fm_entries: Vec::new(),
+            fm_selected: None,
+            fm_preview: String::new(),
         };
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
@@ -103,10 +124,7 @@ impl Default for QuickGitApp {
         if let Some(u) = app.prefs.github_username.clone() {
             app.cred_username_input = u;
         }
-        // Auto-open most recent repo if it still exists
-        if let Some(path) = app.prefs.recent_repos.first().cloned() {
-            let _ = app.try_open_path(PathBuf::from(path));
-        }
+        // Stay on Home; user opens a repo explicitly so repo tools stay hidden until then.
         app
     }
 }
@@ -118,7 +136,11 @@ impl QuickGitApp {
                 self.prefs.remember_repo(&repo.path.display().to_string());
                 self.repo = Some(repo);
                 self.error_msg.clear();
+                self.fm_rel = PathBuf::new();
+                self.fm_selected = None;
+                self.fm_preview.clear();
                 self.refresh_all();
+                self.refresh_fm();
                 self.panel = Panel::Status;
                 self.status_msg = format!("Opened {}", path.display());
                 true
@@ -128,6 +150,23 @@ impl QuickGitApp {
                 false
             }
         }
+    }
+
+    fn close_repo(&mut self) {
+        self.repo = None;
+        self.status = None;
+        self.branches.clear();
+        self.commits.clear();
+        self.remotes.clear();
+        self.tags.clear();
+        self.stashes.clear();
+        self.diff_text.clear();
+        self.fm_rel = PathBuf::new();
+        self.fm_entries.clear();
+        self.fm_selected = None;
+        self.fm_preview.clear();
+        self.panel = Panel::Home;
+        self.status_msg = "Repository closed.".into();
     }
 
     fn refresh_all(&mut self) {
@@ -234,8 +273,239 @@ impl QuickGitApp {
     }
 
     fn token_opt(&self) -> Option<&str> {
-        self.prefs.github_token.as_deref().filter(|t| !t.trim().is_empty())
+        self.prefs
+            .github_token
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
     }
+
+    fn repo_root(&self) -> Option<PathBuf> {
+        self.repo.as_ref().map(|r| r.path.clone())
+    }
+
+    fn fm_abs(&self) -> Option<PathBuf> {
+        let root = self.repo_root()?;
+        Some(root.join(&self.fm_rel))
+    }
+
+    fn refresh_fm(&mut self) {
+        self.fm_entries.clear();
+        let Some(abs) = self.fm_abs() else {
+            return;
+        };
+        let Ok(rd) = fs::read_dir(&abs) else {
+            self.error_msg = format!("Cannot read {}", abs.display());
+            return;
+        };
+        let mut entries = Vec::new();
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let name = ent.file_name().to_string_lossy().into_owned();
+            // Skip .git at repo root for safety display (still navigable via path if needed)
+            if self.fm_rel.as_os_str().is_empty() && name == ".git" {
+                continue;
+            }
+            let meta = ent.metadata().ok();
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let size = meta.map(|m| m.len()).unwrap_or(0);
+            entries.push(FmEntry {
+                name,
+                path,
+                is_dir,
+                size,
+            });
+        }
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
+        self.fm_entries = entries;
+    }
+
+    fn fm_enter_dir(&mut self, name: &str) {
+        self.fm_rel = self.fm_rel.join(name);
+        self.fm_selected = None;
+        self.fm_preview.clear();
+        self.refresh_fm();
+    }
+
+    fn fm_go_up(&mut self) {
+        if self.fm_rel.pop() {
+            self.fm_selected = None;
+            self.fm_preview.clear();
+            self.refresh_fm();
+        }
+    }
+
+    fn fm_select_file(&mut self, path: PathBuf) {
+        self.fm_selected = Some(path.clone());
+        self.fm_preview.clear();
+        if path.is_file() {
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    if bytes.len() > 256 * 1024 {
+                        self.fm_preview = format!(
+                            "(file too large to preview: {} bytes)",
+                            bytes.len()
+                        );
+                    } else if bytes
+                        .iter()
+                        .any(|&b| b == 0 || (b < 9 && b != b'\t' && b != b'\n' && b != b'\r'))
+                    {
+                        self.fm_preview = format!("(binary file, {} bytes)", bytes.len());
+                    } else {
+                        self.fm_preview = String::from_utf8_lossy(&bytes).into_owned();
+                    }
+                }
+                Err(e) => self.fm_preview = format!("(read error: {e})"),
+            }
+        }
+    }
+
+    /// Overwrite the selected path in the repo with a user-picked local file or folder.
+    fn fm_overwrite_from_local(&mut self) {
+        let Some(target) = self.fm_selected.clone() else {
+            self.error_msg = "Select a file or folder in the repo first.".into();
+            return;
+        };
+        let is_dir = target.is_dir();
+        if is_dir {
+            if let Some(src) = rfd::FileDialog::new()
+                .set_title("Choose local folder to copy over the selected folder")
+                .pick_folder()
+            {
+                match copy_dir_recursive(&src, &target) {
+                    Ok(()) => {
+                        self.status_msg = format!(
+                            "Overwrote folder {} with {}",
+                            target.display(),
+                            src.display()
+                        );
+                        self.error_msg.clear();
+                        self.refresh_fm();
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e,
+                }
+            }
+        } else if let Some(src) = rfd::FileDialog::new()
+            .set_title("Choose local file to overwrite the selected file")
+            .pick_file()
+        {
+            match fs::copy(&src, &target) {
+                Ok(_) => {
+                    self.status_msg =
+                        format!("Overwrote {} with {}", target.display(), src.display());
+                    self.error_msg.clear();
+                    self.fm_select_file(target);
+                    self.refresh_all();
+                }
+                Err(e) => self.error_msg = e.to_string(),
+            }
+        }
+    }
+
+    fn fm_import_file(&mut self) {
+        let Some(dest_dir) = self.fm_abs() else {
+            return;
+        };
+        if let Some(src) = rfd::FileDialog::new()
+            .set_title("Import local file into this folder")
+            .pick_file()
+        {
+            let name = src
+                .file_name()
+                .map(|s| s.to_os_string())
+                .unwrap_or_else(|| "imported".into());
+            let dest = dest_dir.join(name);
+            match fs::copy(&src, &dest) {
+                Ok(_) => {
+                    self.status_msg = format!("Imported {}", dest.display());
+                    self.error_msg.clear();
+                    self.refresh_fm();
+                    self.refresh_all();
+                }
+                Err(e) => self.error_msg = e.to_string(),
+            }
+        }
+    }
+
+    fn fm_import_folder(&mut self) {
+        let Some(dest_dir) = self.fm_abs() else {
+            return;
+        };
+        if let Some(src) = rfd::FileDialog::new()
+            .set_title("Import local folder into this folder")
+            .pick_folder()
+        {
+            let name = src
+                .file_name()
+                .map(|s| s.to_os_string())
+                .unwrap_or_else(|| "imported".into());
+            let dest = dest_dir.join(name);
+            match copy_dir_recursive(&src, &dest) {
+                Ok(()) => {
+                    self.status_msg = format!("Imported folder {}", dest.display());
+                    self.error_msg.clear();
+                    self.refresh_fm();
+                    self.refresh_all();
+                }
+                Err(e) => self.error_msg = e,
+            }
+        }
+    }
+
+    fn fm_delete_selected(&mut self) {
+        let Some(target) = self.fm_selected.clone() else {
+            self.error_msg = "Nothing selected.".into();
+            return;
+        };
+        // Safety: never delete outside repo root
+        let Some(root) = self.repo_root() else {
+            return;
+        };
+        if !target.starts_with(&root) {
+            self.error_msg = "Refusing to delete outside repository.".into();
+            return;
+        }
+        let result = if target.is_dir() {
+            fs::remove_dir_all(&target)
+        } else {
+            fs::remove_file(&target)
+        };
+        match result {
+            Ok(()) => {
+                self.status_msg = format!("Deleted {}", target.display());
+                self.fm_selected = None;
+                self.fm_preview.clear();
+                self.refresh_fm();
+                self.refresh_all();
+            }
+            Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Err(format!("source is not a directory: {}", src.display()));
+    }
+    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 impl eframe::App for QuickGitApp {
@@ -247,22 +517,51 @@ impl eframe::App for QuickGitApp {
         };
         ctx.set_visuals(visuals);
 
+        let has_repo = self.repo.is_some();
+        // If repo was closed externally or panel requires repo, bounce home.
+        if !has_repo
+            && matches!(
+                self.panel,
+                Panel::Status
+                    | Panel::Branches
+                    | Panel::Log
+                    | Panel::Diff
+                    | Panel::Remotes
+                    | Panel::Tags
+                    | Panel::Stash
+                    | Panel::Files
+            )
+        {
+            self.panel = Panel::Home;
+        }
+
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("QuickGitRust");
                 ui.separator();
+                if ui.button("Home").clicked() {
+                    self.panel = Panel::Home;
+                }
                 if ui.button("Open…").clicked() {
                     self.open_folder_dialog();
                 }
-                if ui.button("Refresh").clicked() {
+                if has_repo && ui.button("Refresh").clicked() {
                     self.refresh_all();
+                    if self.panel == Panel::Files {
+                        self.refresh_fm();
+                    }
                     self.status_msg = "Refreshed.".into();
                 }
-                if let Some(repo) = &self.repo {
-                    ui.separator();
-                    ui.label(format!("{}  ·  {}", repo.name, repo.path.display()));
-                    if let Some(st) = &self.status {
-                        ui.label(format!("[{}]", st.branch));
+                if has_repo {
+                    if let Some(repo) = &self.repo {
+                        ui.separator();
+                        ui.label(format!("{}  ·  {}", repo.name, repo.path.display()));
+                        if let Some(st) = &self.status {
+                            ui.label(format!("[{}]", st.branch));
+                        }
+                    }
+                    if ui.button("Close repo").clicked() {
+                        self.close_repo();
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -291,19 +590,12 @@ impl eframe::App for QuickGitApp {
 
         egui::SidePanel::left("nav")
             .resizable(true)
-            .default_width(160.0)
+            .default_width(170.0)
             .show(ctx, |ui| {
-                ui.heading("Navigate");
+                ui.heading("App");
                 ui.separator();
                 for (label, panel) in [
-                    ("Repos", Panel::Repos),
-                    ("Status", Panel::Status),
-                    ("Branches", Panel::Branches),
-                    ("Log", Panel::Log),
-                    ("Diff", Panel::Diff),
-                    ("Remotes", Panel::Remotes),
-                    ("Tags", Panel::Tags),
-                    ("Stash", Panel::Stash),
+                    ("Home", Panel::Home),
                     ("Clone", Panel::Clone),
                     ("Browse GitHub", Panel::Browse),
                     ("Credentials", Panel::Credentials),
@@ -312,16 +604,6 @@ impl eframe::App for QuickGitApp {
                     let selected = self.panel == panel;
                     if ui.selectable_label(selected, label).clicked() {
                         self.panel = panel;
-                        if !matches!(
-                            panel,
-                            Panel::Repos
-                                | Panel::Clone
-                                | Panel::Settings
-                                | Panel::Credentials
-                                | Panel::Browse
-                        ) {
-                            self.refresh_all();
-                        }
                         if panel == Panel::Browse && self.prefs.is_github_logged_in() {
                             if self.browse_orgs.is_empty() {
                                 self.load_orgs();
@@ -332,10 +614,45 @@ impl eframe::App for QuickGitApp {
                         }
                     }
                 }
+
+                if has_repo {
+                    ui.add_space(10.0);
+                    ui.heading("Repository");
+                    ui.separator();
+                    for (label, panel) in [
+                        ("Status", Panel::Status),
+                        ("Branches", Panel::Branches),
+                        ("Log", Panel::Log),
+                        ("Diff", Panel::Diff),
+                        ("Remotes", Panel::Remotes),
+                        ("Tags", Panel::Tags),
+                        ("Stash", Panel::Stash),
+                        ("Files", Panel::Files),
+                    ] {
+                        let selected = self.panel == panel;
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.panel = panel;
+                            if panel == Panel::Files {
+                                self.refresh_fm();
+                            } else {
+                                self.refresh_all();
+                            }
+                        }
+                    }
+                } else {
+                    ui.add_space(10.0);
+                    ui.label("Open a repo on Home");
+                    ui.label("to unlock Status,");
+                    ui.label("Branches, Files, …");
+                }
             });
 
         egui::CentralPanel::default().show(ctx, |ui| match self.panel {
-            Panel::Repos => self.ui_repos(ui),
+            Panel::Home => self.ui_home(ui),
+            Panel::Clone => self.ui_clone(ui),
+            Panel::Browse => self.ui_browse(ui),
+            Panel::Credentials => self.ui_credentials(ui),
+            Panel::Settings => self.ui_settings(ui),
             Panel::Status => self.ui_status(ui),
             Panel::Branches => self.ui_branches(ui),
             Panel::Log => self.ui_log(ui),
@@ -343,19 +660,17 @@ impl eframe::App for QuickGitApp {
             Panel::Remotes => self.ui_remotes(ui),
             Panel::Tags => self.ui_tags(ui),
             Panel::Stash => self.ui_stash(ui),
-            Panel::Clone => self.ui_clone(ui),
-            Panel::Browse => self.ui_browse(ui),
-            Panel::Credentials => self.ui_credentials(ui),
-            Panel::Settings => self.ui_settings(ui),
+            Panel::Files => self.ui_files(ui),
         });
     }
 }
 
 impl QuickGitApp {
-    fn ui_repos(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Local repositories");
-        ui.label("Open a local Git repository or pick from recent history.");
+    fn ui_home(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Home");
+        ui.label("Your local repositories. Open one to work with Status, Branches, Files, and more.");
         ui.add_space(8.0);
+
         ui.horizontal(|ui| {
             if ui.button("Open repository…").clicked() {
                 self.open_folder_dialog();
@@ -369,7 +684,9 @@ impl QuickGitApp {
                         Ok(repo) => {
                             self.prefs.remember_repo(&repo.path.display().to_string());
                             self.repo = Some(repo);
+                            self.fm_rel = PathBuf::new();
                             self.refresh_all();
+                            self.refresh_fm();
                             self.panel = Panel::Status;
                             self.status_msg = format!("Initialized {}", path.display());
                         }
@@ -377,42 +694,170 @@ impl QuickGitApp {
                     }
                 }
             }
+            if ui.button("Clone…").clicked() {
+                self.panel = Panel::Clone;
+            }
+            if ui.button("Browse GitHub…").clicked() {
+                self.panel = Panel::Browse;
+            }
+            if ui.button("Credentials").clicked() {
+                self.panel = Panel::Credentials;
+            }
+            if ui.button("Settings").clicked() {
+                self.panel = Panel::Settings;
+            }
         });
+
         ui.add_space(12.0);
-        ui.heading("Recent local repos");
+        ui.heading("Repositories");
         if self.prefs.recent_repos.is_empty() {
-            ui.label("(none yet — open or clone a repository)");
+            ui.label("(none yet — open, init, or clone a repository)");
         } else {
             let recent = self.prefs.recent_repos.clone();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for path in recent {
                     let exists = PathBuf::from(&path).exists();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Open"))
-                            .clicked()
-                        {
-                            self.try_open_path(PathBuf::from(&path));
-                        }
-                        if !exists {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(180, 120, 80),
-                                format!("(missing) {path}"),
+                    let name = PathBuf::from(&path)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(&name);
+                            if !exists {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(180, 120, 80),
+                                    "missing",
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text("Remove from list")
+                                        .clicked()
+                                    {
+                                        self.prefs.recent_repos.retain(|p| p != &path);
+                                        let _ = self.prefs.save();
+                                    }
+                                    if ui
+                                        .add_enabled(exists, egui::Button::new("Open"))
+                                        .clicked()
+                                    {
+                                        self.try_open_path(PathBuf::from(&path));
+                                    }
+                                },
                             );
-                        } else {
-                            ui.label(&path);
-                        }
-                        if ui.small_button("×").on_hover_text("Remove from list").clicked() {
-                            self.prefs.recent_repos.retain(|p| p != &path);
-                            let _ = self.prefs.save();
-                        }
+                        });
+                        ui.label(&path);
                     });
+                    ui.add_space(4.0);
                 }
             });
         }
-        ui.add_space(16.0);
+    }
+
+    fn ui_files(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Files");
+        let Some(repo) = self.repo.clone() else {
+            ui.label("Open a repository first.");
+            return;
+        };
+
+        ui.horizontal(|ui| {
+            if ui.button("↑ Up").clicked() {
+                self.fm_go_up();
+            }
+            if ui.button("↻ Refresh").clicked() {
+                self.refresh_fm();
+            }
+            ui.separator();
+            if ui.button("Import file…").clicked() {
+                self.fm_import_file();
+            }
+            if ui.button("Import folder…").clicked() {
+                self.fm_import_folder();
+            }
+            if ui
+                .button("Overwrite selected…")
+                .on_hover_text("Replace the selected file/folder with a local copy")
+                .clicked()
+            {
+                self.fm_overwrite_from_local();
+            }
+            if ui.button("Delete selected").clicked() {
+                self.fm_delete_selected();
+            }
+        });
+
+        let cwd_display = if self.fm_rel.as_os_str().is_empty() {
+            repo.path.display().to_string()
+        } else {
+            format!("{}/{}", repo.path.display(), self.fm_rel.display())
+        };
+        ui.label(format!("📁 {cwd_display}"));
         ui.separator();
-        ui.label("Tip: use Browse GitHub to find and clone remote repositories after logging in on the Credentials page.");
+
+        let entries = self.fm_entries.clone();
+        let selected = self.fm_selected.clone();
+
+        ui.columns(2, |cols| {
+            cols[0].set_min_width(280.0);
+            egui::ScrollArea::vertical()
+                .id_salt("fm_list")
+                .show(&mut cols[0], |ui| {
+                    if entries.is_empty() {
+                        ui.label("(empty folder)");
+                    }
+                    for e in &entries {
+                        let is_sel = selected.as_ref() == Some(&e.path);
+                        let label = if e.is_dir {
+                            format!("📁 {}/", e.name)
+                        } else {
+                            format!("📄 {}  ({})", e.name, format_size(e.size))
+                        };
+                        let resp = ui.selectable_label(is_sel, label);
+                        if resp.clicked() {
+                            if e.is_dir {
+                                // single click select, double open — for simplicity: button open
+                                self.fm_selected = Some(e.path.clone());
+                                self.fm_preview = String::new();
+                            } else {
+                                self.fm_select_file(e.path.clone());
+                            }
+                        }
+                        if e.is_dir && resp.double_clicked() {
+                            self.fm_enter_dir(&e.name);
+                        }
+                        if e.is_dir {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Open").clicked() {
+                                    self.fm_enter_dir(&e.name);
+                                }
+                            });
+                        }
+                    }
+                });
+
+            cols[1].heading("Preview / selection");
+            if let Some(sel) = &selected {
+                cols[1].label(sel.display().to_string());
+                if sel.is_dir() {
+                    cols[1].label("Directory — use Overwrite selected… to replace its contents with a local folder.");
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt("fm_preview")
+                        .show(&mut cols[1], |ui| {
+                            ui.monospace(&self.fm_preview);
+                        });
+                }
+            } else {
+                cols[1].label("Select a file or folder.");
+                cols[1].label("Overwrite selected… replaces it with a local file/folder you choose.");
+                cols[1].label("Import adds a new file/folder into the current directory.");
+            }
+        });
     }
 
     fn ui_credentials(&mut self, ui: &mut egui::Ui) {
@@ -424,7 +869,6 @@ impl QuickGitApp {
         ui.label("Recommended scopes: repo (classic) or fine-grained repository access.");
         ui.add_space(12.0);
 
-        // Always show username + token fields so the user can enter or update them.
         ui.label("Username");
         ui.add(
             egui::TextEdit::singleline(&mut self.cred_username_input)
@@ -443,10 +887,7 @@ impl QuickGitApp {
 
         if self.prefs.is_github_logged_in() {
             ui.horizontal(|ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(100, 180, 100),
-                    "● Logged in",
-                );
+                ui.colored_label(egui::Color32::from_rgb(100, 180, 100), "● Logged in");
                 if let Some(u) = &self.prefs.github_username {
                     ui.strong(u);
                 }
@@ -482,10 +923,8 @@ impl QuickGitApp {
                     self.status_msg = "GitHub credentials cleared.".into();
                 }
             });
-        } else {
-            if ui.button("Sign in").clicked() {
-                self.save_credentials_from_inputs();
-            }
+        } else if ui.button("Sign in").clicked() {
+            self.save_credentials_from_inputs();
         }
 
         ui.add_space(16.0);
@@ -514,7 +953,6 @@ impl QuickGitApp {
         let client = GitHubClient::new(&token);
         match client.whoami() {
             Ok(user) => {
-                // Prefer the account returned by the API; fall back to typed username.
                 let login = if user.login.is_empty() {
                     username
                 } else {
@@ -581,7 +1019,8 @@ impl QuickGitApp {
                     )
                     .show_ui(ui, |ui| {
                         for org in self.browse_orgs.clone() {
-                            let selected = self.browse_selected_org.as_deref() == Some(&org.login);
+                            let selected =
+                                self.browse_selected_org.as_deref() == Some(&org.login);
                             if ui.selectable_label(selected, &org.login).clicked() {
                                 self.browse_selected_org = Some(org.login.clone());
                                 self.browse_page = 1;
@@ -939,17 +1378,11 @@ impl QuickGitApp {
         ui.heading("Settings");
         ui.label("Appearance");
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.prefs.dark, "Dark")
-                .clicked()
-            {
+            if ui.selectable_label(self.prefs.dark, "Dark").clicked() {
                 self.prefs.dark = true;
                 let _ = self.prefs.save();
             }
-            if ui
-                .selectable_label(!self.prefs.dark, "Light")
-                .clicked()
-            {
+            if ui.selectable_label(!self.prefs.dark, "Light").clicked() {
                 self.prefs.dark = false;
                 let _ = self.prefs.save();
             }
@@ -998,6 +1431,18 @@ impl QuickGitApp {
         ui.label(format!("Config: {}", Prefs::path().display()));
         ui.label(format!("Version: {}", env!("CARGO_PKG_VERSION")));
         ui.label("QuickGitRust — graphical rewrite foundation of QuickGit-NEXT.");
+    }
+}
+
+fn format_size(n: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    if n >= MB {
+        format!("{:.1} MB", n as f64 / MB as f64)
+    } else if n >= KB {
+        format!("{:.1} KB", n as f64 / KB as f64)
+    } else {
+        format!("{n} B")
     }
 }
 
