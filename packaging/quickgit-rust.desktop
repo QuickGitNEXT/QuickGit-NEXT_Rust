@@ -9,3 +9,7 @@ Terminal=false
 Categories=Development;RevisionControl;
 Keywords=git;vcs;quickgit;
 StartupNotify=true
+# Must match the window app_id / WM_CLASS set in eframe (see src/ui/app.rs).
+# Without this, Cinnamon/Mint pins the .desktop entry and also shows a second
+# icon for the running window.
+StartupWMClass=quickgit-rust

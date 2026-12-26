@@ -51,6 +51,7 @@ pub struct QuickGitApp {
     clone_dest: String,
     log_limit: usize,
     // Credentials
+    cred_username_input: String,
     cred_token_input: String,
     // Browse GitHub
     browse_source: BrowseSource,
@@ -84,6 +85,7 @@ impl Default for QuickGitApp {
             clone_url: String::new(),
             clone_dest: String::new(),
             log_limit: 50,
+            cred_username_input: String::new(),
             cred_token_input: String::new(),
             browse_source: BrowseSource::Personal,
             browse_orgs: Vec::new(),
@@ -97,6 +99,9 @@ impl Default for QuickGitApp {
         if let Some(dir) = app.prefs.default_clone_dir.clone() {
             app.clone_dest = dir.clone();
             app.browse_clone_dest = dir;
+        }
+        if let Some(u) = app.prefs.github_username.clone() {
+            app.cred_username_input = u;
         }
         // Auto-open most recent repo if it still exists
         if let Some(path) = app.prefs.recent_repos.first().cloned() {
@@ -413,11 +418,28 @@ impl QuickGitApp {
     fn ui_credentials(&mut self, ui: &mut egui::Ui) {
         ui.heading("GitHub credentials");
         ui.label(
-            "Sign in with a Personal Access Token (PAT). Create one at \
-             GitHub → Settings → Developer settings → Personal access tokens.",
+            "Sign in with your GitHub username and a Personal Access Token (PAT). \
+             Create a token at GitHub → Settings → Developer settings → Personal access tokens.",
         );
         ui.label("Recommended scopes: repo (classic) or fine-grained repository access.");
         ui.add_space(12.0);
+
+        // Always show username + token fields so the user can enter or update them.
+        ui.label("Username");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_username_input)
+                .desired_width(320.0)
+                .hint_text("your-github-username"),
+        );
+        ui.add_space(6.0);
+        ui.label("Personal Access Token");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_token_input)
+                .password(true)
+                .desired_width(400.0)
+                .hint_text("ghp_… or github_pat_…"),
+        );
+        ui.add_space(10.0);
 
         if self.prefs.is_github_logged_in() {
             ui.horizontal(|ui| {
@@ -429,59 +451,40 @@ impl QuickGitApp {
                     ui.strong(u);
                 }
             });
-            ui.add_space(8.0);
-            if ui.button("Log out / clear token").clicked() {
-                self.prefs.clear_github();
-                self.cred_token_input.clear();
-                self.browse_repos.clear();
-                self.browse_orgs.clear();
-                self.status_msg = "GitHub credentials cleared.".into();
-            }
-            ui.add_space(8.0);
-            if ui.button("Re-validate token").clicked() {
-                if let Some(client) = self.github_client() {
-                    match client.whoami() {
-                        Ok(user) => {
-                            self.prefs.github_username = Some(user.login.clone());
-                            let _ = self.prefs.save();
-                            self.status_msg = format!("Token valid — hello, {}!", user.login);
-                            self.error_msg.clear();
-                        }
-                        Err(e) => {
-                            self.error_msg = format!("Token check failed: {e}");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Update credentials").clicked() {
+                    self.save_credentials_from_inputs();
+                }
+                if ui.button("Re-validate token").clicked() {
+                    if let Some(client) = self.github_client() {
+                        match client.whoami() {
+                            Ok(user) => {
+                                self.prefs.github_username = Some(user.login.clone());
+                                self.cred_username_input = user.login.clone();
+                                let _ = self.prefs.save();
+                                self.status_msg =
+                                    format!("Token valid — hello, {}!", user.login);
+                                self.error_msg.clear();
+                            }
+                            Err(e) => {
+                                self.error_msg = format!("Token check failed: {e}");
+                            }
                         }
                     }
                 }
-            }
+                if ui.button("Log out / clear").clicked() {
+                    self.prefs.clear_github();
+                    self.cred_username_input.clear();
+                    self.cred_token_input.clear();
+                    self.browse_repos.clear();
+                    self.browse_orgs.clear();
+                    self.status_msg = "GitHub credentials cleared.".into();
+                }
+            });
         } else {
-            ui.label("Paste your GitHub Personal Access Token:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_token_input)
-                    .password(true)
-                    .desired_width(400.0)
-                    .hint_text("ghp_… or github_pat_…"),
-            );
-            ui.add_space(8.0);
             if ui.button("Sign in").clicked() {
-                let token = self.cred_token_input.trim().to_string();
-                if token.is_empty() {
-                    self.error_msg = "Token cannot be empty.".into();
-                } else {
-                    let client = GitHubClient::new(&token);
-                    match client.whoami() {
-                        Ok(user) => {
-                            self.prefs.github_token = Some(token);
-                            self.prefs.github_username = Some(user.login.clone());
-                            let _ = self.prefs.save();
-                            self.cred_token_input.clear();
-                            self.status_msg = format!("Signed in as {}", user.login);
-                            self.error_msg.clear();
-                        }
-                        Err(e) => {
-                            self.error_msg = format!("Sign-in failed: {e}");
-                        }
-                    }
-                }
+                self.save_credentials_from_inputs();
             }
         }
 
@@ -490,10 +493,44 @@ impl QuickGitApp {
         ui.label(format!("Config file: {}", Prefs::path().display()));
         ui.colored_label(
             egui::Color32::from_rgb(180, 140, 80),
-            "Token is stored in prefs.json. Keep that directory private.",
+            "Username and token are stored in prefs.json. Keep that directory private.",
         );
         if ui.link("Open token settings on GitHub").clicked() {
             let _ = open::that("https://github.com/settings/tokens");
+        }
+    }
+
+    fn save_credentials_from_inputs(&mut self) {
+        let username = self.cred_username_input.trim().to_string();
+        let token = self.cred_token_input.trim().to_string();
+        if token.is_empty() {
+            self.error_msg = "Token cannot be empty.".into();
+            return;
+        }
+        if username.is_empty() {
+            self.error_msg = "Username cannot be empty.".into();
+            return;
+        }
+        let client = GitHubClient::new(&token);
+        match client.whoami() {
+            Ok(user) => {
+                // Prefer the account returned by the API; fall back to typed username.
+                let login = if user.login.is_empty() {
+                    username
+                } else {
+                    user.login.clone()
+                };
+                self.prefs.github_token = Some(token);
+                self.prefs.github_username = Some(login.clone());
+                let _ = self.prefs.save();
+                self.cred_username_input = login.clone();
+                self.cred_token_input.clear();
+                self.status_msg = format!("Signed in as {login}");
+                self.error_msg.clear();
+            }
+            Err(e) => {
+                self.error_msg = format!("Sign-in failed: {e}");
+            }
         }
     }
 
@@ -965,14 +1002,18 @@ impl QuickGitApp {
 }
 
 pub fn run_gui() -> eframe::Result<()> {
+    // app_id / WM_CLASS must match StartupWMClass in the .desktop file so the
+    // panel (Cinnamon, GNOME, etc.) groups the window with the pinned launcher
+    // instead of showing a second icon.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
-            .with_title("QuickGitRust"),
+            .with_title("QuickGitRust")
+            .with_app_id("quickgit-rust"),
         ..Default::default()
     };
     eframe::run_native(
-        "QuickGitRust",
+        "quickgit-rust",
         options,
         Box::new(|_cc| Ok(Box::new(QuickGitApp::default()))),
     )

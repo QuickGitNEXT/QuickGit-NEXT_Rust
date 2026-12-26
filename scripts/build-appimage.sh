@@ -25,9 +25,13 @@ install -m755 "$BIN" "$APPDIR/usr/bin/quickgit-rust"
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/usr/share/applications/quickgit-rust.desktop"
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/quickgit-rust.desktop"
 
-if [[ -f "$ROOT/packaging/icon.png" ]]; then
-  cp "$ROOT/packaging/icon.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/quickgit-rust.png"
-  cp "$ROOT/packaging/icon.png" "$APPDIR/quickgit-rust.png"
+ICON_SRC="$ROOT/packaging/icons/hicolor/256x256/apps/quickgit-rust.png"
+if [[ ! -f "$ICON_SRC" ]]; then
+  ICON_SRC="$ROOT/packaging/icon.png"
+fi
+if [[ -f "$ICON_SRC" ]]; then
+  cp "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/256x256/apps/quickgit-rust.png"
+  cp "$ICON_SRC" "$APPDIR/quickgit-rust.png"
 else
   printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82' \
     > "$APPDIR/quickgit-rust.png"
