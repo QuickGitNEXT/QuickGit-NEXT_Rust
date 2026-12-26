@@ -251,7 +251,11 @@ jobs:
           # ICE38/43/57 fire on Start Menu + Desktop shortcuts under a per-machine
           # product (profile-tree dirs + non-advertised shortcuts). Suppress them —
           # standard for all-users shortcuts with InstallScope=perMachine.
-          cargo wix --nocapture -v -- -sice:ICE38 -sice:ICE43 -sice:ICE57
+          # cargo-wix passes each -L value through to light.exe
+          cargo wix --nocapture -v \
+            -L -sice:ICE38 \
+            -L -sice:ICE43 \
+            -L -sice:ICE57
           find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
           ls -la dist/ || ls -laR target/wix
 

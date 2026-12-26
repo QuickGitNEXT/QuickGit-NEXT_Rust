@@ -89,3 +89,5 @@ name = "QuickGitRust"
 manufacturer = "QuickGitNEXT"
 license = false
 eula = false
+# Passed to light.exe (also set via -L on the CI cargo wix command)
+linker-args = ["-sice:ICE38", "-sice:ICE43", "-sice:ICE57"]
