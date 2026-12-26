@@ -83,7 +83,9 @@ impl Prefs {
 
     pub fn git_identity(&self) -> (Option<&str>, Option<&str>) {
         (
-            self.git_user_name.as_deref().filter(|s| !s.trim().is_empty()),
+            self.git_user_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
             self.git_user_email
                 .as_deref()
                 .filter(|s| !s.trim().is_empty()),

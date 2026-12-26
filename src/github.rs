@@ -301,15 +301,11 @@ impl GitHubClient {
     }
 
     pub fn list_followers(&self, login: &str, page: u32) -> Result<Vec<GitHubOwner>, GitHubError> {
-        self.get_json(&format!(
-            "/users/{login}/followers?per_page=50&page={page}"
-        ))
+        self.get_json(&format!("/users/{login}/followers?per_page=50&page={page}"))
     }
 
     pub fn list_following(&self, login: &str, page: u32) -> Result<Vec<GitHubOwner>, GitHubError> {
-        self.get_json(&format!(
-            "/users/{login}/following?per_page=50&page={page}"
-        ))
+        self.get_json(&format!("/users/{login}/following?per_page=50&page={page}"))
     }
 
     pub fn list_orgs(&self) -> Result<Vec<GitHubOrg>, GitHubError> {
@@ -400,8 +396,9 @@ impl GitHubClient {
         owner: &str,
         repo: &str,
     ) -> Result<Vec<GitHubWorkflow>, GitHubError> {
-        let resp: WorkflowsResponse =
-            self.get_json(&format!("/repos/{owner}/{repo}/actions/workflows?per_page=100"))?;
+        let resp: WorkflowsResponse = self.get_json(&format!(
+            "/repos/{owner}/{repo}/actions/workflows?per_page=100"
+        ))?;
         Ok(resp.workflows)
     }
 
@@ -685,9 +682,7 @@ impl GitHubClient {
         if self.token.is_empty() {
             return Err(GitHubError::NotAuthenticated);
         }
-        let url = format!(
-            "https://api.github.com/repos/{owner}/{repo}/releases/assets/{asset_id}"
-        );
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/assets/{asset_id}");
         let resp = Self::agent()
             .get(&url)
             .set("Authorization", &format!("Bearer {}", self.token))
@@ -707,14 +702,17 @@ impl GitHubClient {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| GitHubError::Msg(e.to_string()))?;
         }
-        let mut file =
-            std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        let mut file = std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
         std::io::copy(&mut reader, &mut file).map_err(|e| GitHubError::Msg(e.to_string()))?;
         Ok(())
     }
 
     /// Download zipball or tarball of a release/tag into dest file.
-    pub fn download_url_to_file(&self, url: &str, dest: &std::path::Path) -> Result<(), GitHubError> {
+    pub fn download_url_to_file(
+        &self,
+        url: &str,
+        dest: &std::path::Path,
+    ) -> Result<(), GitHubError> {
         if self.token.is_empty() {
             return Err(GitHubError::NotAuthenticated);
         }
@@ -737,8 +735,7 @@ impl GitHubClient {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| GitHubError::Msg(e.to_string()))?;
         }
-        let mut file =
-            std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
+        let mut file = std::fs::File::create(dest).map_err(|e| GitHubError::Msg(e.to_string()))?;
         std::io::copy(&mut reader, &mut file).map_err(|e| GitHubError::Msg(e.to_string()))?;
         Ok(())
     }
@@ -771,7 +768,6 @@ impl GitHubClient {
         )
     }
 }
-
 
 fn decode_base64(input: &str) -> Result<String, String> {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -814,7 +810,11 @@ pub fn parse_workflow_dispatch_inputs(yaml: &str) -> Vec<String> {
         }
         if in_wd {
             // left the workflow_dispatch block (another top-level key under on)
-            if !line.starts_with(' ') && !line.starts_with('\t') && !t.is_empty() && !t.starts_with('#') {
+            if !line.starts_with(' ')
+                && !line.starts_with('\t')
+                && !t.is_empty()
+                && !t.starts_with('#')
+            {
                 // top-level key — stop
                 if !t.starts_with("on:") {
                     break;

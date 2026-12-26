@@ -348,7 +348,11 @@ impl OpenRepo {
         self.fetch_with_token(remote_name, None)
     }
 
-    pub fn fetch_with_token(&self, remote_name: &str, token: Option<&str>) -> Result<(), RepoError> {
+    pub fn fetch_with_token(
+        &self,
+        remote_name: &str,
+        token: Option<&str>,
+    ) -> Result<(), RepoError> {
         let repo = self.repo()?;
         let mut remote = repo.find_remote(remote_name)?;
         let token_owned = token.map(|s| s.to_string());

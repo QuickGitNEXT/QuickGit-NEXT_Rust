@@ -19,27 +19,15 @@ impl RemoteService {
         repo.fetch_with_token(name, token)
     }
 
-    pub fn push(
-        repo: &OpenRepo,
-        name: &str,
-        token: Option<&str>,
-    ) -> Result<(), RepoError> {
+    pub fn push(repo: &OpenRepo, name: &str, token: Option<&str>) -> Result<(), RepoError> {
         repo.push(name, token)
     }
 
-    pub fn push_force(
-        repo: &OpenRepo,
-        name: &str,
-        token: Option<&str>,
-    ) -> Result<(), RepoError> {
+    pub fn push_force(repo: &OpenRepo, name: &str, token: Option<&str>) -> Result<(), RepoError> {
         repo.push_force(name, token)
     }
 
-    pub fn pull(
-        repo: &OpenRepo,
-        name: &str,
-        token: Option<&str>,
-    ) -> Result<String, RepoError> {
+    pub fn pull(repo: &OpenRepo, name: &str, token: Option<&str>) -> Result<String, RepoError> {
         repo.pull(name, token)
     }
 

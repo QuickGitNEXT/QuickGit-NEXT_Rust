@@ -8,11 +8,7 @@ pub struct CloneService;
 impl CloneService {
     /// Clone a repository. When `token` is provided, HTTPS clones authenticate
     /// as that GitHub (or compatible) Personal Access Token.
-    pub fn clone(
-        url: &str,
-        dest: impl AsRef<Path>,
-        token: Option<&str>,
-    ) -> Result<(), RepoError> {
+    pub fn clone(url: &str, dest: impl AsRef<Path>, token: Option<&str>) -> Result<(), RepoError> {
         let dest = dest.as_ref();
         if dest.exists()
             && dest

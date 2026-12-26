@@ -28,36 +28,59 @@ enum Commands {
     Gui,
     About,
     Repos,
-    Open { path: PathBuf },
-    Status { path: PathBuf },
+    Open {
+        path: PathBuf,
+    },
+    Status {
+        path: PathBuf,
+    },
     Branches {
         path: PathBuf,
         #[arg(long)]
         remotes: bool,
     },
-    BranchCreate { path: PathBuf, name: String },
-    Checkout { path: PathBuf, name: String },
+    BranchCreate {
+        path: PathBuf,
+        name: String,
+    },
+    Checkout {
+        path: PathBuf,
+        name: String,
+    },
     Log {
         path: PathBuf,
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
-    StageAll { path: PathBuf },
+    StageAll {
+        path: PathBuf,
+    },
     Stage {
         path: PathBuf,
         #[arg(required = true)]
         files: Vec<String>,
     },
-    Commit { path: PathBuf, message: String },
-    Diff { path: PathBuf },
-    Remotes { path: PathBuf },
+    Commit {
+        path: PathBuf,
+        message: String,
+    },
+    Diff {
+        path: PathBuf,
+    },
+    Remotes {
+        path: PathBuf,
+    },
     Fetch {
         path: PathBuf,
         #[arg(default_value = "origin")]
         remote: String,
     },
-    Tags { path: PathBuf },
-    StashList { path: PathBuf },
+    Tags {
+        path: PathBuf,
+    },
+    StashList {
+        path: PathBuf,
+    },
     StashPush {
         path: PathBuf,
         #[arg(short, long)]
@@ -68,8 +91,12 @@ enum Commands {
         #[arg(default_value = ".")]
         dest: PathBuf,
     },
-    Init { path: PathBuf },
-    Remember { path: PathBuf },
+    Init {
+        path: PathBuf,
+    },
+    Remember {
+        path: PathBuf,
+    },
     ToggleDark,
 }
 
