@@ -3,7 +3,7 @@
   InstallerVersion must stay an integer (200+). Product Version is the app semver.
   Do not run a blind s/Version=/ replace — it corrupts InstallerVersion.
 
-  Requires WiX UI extension (cargo-wix links WixUIExtension by default).
+  All components are per-machine (no HKCU / user PATH) to satisfy ICE57.
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -32,7 +32,6 @@
     <Property Id='ARPHELPLINK' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
     <Property Id='ARPURLINFOABOUT' Value='https://github.com/QuickGitNEXT/QuickGitRust' />
 
-    <!-- Install wizard so double-click shows Next / Install / Finish -->
     <UIRef Id='WixUI_InstallDir' />
     <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
     <WixVariable Id='WixUILicenseRtf' Value='wix\License.rtf' />
@@ -54,6 +53,7 @@
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='ProgramFiles64Folder'>
         <Directory Id='INSTALLDIR' Name='QuickGitRust'>
+          <!-- File only — KeyPath is the EXE (per-machine). No HKCU / user env here (ICE57). -->
           <Component Id='MainExecutable'
                      Guid='B2C3D4E5-F6A7-8901-BCDE-F12345678901'
                      Win64='yes'>
@@ -63,20 +63,24 @@
                   KeyPath='yes'
                   Vital='yes'
                   Checksum='yes' />
+          </Component>
+          <!-- Machine PATH entry (System=yes) + HKLM keypath — all per-machine. -->
+          <Component Id='MachinePath'
+                     Guid='E5F6A7B8-C9D0-1234-EF01-345678901234'
+                     Win64='yes'>
             <Environment Id='PATH'
                          Name='PATH'
                          Value='[INSTALLDIR]'
                          Permanent='no'
                          Part='last'
                          Action='set'
-                         System='no' />
-            <RemoveFolder Id='RemoveInstallDir' On='uninstall' />
-            <RegistryValue Root='HKCU'
+                         System='yes' />
+            <RegistryValue Root='HKLM'
                            Key='Software\QuickGitNEXT\QuickGitRust'
                            Name='InstallDir'
                            Type='string'
                            Value='[INSTALLDIR]'
-                           KeyPath='no' />
+                           KeyPath='yes' />
           </Component>
         </Directory>
       </Directory>
@@ -101,7 +105,7 @@
                   WorkingDirectory='INSTALLDIR'
                   Icon='AppIcon' />
         <RemoveFolder Id='RemoveApplicationProgramsFolder' On='uninstall' />
-        <RegistryValue Root='HKCU'
+        <RegistryValue Root='HKLM'
                        Key='Software\QuickGitNEXT\QuickGitRust'
                        Name='StartMenuShortcut'
                        Type='integer'
@@ -120,7 +124,7 @@
                   Target='[INSTALLDIR]quickgit-rust.exe'
                   WorkingDirectory='INSTALLDIR'
                   Icon='AppIcon' />
-        <RegistryValue Root='HKCU'
+        <RegistryValue Root='HKLM'
                        Key='Software\QuickGitNEXT\QuickGitRust'
                        Name='DesktopShortcut'
                        Type='integer'
@@ -133,6 +137,7 @@
   <Fragment>
     <ComponentGroup Id='ProductComponents'>
       <ComponentRef Id='MainExecutable' />
+      <ComponentRef Id='MachinePath' />
     </ComponentGroup>
   </Fragment>
 </Wix>

@@ -1,6 +1,6 @@
 //! QuickGitRust — graphical Git client with CLI compatibility.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use quickgit_rust::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,

@@ -1935,9 +1935,9 @@ impl eframe::App for QuickGitApp {
 
         egui::TopBottomPanel::top("top")
             .exact_height(if self.status_msg.is_empty() && self.error_msg.is_empty() {
-                52.0
+                52.0_f32
             } else {
-                72.0
+                72.0_f32
             })
             .frame(
                 egui::Frame::none()
@@ -1948,7 +1948,7 @@ impl eframe::App for QuickGitApp {
                         egui::Color32::from_rgb(255, 255, 255)
                     })
                     .stroke(egui::Stroke::new(
-                        1.0,
+                                        1.0_f32,
                         if dark {
                             egui::Color32::from_rgb(40, 46, 56)
                         } else {
@@ -2102,7 +2102,7 @@ impl eframe::App for QuickGitApp {
                             egui::Color32::from_rgb(240, 243, 247)
                         })
                         .stroke(egui::Stroke::new(
-                            1.0,
+                                        1.0_f32,
                             if dark {
                                 egui::Color32::from_rgb(36, 42, 52)
                             } else {
@@ -2144,7 +2144,7 @@ impl eframe::App for QuickGitApp {
                                     egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.6_f32))
                                 } else {
                                     egui::Stroke::new(
-                                        1.0,
+                                        1.0_f32,
                                         if dark {
                                             egui::Color32::from_rgb(45, 52, 64)
                                         } else {
@@ -2216,7 +2216,7 @@ impl eframe::App for QuickGitApp {
                         egui::Color32::from_rgb(248, 250, 252)
                     })
                     .stroke(egui::Stroke::new(
-                        1.0,
+                                        1.0_f32,
                         if dark {
                             egui::Color32::from_rgb(36, 42, 52)
                         } else {
