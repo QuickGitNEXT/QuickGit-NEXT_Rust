@@ -1,5 +1,9 @@
 //! QuickGitRust — graphical Git client with CLI compatibility.
 
+// Hide the console window for release GUI launches on Windows (Start Menu / Desktop).
+// Debug builds keep a console for logs. CLI from an existing terminal still works via PATH.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use quickgit_rust::features::{
