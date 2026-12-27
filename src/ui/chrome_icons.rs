@@ -20,7 +20,6 @@ pub enum ChromeIcon {
     Settings,
 }
 
-
 fn paint_polyline(painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: egui::Stroke) {
     painter.add(egui::Shape::line(points, stroke));
 }
@@ -111,33 +110,36 @@ pub fn paint_chrome_icon(
         ChromeIcon::Status => {
             let d = r * 0.55_f32;
             painter.circle_stroke(c, radius_or_min(r * 0.65_f32), stroke);
-            paint_polyline(painter, vec![
-                    egui::pos2(c.x - d * 0.55_f32, c.y + d * 0.05_f32),
-                    egui::pos2(c.x - d * 0.08_f32, c.y + d * 0.52_f32),
-                    egui::pos2(c.x + d * 0.62_f32, c.y - d * 0.42_f32),
+            paint_polyline(
+                painter,
+                vec![
+                        egui::pos2(c.x - d * 0.55_f32, c.y + d * 0.05_f32),
+                        egui::pos2(c.x - d * 0.08_f32, c.y + d * 0.52_f32),
+                        egui::pos2(c.x + d * 0.62_f32, c.y - d * 0.42_f32),
+                        top,
+                        egui::pos2(c.x - r * 0.38_f32, c.y - r * 0.52_f32),
+                        bot,
+                        egui::pos2(c.x - r * 0.38_f32, c.y + r * 0.52_f32),
+                        right,
+                        egui::pos2(c.x + r * 0.42_f32, c.y - r * 0.16_f32),
+                        top,
+                        bot,
                 ],
                 stroke,
             );
-        }
-        ChromeIcon::Branches => {
-            let top = egui::pos2(c.x - r * 0.38_f32, c.y - r * 0.52_f32);
-            let bot = egui::pos2(c.x - r * 0.38_f32, c.y + r * 0.52_f32);
-            let right = egui::pos2(c.x + r * 0.42_f32, c.y - r * 0.16_f32);
-            painter.line_segment([top, bot], stroke);
-            paint_polyline(painter, vec![
-                    egui::pos2(c.x - r * 0.38_f32, c.y + r * 0.18_f32),
-                    egui::pos2(c.x + r * 0.12_f32, c.y + r * 0.18_f32),
-                    right,
+            paint_polyline(
+                painter,
+                vec![
+                        egui::pos2(c.x - r * 0.38_f32, c.y + r * 0.18_f32),
+                        egui::pos2(c.x + r * 0.12_f32, c.y + r * 0.18_f32),
+                        right,
+                        top,
+                        bot,
+                        right,
+                        egui::pos2(c.x, c.y - r * 0.38_f32),
                 ],
                 stroke,
             );
-            painter.circle_filled(top, stroke_w * 0.9_f32, color);
-            painter.circle_filled(bot, stroke_w * 0.9_f32, color);
-            painter.circle_filled(right, stroke_w * 0.9_f32, color);
-        }
-        ChromeIcon::History => {
-            painter.circle_stroke(c, r * 0.65_f32, stroke);
-            painter.line_segment([c, egui::pos2(c.x, c.y - r * 0.38_f32)], stroke);
             painter.line_segment(
                 [c, egui::pos2(c.x + r * 0.32_f32, c.y + r * 0.12_f32)],
                 stroke,
