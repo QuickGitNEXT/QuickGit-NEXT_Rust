@@ -4132,7 +4132,7 @@ impl QuickGitApp {
         status: Option<&str>,
         conclusion: Option<&str>,
     ) -> (&'static str, egui::Color32, &'static str) {
-        // Returns (icon, color, short label)
+        // Returns (icon, color, short label) — labels are always 'static.
         match conclusion {
             Some("success") => ("✓", egui::Color32::from_rgb(46, 160, 67), "success"),
             Some("failure") => ("✗", egui::Color32::from_rgb(218, 54, 51), "failure"),
@@ -4141,14 +4141,14 @@ impl QuickGitApp {
             }
             Some("skipped") => ("–", egui::Color32::from_rgb(120, 130, 150), "skipped"),
             Some("timed_out") => ("⏱", egui::Color32::from_rgb(210, 140, 40), "timed out"),
-            Some(other) if !other.is_empty() => ("•", egui::Color32::from_rgb(180, 180, 100), other),
+            Some(c) if !c.is_empty() => ("•", egui::Color32::from_rgb(180, 180, 100), "done"),
             _ => match status {
                 Some("completed") => ("✓", egui::Color32::from_rgb(46, 160, 67), "completed"),
                 Some("in_progress") => ("●", egui::Color32::from_rgb(31, 136, 255), "running"),
                 Some("queued") | Some("waiting") | Some("requested") | Some("pending") => {
                     ("○", egui::Color32::from_rgb(140, 150, 170), "pending")
                 }
-                Some(s) => ("·", egui::Color32::from_rgb(150, 150, 150), s),
+                Some(_) => ("·", egui::Color32::from_rgb(150, 150, 150), "unknown"),
                 None => ("·", egui::Color32::from_rgb(120, 120, 120), "unknown"),
             },
         }
@@ -4172,7 +4172,14 @@ impl QuickGitApp {
             });
     }
 
-    fn actions_step_row(ui: &mut egui::Ui, dark: bool, step_name: &str, status: Option<&str>, conclusion: Option<&str>, is_last: bool) {
+    fn actions_step_row(
+        ui: &mut egui::Ui,
+        dark: bool,
+        step_name: &str,
+        status: Option<&str>,
+        conclusion: Option<&str>,
+        is_last: bool,
+    ) {
         let (icon, color, label) = Self::actions_status_visual(status, conclusion);
         let running = status == Some("in_progress");
         let rail = if dark {
@@ -4182,7 +4189,8 @@ impl QuickGitApp {
         };
         ui.horizontal(|ui| {
             // Timeline rail + node
-            let (rail_rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
+            let (rail_rect, _) =
+                ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
             let painter = ui.painter();
             let cx = rail_rect.center().x;
             let cy = rail_rect.center().y;
@@ -4216,11 +4224,7 @@ impl QuickGitApp {
                     .size(13.0),
             );
             ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(label)
-                    .size(11.5)
-                    .color(color),
-            );
+            ui.label(egui::RichText::new(label).size(11.5).color(color));
         });
         ui.add_space(2.0);
     }
