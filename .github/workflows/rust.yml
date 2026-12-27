@@ -1,8 +1,8 @@
-name: QuickGitRust
+name: 🧪 CI
 
 # On every push/PR: unit tests + the same package builds as package.yml
-# (deb, rpm, AppImage, MSI). Artifacts are uploaded for inspection; nothing
-# is published to a GitHub Release.
+# (deb, rpm, AppImage, MSI). Artifacts only — no GitHub Release.
+# Failed jobs upload ci-logs/ so you can download the full command output.
 
 on:
   push:
@@ -17,52 +17,59 @@ env:
 jobs:
   # ---------- Quality gate ----------
   build-test:
-    name: build & test (${{ matrix.os }})
+    name: 🧪 Build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - name: Checkout
+      - name: 📥 Checkout
         uses: actions/checkout@v4
 
-      - name: Install system deps (Linux)
+      - name: 📦 Install system deps (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config cmake \
             libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
-      - name: Install Rust stable
+      - name: 🦀 Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      - name: Cache cargo
+      - name: 💾 Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: fmt
-        run: cargo fmt --all -- --check
+      - name: 🧹 Format check
+        shell: bash
+        run: |
+          chmod +x scripts/ci-run.sh
+          ./scripts/ci-run.sh fmt cargo fmt --all -- --check
 
-      - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+      - name: 📎 Clippy
+        shell: bash
+        run: ./scripts/ci-run.sh clippy cargo clippy --all-targets -- -D warnings
 
-      - name: test
-        run: cargo test --all-features
+      - name: 🧪 Tests
+        shell: bash
+        run: ./scripts/ci-run.sh test cargo test --all-features
 
-      - name: build release
-        run: cargo build --release
+      - name: 🔨 Release build
+        shell: bash
+        run: ./scripts/ci-run.sh build cargo build --release
 
-      - name: smoke CLI
+      - name: 🚀 Smoke CLI
         shell: bash
         run: |
           BIN=target/release/quickgit-rust
           if [[ "${{ runner.os }}" == "Windows" ]]; then BIN=target/release/quickgit-rust.exe; fi
-          "$BIN" about
-          "$BIN" --help
+          ./scripts/ci-run.sh smoke "$BIN" about
+          ./scripts/ci-run.sh smoke-help "$BIN" --help
 
-      - name: upload binary
+      - name: 📤 Upload binary
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: quickgit-rust-${{ matrix.os }}
@@ -71,175 +78,298 @@ jobs:
             target/release/quickgit-rust.exe
           if-no-files-found: warn
 
+      - name: 🧾 Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 🧪 Build & test — \`${{ matrix.os }}\`"
+            echo ""
+            echo "| Step | Log |"
+            echo "|------|-----|"
+            for f in ci-logs/*.log; do
+              [ -f "$f" ] || continue
+              name=$(basename "$f" .log)
+              lines=$(wc -l < "$f" | tr -d ' ')
+              echo "| \`$name\` | ${lines} lines |"
+            done
+            echo ""
+            if [[ "${{ job.status }}" == "success" ]]; then
+              echo "✅ **Passed** on \`${{ matrix.os }}\`"
+            else
+              echo "❌ **Failed** on \`${{ matrix.os }}\` — download the **failure-logs** artifact for full output."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-build-test-${{ matrix.os }}
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
   # ---------- Same packages as release workflow (no publish) ----------
   deb:
-    name: Build .deb
+    name: 📦 Build .deb
     needs: build-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+      - name: 🦀 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 💾 Cache
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: package-linux
 
-      - name: Install system dependencies
+      - name: 📦 Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config cmake binutils xz-utils \
             libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
-      - name: Install cargo-deb
+      - name: 🔧 Install cargo-deb
         run: cargo install cargo-deb --locked --force
 
-      - name: Fetch bundled git-lfs (linux)
+      - name: 📎 Fetch bundled git-lfs
+        shell: bash
         run: |
-          chmod +x scripts/fetch-git-lfs.sh
-          ./scripts/fetch-git-lfs.sh linux
+          chmod +x scripts/ci-run.sh scripts/fetch-git-lfs.sh
+          ./scripts/ci-run.sh git-lfs ./scripts/fetch-git-lfs.sh linux
           ls -la packaging/vendor/git-lfs/
 
-      - name: Build Debian package
+      - name: 📦 Build Debian package
+        shell: bash
         run: |
           mkdir -p dist
-          cargo deb --output dist/
+          ./scripts/ci-run.sh cargo-deb cargo deb --output dist/
           ls -la dist/
 
-      - name: Upload .deb artifact
+      - name: 📤 Upload .deb
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-deb
           path: dist/*.deb
           if-no-files-found: error
 
+      - name: 🧾 Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 📦 Debian package"
+            echo ""
+            ls -lah dist 2>/dev/null || echo "_no dist/_"
+            echo ""
+            if [[ "${{ job.status }}" == "success" ]]; then
+              echo "✅ **.deb built**"
+            else
+              echo "❌ **Failed** — download **failure-logs-deb**"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-deb
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
   rpm:
-    name: Build .rpm
+    name: 📦 Build .rpm
     needs: build-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+      - name: 🦀 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 💾 Cache
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: package-linux
 
-      - name: Install system dependencies
+      - name: 📦 Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config cmake rpm \
             libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
-      - name: Install cargo-generate-rpm
+      - name: 🔧 Install cargo-generate-rpm
         run: cargo install cargo-generate-rpm --locked --force
 
-      - name: Fetch bundled git-lfs (linux)
+      - name: 📎 Fetch bundled git-lfs
+        shell: bash
         run: |
-          chmod +x scripts/fetch-git-lfs.sh
-          ./scripts/fetch-git-lfs.sh linux
-          ls -la packaging/vendor/git-lfs/
+          chmod +x scripts/ci-run.sh scripts/fetch-git-lfs.sh
+          ./scripts/ci-run.sh git-lfs ./scripts/fetch-git-lfs.sh linux
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: 🔨 Build release binary
+        shell: bash
+        run: |
+          chmod +x scripts/ci-run.sh
+          ./scripts/ci-run.sh build cargo build --release
 
-      - name: Generate RPM
+      - name: 📦 Generate RPM
+        shell: bash
         run: |
           mkdir -p dist
-          cargo generate-rpm --output dist/
+          ./scripts/ci-run.sh generate-rpm cargo generate-rpm --output dist/
           ls -la dist/
 
-      - name: Upload .rpm artifact
+      - name: 📤 Upload .rpm
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-rpm
           path: dist/*.rpm
           if-no-files-found: error
 
+      - name: 🧾 Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 📦 RPM package"
+            ls -lah dist 2>/dev/null || true
+            if [[ "${{ job.status }}" == "success" ]]; then echo "✅ **.rpm built**"; else echo "❌ **Failed** — download **failure-logs-rpm**"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-rpm
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
   appimage:
-    name: Build .AppImage
+    name: 📦 Build .AppImage
     needs: build-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+      - name: 🦀 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 💾 Cache
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: package-linux
 
-      - name: Install system dependencies
+      - name: 📦 Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config cmake curl file \
             libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: 🔨 Build release binary
+        shell: bash
+        run: |
+          chmod +x scripts/ci-run.sh
+          ./scripts/ci-run.sh build cargo build --release
 
-      - name: Fetch bundled git-lfs (linux)
+      - name: 📎 Fetch bundled git-lfs
+        shell: bash
         run: |
           chmod +x scripts/fetch-git-lfs.sh
-          ./scripts/fetch-git-lfs.sh linux
-          ls -la packaging/vendor/git-lfs/
+          ./scripts/ci-run.sh git-lfs ./scripts/fetch-git-lfs.sh linux
 
-      - name: Build AppImage
+      - name: 📦 Build AppImage
+        shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           chmod +x scripts/build-appimage.sh
           mkdir -p dist
-          OUT_DIR="$PWD/dist" ./scripts/build-appimage.sh
+          ./scripts/ci-run.sh appimage env OUT_DIR="$PWD/dist" ./scripts/build-appimage.sh
           ls -la dist/
 
-      - name: Upload AppImage artifact
+      - name: 📤 Upload AppImage
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-appimage
           path: dist/*.AppImage
           if-no-files-found: error
 
+      - name: 🧾 Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 📦 AppImage"
+            ls -lah dist 2>/dev/null || true
+            if [[ "${{ job.status }}" == "success" ]]; then echo "✅ **AppImage built**"; else echo "❌ **Failed** — download **failure-logs-appimage**"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-appimage
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
   msi:
-    name: Build .msi
+    name: 🪟 Build .msi
     needs: build-test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+      - name: 🦀 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 💾 Cache
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: package-windows
 
-      - name: Install WiX Toolset
+      - name: 🔧 Install WiX Toolset
         shell: bash
         run: |
           choco install wixtoolset -y --no-progress
           echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
           echo "C:\\Program Files (x86)\\WiX Toolset v3.11\\bin" >> "$GITHUB_PATH"
 
-      - name: Install cargo-wix
+      - name: 🔧 Install cargo-wix
         run: cargo install cargo-wix --locked --force
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: 🔨 Build release binary
+        shell: bash
+        run: |
+          chmod +x scripts/ci-run.sh
+          ./scripts/ci-run.sh build cargo build --release
 
-      - name: Fetch bundled git-lfs (windows)
+      - name: 📎 Fetch bundled git-lfs
         shell: bash
         run: |
           chmod +x scripts/fetch-git-lfs.sh
-          ./scripts/fetch-git-lfs.sh windows
+          ./scripts/ci-run.sh git-lfs ./scripts/fetch-git-lfs.sh windows
           ls -la packaging/vendor/git-lfs/
           test -f packaging/vendor/git-lfs/git-lfs.exe
 
-      - name: Build MSI
+      - name: 🪟 Build MSI
         shell: bash
         run: |
           mkdir -p dist
-          # ICE38/43/57: Start Menu + Desktop shortcuts under per-machine product
-          cargo wix --nocapture -v \
+          ./scripts/ci-run.sh cargo-wix cargo wix --nocapture -v \
             -L -sice:ICE38 \
             -L -sice:ICE43 \
             -L -sice:ICE57
           find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
           ls -la dist/ || ls -laR target/wix
 
-      - name: Upload MSI artifact
+      - name: 📤 Upload MSI
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-msi
@@ -247,3 +377,56 @@ jobs:
             dist/*.msi
             target/wix/*.msi
           if-no-files-found: error
+
+      - name: 🧾 Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 🪟 MSI package"
+            ls -lah dist 2>/dev/null || true
+            if [[ "${{ job.status }}" == "success" ]]; then echo "✅ **.msi built**"; else echo "❌ **Failed** — download **failure-logs-msi**"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-msi
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ---------- Dashboard for the Actions UI ----------
+  summary:
+    name: 📊 CI summary
+    runs-on: ubuntu-latest
+    needs: [build-test, deb, rpm, appimage, msi]
+    if: always()
+    steps:
+      - name: 🧾 Write run summary
+        shell: bash
+        run: |
+          {
+            echo "# 🧪 QuickGitRust CI"
+            echo ""
+            echo "| Job | Result |"
+            echo "|-----|--------|"
+            echo "| 🧪 Build & test | \`${{ needs.build-test.result }}\` |"
+            echo "| 📦 .deb | \`${{ needs.deb.result }}\` |"
+            echo "| 📦 .rpm | \`${{ needs.rpm.result }}\` |"
+            echo "| 📦 AppImage | \`${{ needs.appimage.result }}\` |"
+            echo "| 🪟 .msi | \`${{ needs.msi.result }}\` |"
+            echo ""
+            echo "Failed jobs upload a **failure-logs-*** artifact (Artifacts panel → download zip)."
+            echo ""
+            overall=pass
+            for r in "${{ needs.build-test.result }}" "${{ needs.deb.result }}" "${{ needs.rpm.result }}" "${{ needs.appimage.result }}" "${{ needs.msi.result }}"; do
+              if [[ "$r" != "success" && "$r" != "skipped" ]]; then overall=fail; fi
+            done
+            if [[ "$overall" == "pass" ]]; then
+              echo "## ✅ All jobs green"
+            else
+              echo "## ❌ Something failed — open the red job and download its failure-logs artifact"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

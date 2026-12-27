@@ -1,4 +1,4 @@
-name: Package and Release
+name: 🚀 Package and Release
 
 # Version is set manually on workflow_dispatch, or taken from a pushed tag v*.
 # The GitHub Release tag is always that version (with a leading "v").
@@ -27,7 +27,7 @@ env:
 jobs:
   # ---------- Resolve version (single source of truth) ----------
   version:
-    name: Set version
+    name: 🏷️ Set version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.set.outputs.version }}
@@ -71,7 +71,7 @@ jobs:
 
   # ---------- Debian .deb ----------
   deb:
-    name: Build .deb
+    name: 📦 Build .deb
     needs: version
     runs-on: ubuntu-latest
     steps:
@@ -106,8 +106,13 @@ jobs:
 
       - name: Build Debian package
         run: |
-          mkdir -p dist
-          cargo deb --output dist/
+          mkdir -p dist ci-logs
+          chmod +x scripts/ci-run.sh 2>/dev/null || true
+          if [[ -x scripts/ci-run.sh ]]; then
+            ./scripts/ci-run.sh cargo-deb cargo deb --output dist/
+          else
+            cargo deb --output dist/ 2>&1 | tee ci-logs/cargo-deb.log
+          fi
           ls -la dist/
 
       - name: Upload .deb artifact
@@ -117,9 +122,21 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-release-deb
+          path: |
+            ci-logs/
+            dist/
+            target/wix/
+          if-no-files-found: warn
+          retention-days: 14
+
   # ---------- RPM ----------
   rpm:
-    name: Build .rpm
+    name: 📦 Build .rpm
     needs: version
     runs-on: ubuntu-latest
     steps:
@@ -157,8 +174,13 @@ jobs:
 
       - name: Generate RPM
         run: |
-          mkdir -p dist
-          cargo generate-rpm --output dist/
+          mkdir -p dist ci-logs
+          chmod +x scripts/ci-run.sh 2>/dev/null || true
+          if [[ -x scripts/ci-run.sh ]]; then
+            ./scripts/ci-run.sh generate-rpm cargo generate-rpm --output dist/
+          else
+            cargo generate-rpm --output dist/ 2>&1 | tee ci-logs/generate-rpm.log
+          fi
           ls -la dist/
 
       - name: Upload .rpm artifact
@@ -168,9 +190,21 @@ jobs:
           path: dist/*.rpm
           if-no-files-found: error
 
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-release-rpm
+          path: |
+            ci-logs/
+            dist/
+            target/wix/
+          if-no-files-found: warn
+          retention-days: 14
+
   # ---------- AppImage ----------
   appimage:
-    name: Build .AppImage
+    name: 📦 Build .AppImage
     needs: version
     runs-on: ubuntu-latest
     steps:
@@ -220,9 +254,21 @@ jobs:
           path: dist/*.AppImage
           if-no-files-found: error
 
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-release-appimage
+          path: |
+            ci-logs/
+            dist/
+            target/wix/
+          if-no-files-found: warn
+          retention-days: 14
+
   # ---------- Windows MSI ----------
   msi:
-    name: Build .msi
+    name: 🪟 Build .msi
     needs: version
     runs-on: windows-latest
     steps:
@@ -274,15 +320,20 @@ jobs:
       - name: Build MSI
         shell: bash
         run: |
-          mkdir -p dist
-          # ICE38/43/57 fire on Start Menu + Desktop shortcuts under a per-machine
-          # product (profile-tree dirs + non-advertised shortcuts). Suppress them —
-          # standard for all-users shortcuts with InstallScope=perMachine.
-          # cargo-wix passes each -L value through to light.exe
-          cargo wix --nocapture -v \
-            -L -sice:ICE38 \
-            -L -sice:ICE43 \
-            -L -sice:ICE57
+          mkdir -p dist ci-logs
+          chmod +x scripts/ci-run.sh 2>/dev/null || true
+          # ICE38/43/57: Start Menu + Desktop under per-machine product
+          if [[ -x scripts/ci-run.sh ]]; then
+            ./scripts/ci-run.sh cargo-wix cargo wix --nocapture -v \
+              -L -sice:ICE38 \
+              -L -sice:ICE43 \
+              -L -sice:ICE57
+          else
+            cargo wix --nocapture -v \
+              -L -sice:ICE38 \
+              -L -sice:ICE43 \
+              -L -sice:ICE57 2>&1 | tee ci-logs/cargo-wix.log
+          fi
           find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
           ls -la dist/ || ls -laR target/wix
 
@@ -295,9 +346,21 @@ jobs:
             target/wix/*.msi
           if-no-files-found: error
 
+      - name: 📥 Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-release-msi
+          path: |
+            ci-logs/
+            dist/
+            target/wix/
+          if-no-files-found: warn
+          retention-days: 14
+
   # ---------- GitHub Release (tag = version) ----------
   release:
-    name: Publish release ${{ needs.version.outputs.tag }}
+    name: 🚀 Publish release ${{ needs.version.outputs.tag }}
     needs: [version, deb, rpm, appimage, msi]
     runs-on: ubuntu-latest
     if: needs.version.outputs.do_release == 'true'
