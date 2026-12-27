@@ -6,6 +6,10 @@ use std::path::PathBuf;
 pub struct Prefs {
     pub recent_repos: Vec<String>,
     pub dark: bool,
+    /// Use the Chromebook-style browser shell instead of the native Rust sidebar.
+    /// Missing in older prefs files, so those continue to default to Rust Mode.
+    #[serde(default)]
+    pub chromebook_mode: bool,
     pub default_clone_dir: Option<String>,
     /// GitHub Personal Access Token (stored locally; treat config dir as sensitive).
     #[serde(default)]
@@ -26,6 +30,7 @@ impl Default for Prefs {
         Self {
             recent_repos: Vec::new(),
             dark: true,
+            chromebook_mode: false,
             default_clone_dir: None,
             github_token: None,
             github_username: None,
@@ -134,5 +139,32 @@ impl Prefs {
                 .as_deref()
                 .filter(|s| !s.trim().is_empty()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Prefs;
+
+    #[test]
+    fn existing_preferences_default_to_rust_mode() {
+        let prefs: Prefs = serde_json::from_str(
+            r#"{"recent_repos":[],"dark":true,"default_clone_dir":null}"#,
+        )
+        .expect("legacy preferences should deserialize");
+
+        assert!(!prefs.chromebook_mode);
+    }
+
+    #[test]
+    fn chromebook_mode_round_trips() {
+        let prefs = Prefs {
+            chromebook_mode: true,
+            ..Prefs::default()
+        };
+        let encoded = serde_json::to_string(&prefs).expect("preferences should serialize");
+        let decoded: Prefs = serde_json::from_str(&encoded).expect("preferences should deserialize");
+
+        assert!(decoded.chromebook_mode);
     }
 }

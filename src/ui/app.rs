@@ -2150,6 +2150,237 @@ impl QuickGitApp {
     }
 }
 
+impl QuickGitApp {
+    /// Chromebook-style browser chrome inspired by QuickGitNEXT's DesktopChromebookShell.
+    /// The same Panel values and feature methods are shared with Rust Mode.
+    fn ui_chromebook_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        dark: bool,
+        accent: egui::Color32,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(egui::RichText::new("QuickGit").strong().color(accent));
+
+            // Browser-style repository tabs. Keep indices rather than references so tabs
+            // can be activated or closed after the scroll area's immutable iteration ends.
+            let tab_names: Vec<String> = self
+                .open_tabs
+                .iter()
+                .map(|tab| tab.name.clone())
+                .collect();
+            let active = self.active_tab;
+            let mut activate = None;
+            let mut close_idx = None;
+
+            egui::ScrollArea::horizontal()
+                .id_salt("chromebook_repo_tabs")
+                .max_width((ui.available_width() - 210.0).max(100.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, name) in tab_names.iter().enumerate() {
+                            let selected = active == Some(index);
+                            let fill = if selected {
+                                if dark {
+                                    egui::Color32::from_rgba_unmultiplied(61, 214, 140, 38)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(15, 140, 90, 28)
+                                }
+                            } else if dark {
+                                egui::Color32::from_rgb(28, 32, 40)
+                            } else {
+                                egui::Color32::from_rgb(255, 255, 255)
+                            };
+
+                            egui::Frame::none()
+                                .fill(fill)
+                                .rounding(egui::Rounding::same(7.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    if selected {
+                                        accent.gamma_multiply(0.65)
+                                    } else if dark {
+                                        egui::Color32::from_rgb(45, 52, 64)
+                                    } else {
+                                        egui::Color32::from_rgb(220, 226, 234)
+                                    },
+                                ))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let title = egui::RichText::new(name).size(12.5);
+                                        let title = if selected {
+                                            title.strong().color(accent)
+                                        } else {
+                                            title
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Label::new(title)
+                                                    .sense(egui::Sense::click()),
+                                            )
+                                            .clicked()
+                                        {
+                                            activate = Some(index);
+                                        }
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_text("Close repository tab")
+                                            .clicked()
+                                        {
+                                            close_idx = Some(index);
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                });
+
+            if let Some(index) = activate {
+                self.activate_tab(index);
+            }
+            if let Some(index) = close_idx {
+                self.close_tab_at(index);
+            }
+            let has_repo = self.repo.is_some();
+
+            if ui
+                .button("＋")
+                .on_hover_text("Open repository in a new tab")
+                .clicked()
+            {
+                self.open_folder_dialog();
+            }
+
+            // Home and menu mirror the Kotlin Chromebook shell's right-hand controls.
+            if ui.button("⌂").on_hover_text("Repositories").clicked() {
+                self.panel = Panel::Home;
+            }
+            ui.menu_button("☰", |ui| {
+                let in_repository = has_repo
+                    && matches!(
+                        self.panel,
+                        Panel::Status
+                            | Panel::Branches
+                            | Panel::History
+                            | Panel::Remotes
+                            | Panel::Files
+                            | Panel::Issues
+                            | Panel::Pulls
+                            | Panel::Actions
+                            | Panel::Releases
+                            | Panel::Wiki
+                    );
+
+                if in_repository {
+                    ui.label(egui::RichText::new("REPOSITORY").small().strong());
+                    ui.separator();
+                    for (label, panel) in [
+                        ("Changes", Panel::Status),
+                        ("Files", Panel::Files),
+                        ("Branches", Panel::Branches),
+                        ("History", Panel::History),
+                        ("Remotes", Panel::Remotes),
+                        ("Issues", Panel::Issues),
+                        ("Pull requests", Panel::Pulls),
+                        ("Actions", Panel::Actions),
+                        ("Releases", Panel::Releases),
+                        ("Wiki", Panel::Wiki),
+                    ] {
+                        if ui.selectable_label(self.panel == panel, label).clicked() {
+                            self.panel = panel;
+                            self.ensure_panel_data(panel);
+                            ui.close_menu();
+                        }
+                    }
+                } else {
+                    ui.label(egui::RichText::new("APP").small().strong());
+                    ui.separator();
+                    for (label, panel) in [
+                        ("Repositories", Panel::Home),
+                        ("Clone repository", Panel::Clone),
+                        ("Browse GitHub", Panel::Browse),
+                        ("Credentials", Panel::Credentials),
+                        ("Profile", Panel::Profile),
+                        ("Settings", Panel::Settings),
+                        ("App log", Panel::AppLog),
+                    ] {
+                        if ui.selectable_label(self.panel == panel, label).clicked() {
+                            self.panel = panel;
+                            self.ensure_panel_data(panel);
+                            ui.close_menu();
+                        }
+                    }
+                }
+            });
+
+            if has_repo {
+                if ui
+                    .button("↻")
+                    .on_hover_text("Refresh current view")
+                    .clicked()
+                {
+                    self.refresh_current_panel();
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let auth_label = if self.prefs.is_github_logged_in() {
+                    self.prefs.github_username.as_deref().unwrap_or("GitHub")
+                } else {
+                    "Not signed in"
+                };
+                ui.label(
+                    egui::RichText::new(auth_label)
+                        .size(11.5)
+                        .color(Self::muted_color(dark)),
+                );
+            });
+        });
+    }
+
+    /// Refresh only the data used by the active panel, matching the Rust Mode toolbar.
+    fn refresh_current_panel(&mut self) {
+        self.invalidate_git_cache();
+        match self.panel {
+            Panel::Status => {
+                self.refresh_status();
+                self.refresh_stash();
+            }
+            Panel::Branches => self.refresh_branches(),
+            Panel::History => {
+                self.refresh_log();
+                self.refresh_diff();
+            }
+            Panel::Remotes => self.refresh_remotes(),
+            Panel::Files => {
+                self.refresh_fm();
+                self.fm_loaded = true;
+            }
+            Panel::Issues => {
+                self.issues_loaded = false;
+                self.load_issues();
+            }
+            Panel::Pulls => {
+                self.pulls_loaded = false;
+                self.load_pulls();
+            }
+            Panel::Actions => {
+                self.actions_loaded = false;
+                self.load_actions();
+            }
+            Panel::Releases => {
+                self.releases_loaded = false;
+                self.load_releases();
+                self.refresh_tags();
+            }
+            _ => self.refresh_status(),
+        }
+        self.set_status("Refreshed.");
+    }
+}
+
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Polled here so a job finishes even if the user has left the Status panel.
@@ -2208,149 +2439,123 @@ impl eframe::App for QuickGitApp {
                     )),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    // Brand mark
-                    let (icon_rect, _) = ui
-                        .allocate_exact_size(egui::vec2(28.0_f32, 28.0_f32), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        icon_rect,
-                        egui::Rounding::same(8.0_f32),
-                        accent.gamma_multiply(0.85_f32),
-                    );
-                    ui.painter().text(
-                        icon_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Q",
-                        egui::FontId::proportional(15.0_f32),
-                        egui::Color32::from_rgb(12, 16, 20),
-                    );
-                    ui.label(
-                        egui::RichText::new("QuickGit")
-                            .size(16.0_f32)
-                            .strong()
-                            .color(accent),
-                    );
-                    ui.add_space(6.0);
-                    if ui
-                        .add(egui::Button::new("Open…").min_size(egui::vec2(0.0_f32, 28.0_f32)))
-                        .clicked()
-                    {
-                        self.open_folder_dialog();
-                    }
-                    if has_repo
-                        && ui
+                if self.prefs.chromebook_mode {
+                    self.ui_chromebook_toolbar(ui, dark, accent);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        // Brand mark
+                        let (icon_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(28.0_f32, 28.0_f32),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            icon_rect,
+                            egui::Rounding::same(8.0_f32),
+                            accent.gamma_multiply(0.85_f32),
+                        );
+                        ui.painter().text(
+                            icon_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "Q",
+                            egui::FontId::proportional(15.0_f32),
+                            egui::Color32::from_rgb(12, 16, 20),
+                        );
+                        ui.label(
+                            egui::RichText::new("QuickGit")
+                                .size(16.0_f32)
+                                .strong()
+                                .color(accent),
+                        );
+                        ui.add_space(6.0);
+                        if ui
                             .add(
-                                egui::Button::new("↻ Refresh")
+                                egui::Button::new("Open…")
                                     .min_size(egui::vec2(0.0_f32, 28.0_f32)),
                             )
                             .clicked()
-                    {
-                        // Refresh only what the current panel needs — avoids multi-second freezes.
-                        self.invalidate_git_cache();
-                        match self.panel {
-                            Panel::Status => {
-                                self.refresh_status();
-                                self.refresh_stash();
-                            }
-                            Panel::Branches => self.refresh_branches(),
-                            Panel::History => {
-                                self.refresh_log();
-                                self.refresh_diff();
-                            }
-                            Panel::Remotes => self.refresh_remotes(),
-                            Panel::Files => {
-                                self.refresh_fm();
-                                self.fm_loaded = true;
-                            }
-                            Panel::Issues => {
-                                self.issues_loaded = false;
-                                self.load_issues();
-                            }
-                            Panel::Pulls => {
-                                self.pulls_loaded = false;
-                                self.load_pulls();
-                            }
-                            Panel::Actions => {
-                                self.actions_loaded = false;
-                                self.load_actions();
-                            }
-                            Panel::Releases => {
-                                self.releases_loaded = false;
-                                self.load_releases();
-                                self.refresh_tags();
-                            }
-                            _ => {
-                                self.refresh_status();
-                            }
-                        }
-                        self.set_status("Refreshed.");
-                    }
-                    if has_repo {
-                        if let Some(repo) = &self.repo {
-                            ui.add_space(8.0);
-                            // Repo chip
-                            egui::Frame::none()
-                                .fill(if dark {
-                                    egui::Color32::from_rgb(32, 36, 46)
-                                } else {
-                                    egui::Color32::from_rgb(236, 240, 246)
-                                })
-                                .rounding(egui::Rounding::same(16.0_f32))
-                                .inner_margin(egui::Margin::symmetric(12.0_f32, 4.0_f32))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(&repo.name).size(13.0_f32).strong(),
-                                        );
-                                        if let Some(st) = &self.status {
-                                            ui.label(
-                                                egui::RichText::new(format!("· {}", st.branch))
-                                                    .size(12.0_f32)
-                                                    .color(Self::muted_color(dark)),
-                                            );
-                                        }
-                                    });
-                                });
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new("Close")
-                                    .min_size(egui::vec2(0.0_f32, 28.0_f32))
-                                    .fill(egui::Color32::TRANSPARENT),
-                            )
-                            .clicked()
                         {
-                            self.close_repo();
+                            self.open_folder_dialog();
                         }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.prefs.is_github_logged_in() {
-                            let label = self.prefs.github_username.as_deref().unwrap_or("GitHub");
-                            egui::Frame::none()
-                                .fill(if dark {
-                                    egui::Color32::from_rgba_unmultiplied(61, 214, 140, 28)
-                                } else {
-                                    egui::Color32::from_rgba_unmultiplied(15, 140, 90, 22)
-                                })
-                                .rounding(egui::Rounding::same(16.0_f32))
-                                .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("• {label}"))
-                                            .size(12.5_f32)
-                                            .color(accent),
-                                    );
-                                });
-                        } else {
-                            ui.label(
-                                egui::RichText::new("○ Not signed in")
-                                    .size(12.5_f32)
-                                    .color(Self::muted_color(dark)),
-                            );
+                        if has_repo
+                            && ui
+                                .add(
+                                    egui::Button::new("↻ Refresh")
+                                        .min_size(egui::vec2(0.0_f32, 28.0_f32)),
+                                )
+                                .clicked()
+                        {
+                            self.refresh_current_panel();
                         }
+                        if has_repo {
+                            if let Some(repo) = &self.repo {
+                                ui.add_space(8.0);
+                                // Repo chip
+                                egui::Frame::none()
+                                    .fill(if dark {
+                                        egui::Color32::from_rgb(32, 36, 46)
+                                    } else {
+                                        egui::Color32::from_rgb(236, 240, 246)
+                                    })
+                                    .rounding(egui::Rounding::same(16.0_f32))
+                                    .inner_margin(egui::Margin::symmetric(12.0_f32, 4.0_f32))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(&repo.name)
+                                                    .size(13.0_f32)
+                                                    .strong(),
+                                            );
+                                            if let Some(st) = &self.status {
+                                                ui.label(
+                                                    egui::RichText::new(format!("· {}", st.branch))
+                                                        .size(12.0_f32)
+                                                        .color(Self::muted_color(dark)),
+                                                );
+                                            }
+                                        });
+                                    });
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new("Close")
+                                        .min_size(egui::vec2(0.0_f32, 28.0_f32))
+                                        .fill(egui::Color32::TRANSPARENT),
+                                )
+                                .clicked()
+                            {
+                                self.close_repo();
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.prefs.is_github_logged_in() {
+                                let label =
+                                    self.prefs.github_username.as_deref().unwrap_or("GitHub");
+                                egui::Frame::none()
+                                    .fill(if dark {
+                                        egui::Color32::from_rgba_unmultiplied(61, 214, 140, 28)
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(15, 140, 90, 22)
+                                    })
+                                    .rounding(egui::Rounding::same(16.0_f32))
+                                    .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("• {label}"))
+                                                .size(12.5_f32)
+                                                .color(accent),
+                                        );
+                                    });
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("○ Not signed in")
+                                        .size(12.5_f32)
+                                        .color(Self::muted_color(dark)),
+                                );
+                            }
+                        });
                     });
-                });
+                }
                 if !self.status_msg.is_empty() {
                     ui.add(
                         egui::Label::new(
@@ -2374,7 +2579,7 @@ impl eframe::App for QuickGitApp {
             });
 
         // ---- Open-repo tabs (multi-repo) ----
-        if !self.open_tabs.is_empty() {
+        if !self.prefs.chromebook_mode && !self.open_tabs.is_empty() {
             egui::TopBottomPanel::top("repo_tabs")
                 // Height follows the tab chips; a fixed 38px cut off their bottom edge.
                 .frame(
@@ -2487,6 +2692,7 @@ impl eframe::App for QuickGitApp {
                 });
         }
 
+        if !self.prefs.chromebook_mode {
         egui::SidePanel::left("nav")
             .resizable(true)
             .default_width(200.0_f32)
@@ -2577,6 +2783,7 @@ impl eframe::App for QuickGitApp {
                         }
                     });
             });
+        }
 
         if self.panel == Panel::Actions && self.watched_run_id.is_some() {
             self.poll_watched_run(ctx);
@@ -4155,6 +4362,28 @@ impl QuickGitApp {
 
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "Settings", self.prefs.dark);
+        ui.label("Layout");
+        ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.prefs.chromebook_mode, "Rust Mode").clicked() {
+                self.prefs.chromebook_mode = false;
+                if let Err(error) = self.prefs.save() {
+                    self.set_error(format!("Could not save UI mode: {error}"));
+                } else {
+                    self.set_status("Rust Mode enabled.");
+                }
+            }
+            if ui.selectable_label(self.prefs.chromebook_mode, "Chromebook Mode").clicked() {
+                self.prefs.chromebook_mode = true;
+                if let Err(error) = self.prefs.save() {
+                    self.set_error(format!("Could not save UI mode: {error}"));
+                } else {
+                    self.set_status("Chromebook Mode enabled.");
+                }
+            }
+        });
+        ui.add_space(12.0);
+        ui.separator();
         ui.label("Appearance");
         ui.horizontal(|ui| {
             if ui.selectable_label(self.prefs.dark, "Dark").clicked() {

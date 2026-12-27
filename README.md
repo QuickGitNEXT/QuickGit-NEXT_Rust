@@ -22,6 +22,7 @@ Native **graphical** Git client written in Rust — rewrite track of QuickGit / 
 | In-repo file manager + editor | Yes | — |
 | Wiki pages (local wiki clone) | Yes | — |
 | Dark / light + layout prefs | Yes | Yes |
+| Switchable Rust Mode / Chromebook Mode layouts | Yes | — |
 | Git identity (name / email) | Yes | — |
 | GitHub login (PAT) | Yes | — |
 | Browse personal / org repos + clone | Yes | — |
@@ -35,7 +36,16 @@ Native **graphical** Git client written in Rust — rewrite track of QuickGit / 
 | Git LFS (track / pull / push / install) | Yes | — |
 | App activity log (exportable) | Yes | — |
 | Themes / NamedPalettes | Planned | — |
-| Full Chrome shell / Material modes | Prefs only | — |
+| Chromebook-style browser shell (egui port) | Yes | — |
+
+## UI modes
+
+The GUI includes two layouts, switchable immediately from **Settings → Layout**:
+
+- **Rust Mode** keeps the original left navigation sidebar and repository tab strip.
+- **Chromebook Mode** uses a browser-style title bar with repository tabs, a Home control, and a menu for app destinations or repository sections.
+
+The selected layout is saved in the `chromebook_mode` field in the QuickGitRust `prefs.json` file. Existing preference files without this field continue to use Rust Mode. Both layouts share the same panels and Git operations.
 
 ## Run
 
