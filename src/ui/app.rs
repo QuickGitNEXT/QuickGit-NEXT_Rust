@@ -2215,10 +2215,15 @@ impl QuickGitApp {
                                         {
                                             activate = Some(index);
                                         }
-                                        if ui
-                                            .small_button("×")
-                                            .on_hover_text("Close repository tab")
-                                            .clicked()
+                                        if crate::ui::chrome_icons::chrome_icon_button(
+                                            ui,
+                                            crate::ui::chrome_icons::ChromeIcon::Close,
+                                            18.0_f32,
+                                            "Close repository tab",
+                                            false,
+                                            true,
+                                        )
+                                        .clicked()
                                         {
                                             close_idx = Some(index);
                                         }
@@ -2235,20 +2240,33 @@ impl QuickGitApp {
                 self.close_tab_at(index);
             }
             let has_repo = self.repo.is_some();
+            let _ = fg;
 
-            if ui
-                .button("＋")
-                .on_hover_text("Open repository in a new tab")
-                .clicked()
-            {
-                self.open_folder_dialog();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0_f32;
 
-            // Home and menu mirror the Kotlin Chromebook shell's right-hand controls.
-            if ui.button("⌂").on_hover_text("Repositories").clicked() {
-                self.panel = Panel::Home;
-            }
-            ui.menu_button("☰", |ui| {
+                // Rightmost: Chrome hamburger menu button.
+                let menu_btn = ui.add(
+                    egui::Button::new("")
+                        .frame(false)
+                        .min_size(egui::vec2(28.0_f32, 28.0_f32)),
+                );
+                let menu_rect = menu_btn.rect;
+                if ui.is_rect_visible(menu_rect) {
+                    let color = if menu_btn.hovered() || menu_btn.has_focus() {
+                        accent
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    crate::ui::chrome_icons::paint_chrome_icon(
+                        ui.painter(),
+                        menu_rect.shrink(6.0_f32),
+                        crate::ui::chrome_icons::ChromeIcon::Menu,
+                        color,
+                    );
+                }
+                let menu_popup = egui::Popup::menu(&menu_btn.on_hover_text("Menu"));
+                menu_popup.show(|ui| {
                 let in_repository = has_repo
                     && matches!(
                         self.panel,
@@ -2326,6 +2344,37 @@ impl QuickGitApp {
                         .size(11.5)
                         .color(Self::muted_color(dark)),
                 );
+            });
+        
+                });
+
+                // Next left: Home (house) button.
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Home,
+                    28.0_f32,
+                    "Repositories",
+                    self.panel == Panel::Home,
+                    true,
+                )
+                .clicked()
+                {
+                    self.panel = Panel::Home;
+                }
+
+                // Next left: New repository tab (+) button.
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Plus,
+                    28.0_f32,
+                    "Open repository in a new tab",
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    self.open_folder_dialog();
+                }
             });
         });
     }
