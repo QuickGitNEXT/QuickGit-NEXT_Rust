@@ -2282,7 +2282,7 @@ impl QuickGitApp {
                                 | Panel::Releases
                                 | Panel::Wiki
                         );
-    
+
                     if in_repository {
                         ui.label(egui::RichText::new("REPOSITORY").small().strong());
                         ui.separator();
