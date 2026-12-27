@@ -1,5 +1,9 @@
 name: QuickGitRust
 
+# On every push/PR: unit tests + the same package builds as package.yml
+# (deb, rpm, AppImage, MSI). Artifacts are uploaded for inspection; nothing
+# is published to a GitHub Release.
+
 on:
   push:
     branches: [main, master]
@@ -11,8 +15,7 @@ env:
   RUSTFLAGS: -Dwarnings
 
 jobs:
-  # Required gate: Linux + Windows only.
-  # Package builds (deb/rpm/AppImage/MSI) live in package.yml.
+  # ---------- Quality gate ----------
   build-test:
     name: build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -28,7 +31,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+          sudo apt-get install -y libssl-dev pkg-config cmake \
+            libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -67,20 +71,179 @@ jobs:
             target/release/quickgit-rust.exe
           if-no-files-found: warn
 
-  package-linux:
-    name: package linux binary
-    runs-on: ubuntu-latest
+  # ---------- Same packages as release workflow (no publish) ----------
+  deb:
+    name: Build .deb
     needs: build-test
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config cmake libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
-      - name: Release build
-        run: cargo build --release
-      - name: Upload
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake binutils xz-utils \
+            libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked --force
+
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
+
+      - name: Build Debian package
+        run: |
+          mkdir -p dist
+          cargo deb --output dist/
+          ls -la dist/
+
+      - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickgit-rust-linux-x64
-          path: target/release/quickgit-rust
+          name: ci-package-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: Build .rpm
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake rpm \
+            libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Install cargo-generate-rpm
+        run: cargo install cargo-generate-rpm --locked --force
+
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Generate RPM
+        run: |
+          mkdir -p dist
+          cargo generate-rpm --output dist/
+          ls -la dist/
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-package-rpm
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  appimage:
+    name: Build .AppImage
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-linux
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake curl file \
+            libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          chmod +x scripts/build-appimage.sh
+          mkdir -p dist
+          OUT_DIR="$PWD/dist" ./scripts/build-appimage.sh
+          ls -la dist/
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-package-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  msi:
+    name: Build .msi
+    needs: build-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-windows
+
+      - name: Install WiX Toolset
+        shell: bash
+        run: |
+          choco install wixtoolset -y --no-progress
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.11\\bin" >> "$GITHUB_PATH"
+
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked --force
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Fetch bundled git-lfs (windows)
+        shell: bash
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh windows
+          ls -la packaging/vendor/git-lfs/
+          test -f packaging/vendor/git-lfs/git-lfs.exe
+
+      - name: Build MSI
+        shell: bash
+        run: |
+          mkdir -p dist
+          # ICE38/43/57: Start Menu + Desktop shortcuts under per-machine product
+          cargo wix --nocapture -v \
+            -L -sice:ICE38 \
+            -L -sice:ICE43 \
+            -L -sice:ICE57
+          find target/wix -name '*.msi' -print -exec cp -v {} dist/ \;
+          ls -la dist/ || ls -laR target/wix
+
+      - name: Upload MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-package-msi
+          path: |
+            dist/*.msi
+            target/wix/*.msi
+          if-no-files-found: error
