@@ -134,7 +134,6 @@ struct RepoSession {
     releases_loaded: bool,
 }
 
-pub 
 /// Results from background network work (keeps the UI thread responsive).
 enum BgEvent {
     WorkflowPoll {
