@@ -1763,6 +1763,17 @@ impl QuickGitApp {
     }
 }
 
+/// Flatten command output for the top bar, which has one row per message.
+/// egui shows the elided text on hover, and the App log keeps the line breaks.
+fn one_line(msg: &str) -> String {
+    let lines: Vec<&str> = msg
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join(" · ")
+}
+
 /// Label of the silent availability probe.
 const LFS_CHECKING: &str = "Checking for Git LFS…";
 
@@ -2093,11 +2104,8 @@ impl eframe::App for QuickGitApp {
         }
 
         egui::TopBottomPanel::top("top")
-            .exact_height(if self.status_msg.is_empty() && self.error_msg.is_empty() {
-                52.0_f32
-            } else {
-                72.0_f32
-            })
+            // No fixed height: the bar grows to fit the message line(s) below the toolbar.
+            .min_height(52.0_f32)
             .frame(
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(16.0_f32, 10.0_f32))
@@ -2245,7 +2253,7 @@ impl eframe::App for QuickGitApp {
                                 .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        egui::RichText::new(format!("● {label}"))
+                                        egui::RichText::new(format!("• {label}"))
                                             .size(12.5_f32)
                                             .color(accent),
                                     );
@@ -2260,17 +2268,23 @@ impl eframe::App for QuickGitApp {
                     });
                 });
                 if !self.status_msg.is_empty() {
-                    ui.label(
-                        egui::RichText::new(&self.status_msg)
-                            .size(12.0_f32)
-                            .color(accent),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(one_line(&self.status_msg))
+                                .size(12.0_f32)
+                                .color(accent),
+                        )
+                        .truncate(),
                     );
                 }
                 if !self.error_msg.is_empty() {
-                    ui.label(
-                        egui::RichText::new(&self.error_msg)
-                            .size(12.0_f32)
-                            .color(egui::Color32::from_rgb(240, 90, 90)),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(one_line(&self.error_msg))
+                                .size(12.0_f32)
+                                .color(egui::Color32::from_rgb(240, 90, 90)),
+                        )
+                        .truncate(),
                     );
                 }
             });
@@ -2278,7 +2292,7 @@ impl eframe::App for QuickGitApp {
         // ---- Open-repo tabs (multi-repo) ----
         if !self.open_tabs.is_empty() {
             egui::TopBottomPanel::top("repo_tabs")
-                .exact_height(38.0_f32)
+                // Height follows the tab chips; a fixed 38px cut off their bottom edge.
                 .frame(
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
@@ -2565,7 +2579,7 @@ impl QuickGitApp {
             let active = self.active_tab;
             for (i, tab) in tabs.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    let mark = if active == Some(i) { "●" } else { "○" };
+                    let mark = if active == Some(i) { "•" } else { "○" };
                     ui.label(format!("{mark} {}", tab.name));
                     ui.label(
                         egui::RichText::new(tab.path.display().to_string())
@@ -2756,7 +2770,7 @@ impl QuickGitApp {
             cols[2].horizontal(|ui| {
                 ui.label("Editor");
                 if self.file_edit_dirty {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "● unsaved");
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
                 }
             });
             if let Some(path) = &self.file_edit_path {
@@ -2820,7 +2834,7 @@ impl QuickGitApp {
 
         if self.prefs.is_github_logged_in() {
             ui.horizontal(|ui| {
-                ui.colored_label(egui::Color32::from_rgb(100, 180, 100), "● Logged in");
+                ui.colored_label(egui::Color32::from_rgb(100, 180, 100), "• Logged in");
                 if let Some(u) = &self.prefs.github_username {
                     ui.strong(u);
                 }
@@ -3555,7 +3569,7 @@ impl QuickGitApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for b in self.branches.clone() {
                 ui.horizontal(|ui| {
-                    let mark = if b.is_head { "●" } else { "○" };
+                    let mark = if b.is_head { "•" } else { "○" };
                     let kind = if b.is_remote { "remote" } else { "local" };
                     ui.label(format!("{mark} [{kind}] {}", b.name));
                     if !b.is_head && !b.is_remote && ui.small_button("Checkout").clicked() {
@@ -4335,7 +4349,7 @@ impl QuickGitApp {
             Some(c) if !c.is_empty() => ("•", egui::Color32::from_rgb(180, 180, 100), "done"),
             _ => match status {
                 Some("completed") => ("✓", egui::Color32::from_rgb(46, 160, 67), "completed"),
-                Some("in_progress") => ("●", egui::Color32::from_rgb(31, 136, 255), "running"),
+                Some("in_progress") => ("•", egui::Color32::from_rgb(31, 136, 255), "running"),
                 Some("queued") | Some("waiting") | Some("requested") | Some("pending") => {
                     ("○", egui::Color32::from_rgb(140, 150, 170), "pending")
                 }
@@ -5029,7 +5043,7 @@ impl QuickGitApp {
             cols[1].horizontal(|ui| {
                 ui.heading("Editor");
                 if self.wiki_dirty {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "● unsaved");
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
                 }
             });
             if let Some(cur) = &self.wiki_current {
