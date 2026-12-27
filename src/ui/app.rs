@@ -2325,7 +2325,7 @@ impl QuickGitApp {
                                                     let btn = ui.add(
                                                         egui::Button::new(label)
                                                             .selected(self.panel == panel)
-                                                            .wrap(false),
+                                                            .truncate(),
                                                     );
                                                     if btn.clicked() {
                                                         self.panel = panel;
@@ -2350,7 +2350,7 @@ impl QuickGitApp {
                                                     let btn = ui.add(
                                                         egui::Button::new(label)
                                                             .selected(self.panel == panel)
-                                                            .wrap(false),
+                                                            .truncate(),
                                                     );
                                                     if btn.clicked() {
                                                         self.panel = panel;
@@ -2420,7 +2420,7 @@ impl QuickGitApp {
                             .size(11.5)
                             .color(Self::muted_color(dark)),
                     )
-                    .wrap(false),
+                    .truncate(),
                 );
 
                 // 5. Left of signed-in account: New repository tab (+) button.
