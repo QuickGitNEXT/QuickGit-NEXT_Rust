@@ -121,12 +121,9 @@ fn discover_git() -> Option<PathBuf> {
     }
 
     // 4) Well-known install locations
-    for p in known_git_locations() {
-        if p.is_file() && git_works(&p) {
-            return Some(p);
-        }
-    }
-    None
+    known_git_locations()
+        .into_iter()
+        .find(|p| p.is_file() && git_works(p))
 }
 
 fn git_works(path: &Path) -> bool {

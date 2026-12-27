@@ -665,16 +665,6 @@ impl QuickGitApp {
     }
 
     /// Full refresh — only for open-repo / explicit Refresh, not every panel switch.
-    fn refresh_all(&mut self) {
-        self.refresh_status();
-        self.refresh_branches();
-        self.refresh_log();
-        self.refresh_remotes();
-        self.refresh_tags();
-        self.refresh_stash();
-        self.refresh_diff();
-    }
-
     fn refresh_status(&mut self) {
         let Some(repo) = self.repo.as_ref() else {
             return;
