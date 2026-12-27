@@ -65,6 +65,27 @@ impl Prefs {
             .unwrap_or_else(Self::default_clone_base)
     }
 
+    /// Platform Downloads folder / QuickGitRust (created on demand).
+    /// Windows: %USERPROFILE%\Downloads\QuickGitRust
+    /// Linux:   ~/Downloads/QuickGitRust
+    pub fn downloads_dir() -> PathBuf {
+        let base = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("QuickGitRust");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    /// Full path for an in-app download with the given file name.
+    pub fn download_path(file_name: &str) -> PathBuf {
+        let name = PathBuf::from(file_name)
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_else(|| file_name.into());
+        Self::downloads_dir().join(name)
+    }
+
     pub fn path() -> PathBuf {
         Self::config_dir().join("prefs.json")
     }

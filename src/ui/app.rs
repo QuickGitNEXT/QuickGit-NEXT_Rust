@@ -3545,16 +3545,12 @@ impl QuickGitApp {
                 self.app_log.clear();
             }
             if ui.button("Download log…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Save app log")
-                    .set_file_name("quickgit-rust.log")
-                    .save_file()
-                {
-                    let body = self.app_log.join("\n");
-                    match std::fs::write(&path, body) {
-                        Ok(()) => self.set_status(format!("Log saved to {}", path.display())),
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                let path = Prefs::download_path("quickgit-rust.log");
+                let body = self.app_log.join("
+");
+                match std::fs::write(&path, body) {
+                    Ok(()) => self.set_status(format!("Log saved to {}", path.display())),
+                    Err(e) => self.set_error(e.to_string()),
                 }
             }
             ui.label(format!("{} lines", self.app_log.len()));
@@ -4543,18 +4539,14 @@ impl QuickGitApp {
                         }
                         if ui.small_button("Download source (zip)").clicked() {
                             if let Some(url) = &r.zipball_url {
-                                if let Some(dest) = rfd::FileDialog::new()
-                                    .set_file_name(format!("{}.zip", r.tag_name))
-                                    .save_file()
-                                {
-                                    if let Some(client) = self.github_client() {
-                                        match client.download_url_to_file(url, &dest) {
-                                            Ok(()) => self.set_status(format!(
-                                                "Downloaded {}",
-                                                dest.display()
-                                            )),
-                                            Err(e) => self.set_error(e.to_string()),
-                                        }
+                                let dest = Prefs::download_path(&format!("{}.zip", r.tag_name));
+                                if let Some(client) = self.github_client() {
+                                    match client.download_url_to_file(url, &dest) {
+                                        Ok(()) => self.set_status(format!(
+                                            "Downloaded {}",
+                                            dest.display()
+                                        )),
+                                        Err(e) => self.set_error(e.to_string()),
                                     }
                                 }
                             } else {
@@ -4563,18 +4555,15 @@ impl QuickGitApp {
                         }
                         if ui.small_button("Download source (tar)").clicked() {
                             if let Some(url) = &r.tarball_url {
-                                if let Some(dest) = rfd::FileDialog::new()
-                                    .set_file_name(format!("{}.tar.gz", r.tag_name))
-                                    .save_file()
-                                {
-                                    if let Some(client) = self.github_client() {
-                                        match client.download_url_to_file(url, &dest) {
-                                            Ok(()) => self.set_status(format!(
-                                                "Downloaded {}",
-                                                dest.display()
-                                            )),
-                                            Err(e) => self.set_error(e.to_string()),
-                                        }
+                                let dest =
+                                    Prefs::download_path(&format!("{}.tar.gz", r.tag_name));
+                                if let Some(client) = self.github_client() {
+                                    match client.download_url_to_file(url, &dest) {
+                                        Ok(()) => self.set_status(format!(
+                                            "Downloaded {}",
+                                            dest.display()
+                                        )),
+                                        Err(e) => self.set_error(e.to_string()),
                                     }
                                 }
                             }
@@ -4588,26 +4577,21 @@ impl QuickGitApp {
                                     let size = a.size.unwrap_or(0);
                                     ui.monospace(format!("{} ({size} bytes)", a.name));
                                     if ui.small_button("Download").clicked() {
-                                        if let Some(dest) = rfd::FileDialog::new()
-                                            .set_file_name(&a.name)
-                                            .save_file()
-                                        {
-                                            let (Some(o), Some(n), Some(client)) = (
-                                                self.gh_owner.clone(),
-                                                self.gh_name.clone(),
-                                                self.github_client(),
-                                            ) else {
-                                                self.set_error("Login required.");
-                                                return;
-                                            };
-                                            match client.download_release_asset(&o, &n, a.id, &dest)
-                                            {
-                                                Ok(()) => self.set_status(format!(
-                                                    "Downloaded {}",
-                                                    dest.display()
-                                                )),
-                                                Err(e) => self.set_error(e.to_string()),
-                                            }
+                                        let dest = Prefs::download_path(&a.name);
+                                        let (Some(o), Some(n), Some(client)) = (
+                                            self.gh_owner.clone(),
+                                            self.gh_name.clone(),
+                                            self.github_client(),
+                                        ) else {
+                                            self.set_error("Login required.");
+                                            return;
+                                        };
+                                        match client.download_release_asset(&o, &n, a.id, &dest) {
+                                            Ok(()) => self.set_status(format!(
+                                                "Downloaded {}",
+                                                dest.display()
+                                            )),
+                                            Err(e) => self.set_error(e.to_string()),
                                         }
                                     }
                                     if let Some(url) = &a.browser_download_url {
