@@ -148,10 +148,9 @@ mod tests {
 
     #[test]
     fn existing_preferences_default_to_rust_mode() {
-        let prefs: Prefs = serde_json::from_str(
-            r#"{"recent_repos":[],"dark":true,"default_clone_dir":null}"#,
-        )
-        .expect("legacy preferences should deserialize");
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"recent_repos":[],"dark":true,"default_clone_dir":null}"#)
+                .expect("legacy preferences should deserialize");
 
         assert!(!prefs.chromebook_mode);
     }
@@ -163,7 +162,8 @@ mod tests {
             ..Prefs::default()
         };
         let encoded = serde_json::to_string(&prefs).expect("preferences should serialize");
-        let decoded: Prefs = serde_json::from_str(&encoded).expect("preferences should deserialize");
+        let decoded: Prefs =
+            serde_json::from_str(&encoded).expect("preferences should deserialize");
 
         assert!(decoded.chromebook_mode);
     }

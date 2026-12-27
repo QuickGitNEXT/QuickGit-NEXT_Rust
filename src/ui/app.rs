@@ -2153,23 +2153,15 @@ impl QuickGitApp {
 impl QuickGitApp {
     /// Chromebook-style browser chrome inspired by QuickGitNEXT's DesktopChromebookShell.
     /// The same Panel values and feature methods are shared with Rust Mode.
-    fn ui_chromebook_toolbar(
-        &mut self,
-        ui: &mut egui::Ui,
-        dark: bool,
-        accent: egui::Color32,
-    ) {
+    fn ui_chromebook_toolbar(&mut self, ui: &mut egui::Ui, dark: bool, accent: egui::Color32) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(egui::RichText::new("QuickGit").strong().color(accent));
 
             // Browser-style repository tabs. Keep indices rather than references so tabs
             // can be activated or closed after the scroll area's immutable iteration ends.
-            let tab_names: Vec<String> = self
-                .open_tabs
-                .iter()
-                .map(|tab| tab.name.clone())
-                .collect();
+            let tab_names: Vec<String> =
+                self.open_tabs.iter().map(|tab| tab.name.clone()).collect();
             let active = self.active_tab;
             let mut activate = None;
             let mut close_idx = None;
@@ -2216,10 +2208,7 @@ impl QuickGitApp {
                                             title
                                         };
                                         if ui
-                                            .add(
-                                                egui::Label::new(title)
-                                                    .sense(egui::Sense::click()),
-                                            )
+                                            .add(egui::Label::new(title).sense(egui::Sense::click()))
                                             .clicked()
                                         {
                                             activate = Some(index);
@@ -2469,10 +2458,7 @@ impl eframe::App for QuickGitApp {
                         );
                         ui.add_space(6.0);
                         if ui
-                            .add(
-                                egui::Button::new("Open…")
-                                    .min_size(egui::vec2(0.0_f32, 28.0_f32)),
-                            )
+                            .add(egui::Button::new("Open…").min_size(egui::vec2(0.0_f32, 28.0_f32)))
                             .clicked()
                         {
                             self.open_folder_dialog();
@@ -2693,7 +2679,7 @@ impl eframe::App for QuickGitApp {
         }
 
         if !self.prefs.chromebook_mode {
-        egui::SidePanel::left("nav")
+            egui::SidePanel::left("nav")
             .resizable(true)
             .default_width(200.0_f32)
             .min_width(160.0_f32)
@@ -4365,7 +4351,10 @@ impl QuickGitApp {
         ui.label("Layout");
         ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.prefs.chromebook_mode, "Rust Mode").clicked() {
+            if ui
+                .selectable_label(!self.prefs.chromebook_mode, "Rust Mode")
+                .clicked()
+            {
                 self.prefs.chromebook_mode = false;
                 if let Err(error) = self.prefs.save() {
                     self.set_error(format!("Could not save UI mode: {error}"));
@@ -4373,7 +4362,10 @@ impl QuickGitApp {
                     self.set_status("Rust Mode enabled.");
                 }
             }
-            if ui.selectable_label(self.prefs.chromebook_mode, "Chromebook Mode").clicked() {
+            if ui
+                .selectable_label(self.prefs.chromebook_mode, "Chromebook Mode")
+                .clicked()
+            {
                 self.prefs.chromebook_mode = true;
                 if let Err(error) = self.prefs.save() {
                     self.set_error(format!("Could not save UI mode: {error}"));
