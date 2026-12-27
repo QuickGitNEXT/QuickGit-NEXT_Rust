@@ -202,7 +202,10 @@ pub fn paint_chrome_icon(
         ChromeIcon::Wiki => {
             let book = egui::Rect::from_center_size(c, egui::vec2(r * 1.38_f32, r * 1.15_f32));
             painter.rect_stroke(book, egui::Rounding::same(2.0_f32), stroke);
-            painter.line_segment([egui::pos2(c.x, book.top()), egui::pos2(c.x, book.bottom())], stroke);
+            painter.line_segment(
+                [egui::pos2(c.x, book.top()), egui::pos2(c.x, book.bottom())],
+                stroke,
+            );
         }
         ChromeIcon::Settings => {
             painter.circle_stroke(c, r * 0.45_f32, stroke);
