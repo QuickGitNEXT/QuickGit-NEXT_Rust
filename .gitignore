@@ -4,3 +4,7 @@ Cargo.lock
 .idea/
 .vscode/
 *.swp
+
+# Bundled git-lfs binaries (fetched in CI)
+packaging/vendor/git-lfs/git-lfs
+packaging/vendor/git-lfs/git-lfs.exe

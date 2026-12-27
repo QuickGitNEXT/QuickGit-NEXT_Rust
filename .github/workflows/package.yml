@@ -98,6 +98,12 @@ jobs:
       - name: Install cargo-deb
         run: cargo install cargo-deb --locked --force
 
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
+
       - name: Build Debian package
         run: |
           mkdir -p dist
@@ -139,6 +145,12 @@ jobs:
 
       - name: Install cargo-generate-rpm
         run: cargo install cargo-generate-rpm --locked --force
+
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
 
       - name: Build release binary
         run: cargo build --release
@@ -184,6 +196,12 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release
+
+      - name: Fetch bundled git-lfs (linux)
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh linux
+          ls -la packaging/vendor/git-lfs/
 
       - name: Build AppImage
         env:
@@ -243,6 +261,15 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release
+
+      - name: Fetch bundled git-lfs (windows)
+        shell: bash
+        run: |
+          chmod +x scripts/fetch-git-lfs.sh
+          ./scripts/fetch-git-lfs.sh windows
+          ls -la packaging/vendor/git-lfs/
+          # cargo-wix / WiX expect the exe under packaging/vendor for Source=
+          test -f packaging/vendor/git-lfs/git-lfs.exe
 
       - name: Build MSI
         shell: bash

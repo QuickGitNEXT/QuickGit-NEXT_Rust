@@ -1632,6 +1632,7 @@ impl QuickGitApp {
     }
 }
 
+
 fn repo_name_from_url(url: &str) -> Option<String> {
     let u = url.trim().trim_end_matches('/');
     let u = u.strip_suffix(".git").unwrap_or(u);
@@ -2946,6 +2947,7 @@ impl QuickGitApp {
         });
     }
 
+
     /// Resolve clone destination: explicit path, else default base + repo name from URL.
     fn resolve_clone_dest(&self) -> PathBuf {
         let dest = self.clone_dest.trim();
@@ -3110,7 +3112,7 @@ impl QuickGitApp {
             if !lfs_available() {
                 ui.colored_label(
                     egui::Color32::from_rgb(200, 140, 80),
-                    "git-lfs not found on PATH. Install from https://git-lfs.com then restart the app.",
+                    "Git LFS not found. Official packages ship a bundled git-lfs — reinstall QuickGitRust, or install system git-lfs from https://git-lfs.com and restart.",
                 );
             } else {
                 ui.colored_label(

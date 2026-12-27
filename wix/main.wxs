@@ -68,6 +68,17 @@
                   Vital='yes'
                   Checksum='yes' />
           </Component>
+          <!-- Bundled git-lfs; INSTALLDIR is on PATH so `git lfs` finds git-lfs.exe -->
+          <Component Id='GitLfsExe'
+                     Guid='F6A7B8C9-D0E1-2345-F012-456789012345'
+                     Win64='yes'>
+            <File Id='GitLfsExeFile'
+                  Name='git-lfs.exe'
+                  Source='packaging\vendor\git-lfs\git-lfs.exe'
+                  KeyPath='yes'
+                  Vital='yes'
+                  Checksum='yes' />
+          </Component>
           <Component Id='MachinePath'
                      Guid='E5F6A7B8-C9D0-1234-EF01-345678901234'
                      Win64='yes'>
@@ -139,6 +150,7 @@
   <Fragment>
     <ComponentGroup Id='ProductComponents'>
       <ComponentRef Id='MainExecutable' />
+      <ComponentRef Id='GitLfsExe' />
       <ComponentRef Id='MachinePath' />
       <ComponentRef Id='StartMenuShortcut' />
       <ComponentRef Id='DesktopShortcut' />

@@ -58,6 +58,7 @@ priority = "optional"
 depends = "$auto"
 assets = [
   ["target/release/quickgit-rust", "usr/bin/", "755"],
+  ["packaging/vendor/git-lfs/git-lfs", "usr/lib/quickgit-rust/bin/", "755"],
   ["README.md", "usr/share/doc/quickgit-rust/README.md", "644"],
   ["LICENSE", "usr/share/doc/quickgit-rust/LICENSE", "644"],
   ["packaging/quickgit-rust.desktop", "usr/share/applications/", "644"],
@@ -77,6 +78,7 @@ summary = "QuickGitRust — native graphical Git client"
 auto-req = "no"
 assets = [
   { source = "target/release/quickgit-rust", dest = "/usr/bin/quickgit-rust", mode = "755" },
+  { source = "packaging/vendor/git-lfs/git-lfs", dest = "/usr/lib/quickgit-rust/bin/git-lfs", mode = "755" },
   { source = "README.md", dest = "/usr/share/doc/quickgit-rust/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/doc/quickgit-rust/LICENSE", mode = "644" },
   { source = "packaging/quickgit-rust.desktop", dest = "/usr/share/applications/quickgit-rust.desktop", mode = "644" },

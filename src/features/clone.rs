@@ -74,23 +74,20 @@ impl CloneService {
         });
         let mut fo = FetchOptions::new();
         fo.remote_callbacks(cbs);
-        RepoBuilder::new()
-            .fetch_options(fo)
-            .clone(url, dest)
-            .map_err(|e| {
-                let msg = e.message().to_string();
-                if msg.to_lowercase().contains("denied")
-                    || msg.to_lowercase().contains("permission")
-                    || msg.to_lowercase().contains("access")
-                {
-                    RepoError::Msg(format!(
-                        "clone failed (permission): {msg} — destination {}",
-                        dest.display()
-                    ))
-                } else {
-                    RepoError::Git(e)
-                }
-            })?;
+        RepoBuilder::new().fetch_options(fo).clone(url, dest).map_err(|e| {
+            let msg = e.message().to_string();
+            if msg.to_lowercase().contains("denied")
+                || msg.to_lowercase().contains("permission")
+                || msg.to_lowercase().contains("access")
+            {
+                RepoError::Msg(format!(
+                    "clone failed (permission): {msg} — destination {}",
+                    dest.display()
+                ))
+            } else {
+                RepoError::Git(e)
+            }
+        })?;
         Ok(())
     }
 }

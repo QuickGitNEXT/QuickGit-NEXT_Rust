@@ -22,6 +22,13 @@ APPDIR="$WORKDIR/${APP}.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m755 "$BIN" "$APPDIR/usr/bin/quickgit-rust"
+# Bundled git-lfs (fetched by CI via scripts/fetch-git-lfs.sh)
+LFS_BIN="$ROOT/packaging/vendor/git-lfs/git-lfs"
+if [[ -f "$LFS_BIN" ]]; then
+  install -m755 "$LFS_BIN" "$APPDIR/usr/bin/git-lfs"
+else
+  echo "warning: $LFS_BIN missing — AppImage will need system git-lfs" >&2
+fi
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/usr/share/applications/quickgit-rust.desktop"
 cp "$ROOT/packaging/quickgit-rust.desktop" "$APPDIR/quickgit-rust.desktop"
 
@@ -41,6 +48,8 @@ fi
 cat > "$APPDIR/AppRun" << 'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+# Prefer bundled git-lfs for `git lfs` subcommands
+export PATH="$HERE/usr/bin:${PATH}"
 exec "$HERE/usr/bin/quickgit-rust" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
