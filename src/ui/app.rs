@@ -150,9 +150,19 @@ struct LfsJob {
     rx: Receiver<Option<Result<String, String>>>,
 }
 
+/// Network git op (push / pull / fetch) running off the UI thread.
+/// Without this, Windows freezes the window for the whole network round-trip.
+struct GitNetJob {
+    label: String,
+    refresh: bool,
+    rx: Receiver<Result<String, String>>,
+}
+
 struct QuickGitApp {
     /// Git LFS work running on a worker thread; at most one at a time.
     lfs_job: Option<LfsJob>,
+    /// Push / pull / fetch running off the UI thread (keeps Windows responsive).
+    git_net_job: Option<GitNetJob>,
     prefs: Prefs,
     panel: Panel,
     repo: Option<OpenRepo>,
@@ -392,6 +402,7 @@ impl Default for QuickGitApp {
             browse_loaded: false,
             lfs_track_pattern: String::new(),
             lfs_job: None,
+            git_net_job: None,
             theme_applied_dark: None,
         };
         // Always seed a writable clone base (never process CWD / Program Files).
@@ -1133,6 +1144,61 @@ impl QuickGitApp {
         }
     }
 
+    /// Run a network git op (push/pull/fetch) on a worker thread so the UI
+    /// does not freeze on Windows during the network round-trip.
+    fn start_git_net_job(
+        &mut self,
+        ctx: &egui::Context,
+        label: impl Into<String>,
+        refresh: bool,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        if self.git_net_job.is_some() {
+            self.set_error("Another network git operation is already running.");
+            return;
+        }
+        // Also avoid overlapping with an LFS job that mutates the worktree.
+        if self.lfs_job.is_some() {
+            self.set_error("Wait for the Git LFS task to finish first.");
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let label = label.into();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+        self.git_net_job = Some(GitNetJob { label, refresh, rx });
+        self.status_msg = format!("{}…", self.git_net_job.as_ref().unwrap().label);
+    }
+
+    fn poll_git_net_job(&mut self) {
+        let Some(job) = self.git_net_job.as_ref() else {
+            return;
+        };
+        let refresh = job.refresh;
+        let result = match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => {
+                Err("Network git task stopped unexpectedly".into())
+            }
+        };
+        self.git_net_job = None;
+        match result {
+            Ok(msg) => {
+                self.set_status(msg);
+                if refresh {
+                    self.refresh_after_worktree_change();
+                    self.refresh_remotes();
+                    self.refresh_log();
+                }
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
     fn poll_watched_run(&mut self, ctx: &egui::Context) {
         // Apply any finished background poll first (non-blocking).
         if let Some(rx) = self.bg_rx.as_ref() {
@@ -1423,7 +1489,7 @@ impl QuickGitApp {
         }
     }
 
-    fn wiki_save_page(&mut self) {
+    fn wiki_save_page(&mut self, ctx: &egui::Context) {
         let (Some(dir), Some(name)) = (self.wiki_dir.clone(), self.wiki_current.clone()) else {
             self.set_error("No wiki page open.");
             return;
@@ -1434,7 +1500,7 @@ impl QuickGitApp {
             return;
         }
         self.wiki_dirty = false;
-        // stage + commit in wiki repo
+        // stage + commit in wiki repo (local, fast); push on a worker thread.
         match OpenRepo::open(&dir) {
             Ok(repo) => {
                 let _ = CommitService::stage_paths(&repo, &[name.as_str()]);
@@ -1455,15 +1521,17 @@ impl QuickGitApp {
                     email_o.as_deref(),
                 ) {
                     Ok(id) => {
-                        let token = self.token_opt();
-                        match RemoteService::push(&repo, "origin", token) {
-                            Ok(()) => {
-                                self.set_status(format!("Wiki page saved, committed {id}, pushed."))
-                            }
-                            Err(e) => self.set_status(format!(
-                                "Wiki saved & committed {id}, push failed: {e}"
-                            )),
-                        }
+                        let token = self.token_opt().map(|s| s.to_string());
+                        self.start_git_net_job(
+                            ctx,
+                            format!("Pushing wiki ({id})"),
+                            false,
+                            move || {
+                                RemoteService::push(&repo, "origin", token.as_deref())
+                                    .map_err(|e| e.to_string())?;
+                                Ok(format!("Wiki page saved, committed {id}, pushed."))
+                            },
+                        );
                     }
                     Err(e) => self.set_status(format!("Wiki file saved; commit failed: {e}")),
                 }
@@ -2088,6 +2156,11 @@ impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
+        self.poll_git_net_job();
+        // Keep painting while a network git op runs so the spinner stays live on Windows.
+        if self.git_net_job.is_some() || self.lfs_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
 
         let dark = self.prefs.dark;
         if self.theme_applied_dark != Some(dark) {
@@ -3295,12 +3368,20 @@ impl QuickGitApp {
             .unwrap_or_else(|| "origin".into());
         let token = self.token_opt().map(|s| s.to_string());
 
-        // Sync actions
-        // Disabled while an LFS task runs, so two commands never share the worktree.
+        // Sync actions — push/pull/fetch run on a worker thread (Windows must not block UI).
+        // Disabled while LFS or another network git job is in flight.
+        let net_busy = self.git_net_job.is_some();
         let idle = self
             .lfs_job
             .as_ref()
-            .map_or(true, |j| j.label == LFS_CHECKING);
+            .map_or(true, |j| j.label == LFS_CHECKING)
+            && !net_busy;
+        if let Some(job) = &self.git_net_job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(&job.label);
+            });
+        }
         ui.add_enabled_ui(idle, |ui| {
             ui.horizontal(|ui| {
                 if ui
@@ -3308,58 +3389,63 @@ impl QuickGitApp {
                     .on_hover_text(format!("git pull ({remote_name})"))
                     .clicked()
                 {
-                    match RemoteService::pull(&repo, &remote_name, token.as_deref()) {
-                        Ok(msg) => {
-                            // Best-effort LFS pull after content merge
-                            let lfs_note = if lfs_available() {
-                                match lfs_pull(&repo) {
-                                    Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
-                                    Ok(_) => " · LFS: up to date".into(),
-                                    Err(e) => format!(" · LFS: {e}"),
-                                }
-                            } else {
-                                String::new()
-                            };
-                            self.set_status(format!("{msg}{lfs_note}"));
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                    let repo = repo.clone();
+                    let remote_name = remote_name.clone();
+                    let token = token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, format!("Pulling from {remote_name}"), true, move || {
+                        let msg = RemoteService::pull(&repo, &remote_name, token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let lfs_note = if lfs_available() {
+                            match lfs_pull(&repo) {
+                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                Ok(_) => " · LFS: up to date".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        Ok(format!("{msg}{lfs_note}"))
+                    });
                 }
                 if ui
                     .button("⬆ Push")
                     .on_hover_text(format!("git push ({remote_name})"))
                     .clicked()
                 {
-                    match RemoteService::push(&repo, &remote_name, token.as_deref()) {
-                        Ok(()) => {
-                            let lfs_note = if lfs_available() {
-                                match lfs_push(&repo, &remote_name) {
-                                    Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
-                                    Ok(_) => " · LFS: ok".into(),
-                                    Err(e) => format!(" · LFS: {e}"),
-                                }
-                            } else {
-                                String::new()
-                            };
-                            self.set_status(format!("Pushed to {remote_name}.{lfs_note}"));
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                    let repo = repo.clone();
+                    let remote_name = remote_name.clone();
+                    let token = token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, format!("Pushing to {remote_name}"), true, move || {
+                        RemoteService::push(&repo, &remote_name, token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let lfs_note = if lfs_available() {
+                            match lfs_push(&repo, &remote_name) {
+                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                Ok(_) => " · LFS: ok".into(),
+                                Err(e) => format!(" · LFS: {e}"),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        Ok(format!("Pushed to {remote_name}.{lfs_note}"))
+                    });
                 }
                 if ui
                     .button("Fetch")
                     .on_hover_text(format!("git fetch ({remote_name})"))
                     .clicked()
                 {
-                    match RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref()) {
-                        Ok(()) => {
-                            self.set_status(format!("Fetched {remote_name}."));
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                    let repo = repo.clone();
+                    let remote_name = remote_name.clone();
+                    let token = token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, format!("Fetching {remote_name}"), true, move || {
+                        RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        Ok(format!("Fetched {remote_name}."))
+                    });
                 }
                 ui.separator();
                 if ui
@@ -3369,8 +3455,17 @@ impl QuickGitApp {
                     )
                     .clicked()
                 {
-                    match RemoteService::pull_force(&repo, &remote_name, token.as_deref()) {
-                        Ok(msg) => {
+                    let repo = repo.clone();
+                    let remote_name = remote_name.clone();
+                    let token = token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(
+                        &ctx,
+                        format!("Force-pulling {remote_name}"),
+                        true,
+                        move || {
+                            let msg = RemoteService::pull_force(&repo, &remote_name, token.as_deref())
+                                .map_err(|e| e.to_string())?;
                             let lfs_note = if lfs_available() {
                                 match lfs_pull(&repo) {
                                     Ok(_) => " · LFS pulled".into(),
@@ -3379,19 +3474,26 @@ impl QuickGitApp {
                             } else {
                                 String::new()
                             };
-                            self.set_status(format!("{msg}{lfs_note}"));
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                            Ok(format!("{msg}{lfs_note}"))
+                        },
+                    );
                 }
                 if ui
                     .button("Force push")
                     .on_hover_text("Force-push current branch (overwrites remote history)")
                     .clicked()
                 {
-                    match RemoteService::push_force(&repo, &remote_name, token.as_deref()) {
-                        Ok(()) => {
+                    let repo = repo.clone();
+                    let remote_name = remote_name.clone();
+                    let token = token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(
+                        &ctx,
+                        format!("Force-pushing to {remote_name}"),
+                        true,
+                        move || {
+                            RemoteService::push_force(&repo, &remote_name, token.as_deref())
+                                .map_err(|e| e.to_string())?;
                             let lfs_note = if lfs_available() {
                                 match lfs_push(&repo, &remote_name) {
                                     Ok(_) => " · LFS pushed".into(),
@@ -3400,12 +3502,11 @@ impl QuickGitApp {
                             } else {
                                 String::new()
                             };
-                            self.set_status(format!("Force-pushed to {remote_name}.{lfs_note}"));
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                            Ok(format!("Force-pushed to {remote_name}.{lfs_note}"))
+                        },
+                    );
                 }
+                ui.separator();
                 ui.separator();
                 if ui.button("Refresh").clicked() {
                     self.refresh_after_worktree_change();
@@ -3852,93 +3953,133 @@ impl QuickGitApp {
         ui.add_space(8.0);
         ui.separator();
 
+        if let Some(job) = &self.git_net_job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(&job.label);
+            });
+            ui.add_space(6.0);
+        }
+
         if self.remotes.is_empty() {
             ui.label("(no remotes configured yet)");
             return;
         }
+        let net_busy = self.git_net_job.is_some() || self.lfs_job.is_some();
         for r in self.remotes.clone() {
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.strong(&r.name);
                     ui.label(&r.url);
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Fetch").clicked() {
-                        match RemoteService::fetch_with_token(&repo, &r.name, token.as_deref()) {
-                            Ok(()) => {
-                                self.status_msg = format!("Fetched {}", r.name);
-                                self.refresh_remotes();
-                                self.refresh_status();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
+                ui.add_enabled_ui(!net_busy, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Fetch").clicked() {
+                            let repo = repo.clone();
+                            let name = r.name.clone();
+                            let token = token.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_git_net_job(
+                                &ctx,
+                                format!("Fetching {}", name),
+                                true,
+                                move || {
+                                    RemoteService::fetch_with_token(&repo, &name, token.as_deref())
+                                        .map_err(|e| e.to_string())?;
+                                    Ok(format!("Fetched {name}"))
+                                },
+                            );
                         }
-                    }
-                    if ui
-                        .button("Pull")
-                        .on_hover_text("Fetch and merge from this remote into the current branch")
-                        .clicked()
-                    {
-                        match RemoteService::pull(&repo, &r.name, token.as_deref()) {
-                            Ok(msg) => {
-                                self.set_status(msg);
-                                self.refresh_remotes();
-                                self.refresh_status();
-                                self.refresh_log();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
+                        if ui
+                            .button("Pull")
+                            .on_hover_text(
+                                "Fetch and merge from this remote into the current branch",
+                            )
+                            .clicked()
+                        {
+                            let repo = repo.clone();
+                            let name = r.name.clone();
+                            let token = token.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_git_net_job(
+                                &ctx,
+                                format!("Pulling from {}", name),
+                                true,
+                                move || {
+                                    RemoteService::pull(&repo, &name, token.as_deref())
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
                         }
-                    }
-                    if ui.button("Push").clicked() {
-                        match RemoteService::push(&repo, &r.name, token.as_deref()) {
-                            Ok(()) => {
-                                self.set_status(format!("Pushed to {}", r.name));
-                                self.refresh_remotes();
-                                self.refresh_status();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
+                        if ui.button("Push").clicked() {
+                            let repo = repo.clone();
+                            let name = r.name.clone();
+                            let token = token.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_git_net_job(
+                                &ctx,
+                                format!("Pushing to {}", name),
+                                true,
+                                move || {
+                                    RemoteService::push(&repo, &name, token.as_deref())
+                                        .map_err(|e| e.to_string())?;
+                                    Ok(format!("Pushed to {name}"))
+                                },
+                            );
                         }
-                    }
-                    if ui
-                        .button("Force pull")
-                        .on_hover_text("Hard-reset branch to upstream")
-                        .clicked()
-                    {
-                        match RemoteService::pull_force(&repo, &r.name, token.as_deref()) {
-                            Ok(msg) => {
-                                self.set_status(msg);
-                                self.refresh_remotes();
-                                self.refresh_status();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
+                        if ui
+                            .button("Force pull")
+                            .on_hover_text("Hard-reset branch to upstream")
+                            .clicked()
+                        {
+                            let repo = repo.clone();
+                            let name = r.name.clone();
+                            let token = token.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_git_net_job(
+                                &ctx,
+                                format!("Force-pulling {}", name),
+                                true,
+                                move || {
+                                    RemoteService::pull_force(&repo, &name, token.as_deref())
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
                         }
-                    }
-                    if ui
-                        .button("Force push")
-                        .on_hover_text("Overwrite remote branch")
-                        .clicked()
-                    {
-                        match RemoteService::push_force(&repo, &r.name, token.as_deref()) {
-                            Ok(()) => {
-                                self.set_status(format!("Force-pushed to {}", r.name));
-                                self.refresh_remotes();
-                                self.refresh_status();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
+                        if ui
+                            .button("Force push")
+                            .on_hover_text("Overwrite remote branch")
+                            .clicked()
+                        {
+                            let repo = repo.clone();
+                            let name = r.name.clone();
+                            let token = token.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_git_net_job(
+                                &ctx,
+                                format!("Force-pushing to {}", name),
+                                true,
+                                move || {
+                                    RemoteService::push_force(&repo, &name, token.as_deref())
+                                        .map_err(|e| e.to_string())?;
+                                    Ok(format!("Force-pushed to {name}"))
+                                },
+                            );
                         }
-                    }
-                    if ui
-                        .small_button("Remove")
-                        .on_hover_text("Delete this remote from the local repo")
-                        .clicked()
-                    {
-                        match RemoteService::remove(&repo, &r.name) {
-                            Ok(()) => {
-                                self.set_status(format!("Removed remote {}", r.name));
-                                self.refresh_remotes();
+                        if ui
+                            .small_button("Remove")
+                            .on_hover_text("Delete this remote from the local repo")
+                            .clicked()
+                        {
+                            match RemoteService::remove(&repo, &r.name) {
+                                Ok(()) => {
+                                    self.set_status(format!("Removed remote {}", r.name));
+                                    self.refresh_remotes();
+                                }
+                                Err(e) => self.set_error(e.to_string()),
                             }
-                            Err(e) => self.set_error(e.to_string()),
                         }
-                    }
+                    });
                 });
             });
             ui.add_space(4.0);
@@ -5419,7 +5560,7 @@ impl QuickGitApp {
                     )
                     .clicked()
                 {
-                    self.wiki_save_page();
+                    self.wiki_save_page(ui.ctx());
                 }
             });
             egui::ScrollArea::both()
