@@ -1181,9 +1181,7 @@ impl QuickGitApp {
         let result = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(result) => result,
-            Err(TryRecvError::Disconnected) => {
-                Err("Network git task stopped unexpectedly".into())
-            }
+            Err(TryRecvError::Disconnected) => Err("Network git task stopped unexpectedly".into()),
         };
         self.git_net_job = None;
         match result {
