@@ -2325,10 +2325,7 @@ impl QuickGitApp {
                                                     let btn = ui.add(
                                                         egui::Button::selectable(
                                                             self.panel == panel,
-                                                            egui::RichText::new(
-                                                                label,
-                                                            )
-                                                            .nowrap(),
+                                                            egui::RichText::new(label,).nowrap(),
                                                         )
                                                         .wrap(false),
                                                     );
@@ -2355,10 +2352,7 @@ impl QuickGitApp {
                                                     let btn = ui.add(
                                                         egui::Button::selectable(
                                                             self.panel == panel,
-                                                            egui::RichText::new(
-                                                                label,
-                                                            )
-                                                            .nowrap(),
+                                                            egui::RichText::new(label,).nowrap(),
                                                         )
                                                         .wrap(false),
                                                     );
