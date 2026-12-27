@@ -3202,124 +3202,135 @@ impl QuickGitApp {
                 ui.label(format!("Upstream: {u}"));
             }
             ui.separator();
-            let entries = st.entries.clone();
-            egui::ScrollArea::vertical()
-                .max_height(280.0_f32)
-                .show(ui, |ui| {
-                    if entries.is_empty() {
-                        ui.label("Working tree clean.");
-                    } else {
-                        for e in &entries {
-                            ui.horizontal(|ui| {
-                                ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                                if ui.small_button("Stage").clicked() {
-                                    match CommitService::stage_paths(&repo, &[&e.path]) {
-                                        Ok(()) => {
-                                            self.status_msg = format!("Staged {}", e.path);
-                                            self.refresh_after_worktree_change();
-                                        }
-                                        Err(err) => self.error_msg = err.to_string(),
-                                    }
-                                }
-                                if ui.small_button("Unstage").clicked() {
-                                    match CommitService::unstage_paths(&repo, &[&e.path]) {
-                                        Ok(()) => {
-                                            self.status_msg = format!("Unstaged {}", e.path);
-                                            self.refresh_after_worktree_change();
-                                        }
-                                        Err(err) => self.error_msg = err.to_string(),
-                                    }
-                                }
-                            });
-                        }
+        }
+
+        // Draw commit controls first in a bottom-up layout so they stay on-screen;
+        // the file list fills whatever space remains above.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            // --- bottom: stash summary + commit ---
+            if !self.stashes.is_empty() {
+                ui.collapsing(format!("Stashes ({})", self.stashes.len()), |ui| {
+                    for s in &self.stashes {
+                        ui.label(s);
                     }
                 });
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Stage all").clicked() {
-                match CommitService::stage_all(&repo) {
-                    Ok(()) => {
-                        self.status_msg = "Staged all.".into();
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e.to_string(),
-                }
             }
-            if ui.button("Unstage all").clicked() {
-                match CommitService::unstage_all(&repo) {
-                    Ok(()) => {
-                        self.status_msg = "Unstaged all.".into();
-                        self.refresh_after_worktree_change();
+            ui.horizontal(|ui| {
+                if ui.button("Commit").clicked() {
+                    let (pref_name, pref_email) = self.prefs.git_identity();
+                    let name_owned = pref_name
+                        .map(|s| s.to_string())
+                        .or_else(|| self.prefs.github_username.clone());
+                    let email_owned = pref_email.map(|s| s.to_string()).or_else(|| {
+                        self.prefs
+                            .github_username
+                            .as_ref()
+                            .map(|u| format!("{u}@users.noreply.github.com"))
+                    });
+                    match CommitService::commit(
+                        &repo,
+                        &self.commit_message,
+                        name_owned.as_deref(),
+                        email_owned.as_deref(),
+                    ) {
+                        Ok(id) => {
+                            self.status_msg = format!("Committed {id}");
+                            self.commit_message.clear();
+                            self.error_msg.clear();
+                            self.refresh_after_worktree_change();
+                            self.refresh_stash();
+                        }
+                        Err(e) => self.error_msg = e.to_string(),
                     }
-                    Err(e) => self.error_msg = e.to_string(),
                 }
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.label("Commit message");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.commit_message)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
-        if ui.button("Commit").clicked() {
-            let (pref_name, pref_email) = self.prefs.git_identity();
-            let name_owned = pref_name
-                .map(|s| s.to_string())
-                .or_else(|| self.prefs.github_username.clone());
-            let email_owned = pref_email.map(|s| s.to_string()).or_else(|| {
-                self.prefs
-                    .github_username
-                    .as_ref()
-                    .map(|u| format!("{u}@users.noreply.github.com"))
-            });
-            match CommitService::commit(
-                &repo,
-                &self.commit_message,
-                name_owned.as_deref(),
-                email_owned.as_deref(),
-            ) {
-                Ok(id) => {
-                    self.status_msg = format!("Committed {id}");
-                    self.commit_message.clear();
-                    self.error_msg.clear();
-                    self.refresh_after_worktree_change();
+                if ui.button("Stash push").clicked() {
+                    match StashService::push(&repo, Some("QuickGitRust stash")) {
+                        Ok(()) => {
+                            self.set_status("Stash saved.");
+                            self.refresh_stash();
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
+                    }
+                }
+                if ui
+                    .small_button("↻ Stashes")
+                    .on_hover_text("Reload stash list")
+                    .clicked()
+                {
                     self.refresh_stash();
                 }
-                Err(e) => self.error_msg = e.to_string(),
-            }
-        }
-
-        // Stash (merged from former Stash page)
-        ui.add_space(12.0);
-        ui.separator();
-        ui.heading("Stash");
-        ui.horizontal(|ui| {
-            if ui.button("Stash push").clicked() {
-                match StashService::push(&repo, Some("QuickGitRust stash")) {
-                    Ok(()) => {
-                        self.set_status("Stash saved.");
-                        self.refresh_stash();
-                        self.refresh_after_worktree_change();
+            });
+            ui.add(
+                egui::TextEdit::multiline(&mut self.commit_message)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("Commit message");
+            ui.horizontal(|ui| {
+                if ui.button("Stage all").clicked() {
+                    match CommitService::stage_all(&repo) {
+                        Ok(()) => {
+                            self.status_msg = "Staged all.".into();
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.error_msg = e.to_string(),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            if ui.button("↻ Reload stashes").clicked() {
-                self.refresh_stash();
-            }
+                if ui.button("Unstage all").clicked() {
+                    match CommitService::unstage_all(&repo) {
+                        Ok(()) => {
+                            self.status_msg = "Unstaged all.".into();
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.error_msg = e.to_string(),
+                    }
+                }
+            });
+            ui.separator();
+
+            // --- top of remaining region: file list scrolls ---
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                if let Some(st) = &self.status {
+                    let entries = st.entries.clone();
+                    egui::ScrollArea::vertical()
+                        .id_salt("status_file_list")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if entries.is_empty() {
+                                ui.label("Working tree clean.");
+                            } else {
+                                for e in &entries {
+                                    ui.horizontal(|ui| {
+                                        ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                                        if ui.small_button("Stage").clicked() {
+                                            match CommitService::stage_paths(&repo, &[&e.path]) {
+                                                Ok(()) => {
+                                                    self.status_msg = format!("Staged {}", e.path);
+                                                    self.refresh_after_worktree_change();
+                                                }
+                                                Err(err) => self.error_msg = err.to_string(),
+                                            }
+                                        }
+                                        if ui.small_button("Unstage").clicked() {
+                                            match CommitService::unstage_paths(&repo, &[&e.path]) {
+                                                Ok(()) => {
+                                                    self.status_msg =
+                                                        format!("Unstaged {}", e.path);
+                                                    self.refresh_after_worktree_change();
+                                                }
+                                                Err(err) => self.error_msg = err.to_string(),
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                }
+            });
         });
-        if self.stashes.is_empty() {
-            ui.label("(no stashes)");
-        } else {
-            for s in &self.stashes {
-                ui.label(s);
-            }
-        }
     }
+
 
     fn ui_branches(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "Branches", self.prefs.dark);
