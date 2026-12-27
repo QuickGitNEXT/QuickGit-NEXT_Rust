@@ -1632,7 +1632,6 @@ impl QuickGitApp {
     }
 }
 
-
 fn repo_name_from_url(url: &str) -> Option<String> {
     let u = url.trim().trim_end_matches('/');
     let u = u.strip_suffix(".git").unwrap_or(u);
@@ -2947,7 +2946,6 @@ impl QuickGitApp {
         });
     }
 
-
     /// Resolve clone destination: explicit path, else default base + repo name from URL.
     fn resolve_clone_dest(&self) -> PathBuf {
         let dest = self.clone_dest.trim();
@@ -3331,7 +3329,6 @@ impl QuickGitApp {
         });
     }
 
-
     fn ui_branches(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "Branches", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
@@ -3546,8 +3543,10 @@ impl QuickGitApp {
             }
             if ui.button("Download log…").clicked() {
                 let path = Prefs::download_path("quickgit-rust.log");
-                let body = self.app_log.join("
-");
+                let body = self.app_log.join(
+                    "
+",
+                );
                 match std::fs::write(&path, body) {
                     Ok(()) => self.set_status(format!("Log saved to {}", path.display())),
                     Err(e) => self.set_error(e.to_string()),
@@ -4542,10 +4541,8 @@ impl QuickGitApp {
                                 let dest = Prefs::download_path(&format!("{}.zip", r.tag_name));
                                 if let Some(client) = self.github_client() {
                                     match client.download_url_to_file(url, &dest) {
-                                        Ok(()) => self.set_status(format!(
-                                            "Downloaded {}",
-                                            dest.display()
-                                        )),
+                                        Ok(()) => self
+                                            .set_status(format!("Downloaded {}", dest.display())),
                                         Err(e) => self.set_error(e.to_string()),
                                     }
                                 }
@@ -4555,14 +4552,11 @@ impl QuickGitApp {
                         }
                         if ui.small_button("Download source (tar)").clicked() {
                             if let Some(url) = &r.tarball_url {
-                                let dest =
-                                    Prefs::download_path(&format!("{}.tar.gz", r.tag_name));
+                                let dest = Prefs::download_path(&format!("{}.tar.gz", r.tag_name));
                                 if let Some(client) = self.github_client() {
                                     match client.download_url_to_file(url, &dest) {
-                                        Ok(()) => self.set_status(format!(
-                                            "Downloaded {}",
-                                            dest.display()
-                                        )),
+                                        Ok(()) => self
+                                            .set_status(format!("Downloaded {}", dest.display())),
                                         Err(e) => self.set_error(e.to_string()),
                                     }
                                 }
