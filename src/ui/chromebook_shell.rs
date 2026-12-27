@@ -122,7 +122,7 @@ pub fn draw_chromebook_toolbar(
                 draw_menu_items(ui, in_repository, action);
             });
             if menu_resp.clicked() {
-                egui::Popup::toggle_id(ui.ctx(), ui.make_persistent_id("chromebook_nav_popup"));
+                ui.memory_mut(|m| m.toggle_popup(ui.make_persistent_id("chromebook_nav_popup")));
             }
 
             if chrome_icon_button(
