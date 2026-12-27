@@ -4126,7 +4126,6 @@ impl QuickGitApp {
         }
     }
 
-
     /// Icon + color for a GitHub Actions job/step status+conclusion pair.
     fn actions_status_visual(
         status: Option<&str>,
@@ -4159,15 +4158,15 @@ impl QuickGitApp {
         let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40);
         egui::Frame::none()
             .fill(fill)
-            .stroke(egui::Stroke::new(1.0, color))
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+            .stroke(egui::Stroke::new(1.0_f32, color))
+            .rounding(egui::Rounding::same(6.0_f32))
+            .inner_margin(egui::Margin::symmetric(8.0_f32, 3.0_f32))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!("{icon}  {label}"))
                         .color(color)
                         .strong()
-                        .size(12.5),
+                        .size(12.5_f32),
                 );
             });
     }
@@ -4190,27 +4189,31 @@ impl QuickGitApp {
         ui.horizontal(|ui| {
             // Timeline rail + node
             let (rail_rect, _) =
-                ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(18.0_f32, 22.0_f32), egui::Sense::hover());
             let painter = ui.painter();
             let cx = rail_rect.center().x;
             let cy = rail_rect.center().y;
             if !is_last {
                 painter.line_segment(
                     [
-                        egui::pos2(cx, cy + 6.0),
-                        egui::pos2(cx, rail_rect.bottom() + 10.0),
+                        egui::pos2(cx, cy + 6.0_f32),
+                        egui::pos2(cx, rail_rect.bottom() + 10.0_f32),
                     ],
-                    egui::Stroke::new(2.0, rail),
+                    egui::Stroke::new(2.0_f32, rail),
                 );
             }
             if running {
                 // Pulse ring
-                painter.circle_stroke(egui::pos2(cx, cy), 7.0, egui::Stroke::new(2.0, color));
-                painter.circle_filled(egui::pos2(cx, cy), 3.5, color);
+                painter.circle_stroke(
+                    egui::pos2(cx, cy),
+                    7.0_f32,
+                    egui::Stroke::new(2.0_f32, color),
+                );
+                painter.circle_filled(egui::pos2(cx, cy), 3.5_f32, color);
             } else {
-                painter.circle_filled(egui::pos2(cx, cy), 5.0, color);
+                painter.circle_filled(egui::pos2(cx, cy), 5.0_f32, color);
             }
-            ui.add_space(4.0);
+            ui.add_space(4.0_f32);
             ui.label(
                 egui::RichText::new(format!("{icon}  {step_name}"))
                     .color(if running {
@@ -4221,12 +4224,12 @@ impl QuickGitApp {
                         egui::Color32::from_rgb(30, 36, 48)
                     })
                     .strong()
-                    .size(13.0),
+                    .size(13.0_f32),
             );
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(label).size(11.5).color(color));
+            ui.add_space(6.0_f32);
+            ui.label(egui::RichText::new(label).size(11.5_f32).color(color));
         });
-        ui.add_space(2.0);
+        ui.add_space(2.0_f32);
     }
 
     fn ui_actions(&mut self, ui: &mut egui::Ui) {
@@ -4451,7 +4454,7 @@ impl QuickGitApp {
                             ui.label(
                                 egui::RichText::new("Jobs & steps")
                                     .strong()
-                                    .size(14.0),
+                                    .size(14.0_f32),
                             );
                             if self.watched_jobs.is_empty() {
                                 ui.label(
@@ -4481,10 +4484,10 @@ impl QuickGitApp {
                                 };
                                 egui::Frame::none()
                                     .fill(job_bg)
-                                    .rounding(egui::Rounding::same(8.0))
-                                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                                    .rounding(egui::Rounding::same(8.0_f32))
+                                    .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32))
                                     .stroke(egui::Stroke::new(
-                                        1.0,
+                                        1.0_f32,
                                         if dark {
                                             egui::Color32::from_rgb(42, 50, 64)
                                         } else {
@@ -4496,7 +4499,7 @@ impl QuickGitApp {
                                             ui.label(
                                                 egui::RichText::new(&name)
                                                     .strong()
-                                                    .size(14.5),
+                                                    .size(14.5_f32),
                                             );
                                             ui.add_space(8.0);
                                             Self::actions_status_chip(

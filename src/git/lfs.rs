@@ -98,12 +98,8 @@ fn find_git_binary() -> Option<PathBuf> {
                 candidates.push(base.join("Git").join("cmd").join("git.exe"));
                 candidates.push(base.join("Git").join("bin").join("git.exe"));
             }
-            candidates.push(PathBuf::from(
-                r"C:\Program Files\Git\cmd\git.exe",
-            ));
-            candidates.push(PathBuf::from(
-                r"C:\Program Files (x86)\Git\cmd\git.exe",
-            ));
+            candidates.push(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"));
+            candidates.push(PathBuf::from(r"C:\Program Files (x86)\Git\cmd\git.exe"));
         }
         #[cfg(not(windows))]
         {
@@ -169,10 +165,7 @@ fn child_path_env() -> OsString {
         }
     }
     let sep = path_sep();
-    let mut parts: Vec<String> = dirs
-        .into_iter()
-        .map(|d| d.display().to_string())
-        .collect();
+    let mut parts: Vec<String> = dirs.into_iter().map(|d| d.display().to_string()).collect();
     if let Some(cur) = std::env::var_os("PATH") {
         parts.push(cur.to_string_lossy().into_owned());
     }
@@ -385,12 +378,7 @@ fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
         .args(args)
         .current_dir(repo_path)
         .output()
-        .map_err(|e| {
-            RepoError::Msg(format!(
-                "failed to run `git {}`: {e}",
-                args.join(" ")
-            ))
-        })?;
+        .map_err(|e| RepoError::Msg(format!("failed to run `git {}`: {e}", args.join(" "))))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
@@ -398,8 +386,7 @@ fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
     } else {
         let msg = if stderr.is_empty() { stdout } else { stderr };
         // Common when git is found but git-lfs is not on its PATH
-        if msg.to_lowercase().contains("is not a git command")
-            || msg.to_lowercase().contains("lfs")
+        if msg.to_lowercase().contains("is not a git command") || msg.to_lowercase().contains("lfs")
         {
             return Err(RepoError::Msg(format!(
                 "{msg} — try Status → Git LFS → Install Git LFS"
