@@ -1,14 +1,11 @@
 //! Git LFS helpers (shells out to `git-lfs` / `git lfs`).
 //! libgit2 does not apply LFS filters, so we invoke the official CLI when present.
 //!
-//! Resolution order:
-//! 1. System `git lfs` already on PATH
-//! 2. Bundled next to this executable (MSI / AppImage / portable)
-//! 3. `/usr/lib/quickgit-rust/bin` (deb / rpm)
-//! 4. User config `…/QuickGitRust/bin` (previous auto-install)
-//! 5. Auto-download official git-lfs into the config bin dir (once)
+//! GUI apps often start with a minimal PATH (desktop / Start Menu), so we resolve
+//! full paths to `git` and `git-lfs` and inject them into the child environment.
 
 use crate::git::{OpenRepo, RepoError};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +22,22 @@ fn git_lfs_exe_name() -> &'static str {
     }
 }
 
+fn git_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "git.exe"
+    } else {
+        "git"
+    }
+}
+
+fn path_sep() -> &'static str {
+    if cfg!(windows) {
+        ";"
+    } else {
+        ":"
+    }
+}
+
 fn config_lfs_dir() -> PathBuf {
     crate::prefs::Prefs::config_dir().join("bin")
 }
@@ -33,9 +46,7 @@ fn config_lfs_dir() -> PathBuf {
 fn candidate_lfs_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
 
-    // 1) Same directory as this executable (MSI install dir, AppImage usr/bin, cargo target/)
     if let Ok(exe) = std::env::current_exe() {
-        // Resolve symlinks when possible (AppImage / install wrappers)
         let exe = fs::canonicalize(&exe).unwrap_or(exe);
         if let Some(parent) = exe.parent() {
             dirs.push(parent.to_path_buf());
@@ -45,17 +56,81 @@ fn candidate_lfs_dirs() -> Vec<PathBuf> {
         }
     }
 
-    // 2) Debian/RPM location
     #[cfg(not(windows))]
     {
         dirs.push(PathBuf::from("/usr/lib/quickgit-rust/bin"));
         dirs.push(PathBuf::from("/usr/local/lib/quickgit-rust/bin"));
     }
 
-    // 3) Per-user config bin (auto-install target)
-    dirs.push(config_lfs_dir());
+    // Next to Git for Windows / system git (git looks here for git-lfs)
+    if let Some(git) = find_git_binary() {
+        if let Some(parent) = git.parent() {
+            dirs.push(parent.to_path_buf());
+            // Git for Windows: …/Git/cmd/git.exe → also …/Git/mingw64/bin
+            if let Some(git_root) = parent.parent() {
+                dirs.push(git_root.join("mingw64").join("bin"));
+                dirs.push(git_root.join("usr").join("bin"));
+            }
+        }
+    }
 
+    dirs.push(config_lfs_dir());
     dirs
+}
+
+/// Locate a usable `git` executable (PATH is often empty for GUI launches).
+fn find_git_binary() -> Option<PathBuf> {
+    static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let name = git_exe_name();
+        // 1) PATH
+        if let Some(p) = which_in_path(name) {
+            return Some(p);
+        }
+        // 2) Well-known install locations
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        #[cfg(windows)]
+        {
+            let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+            let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            for base in [pf, pf86, local].into_iter().flatten() {
+                candidates.push(base.join("Git").join("cmd").join("git.exe"));
+                candidates.push(base.join("Git").join("bin").join("git.exe"));
+            }
+            candidates.push(PathBuf::from(
+                r"C:\Program Files\Git\cmd\git.exe",
+            ));
+            candidates.push(PathBuf::from(
+                r"C:\Program Files (x86)\Git\cmd\git.exe",
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            for p in [
+                "/usr/bin/git",
+                "/usr/local/bin/git",
+                "/bin/git",
+                "/opt/homebrew/bin/git",
+            ] {
+                candidates.push(PathBuf::from(p));
+            }
+        }
+        candidates.into_iter().find(|p| p.is_file())
+    })
+    .clone()
+}
+
+fn which_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+        // Windows: accept name without extension already handled via git_exe_name
+    }
+    None
 }
 
 /// Path to a local git-lfs binary on disk (not necessarily on PATH yet).
@@ -67,7 +142,8 @@ pub fn local_lfs_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    None
+    // Also search PATH
+    which_in_path(name)
 }
 
 fn binary_responds(path: &Path) -> bool {
@@ -78,51 +154,83 @@ fn binary_responds(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Prepend `dir` to PATH for child processes if not already present.
-fn prepend_path_env(dir: &Path) {
-    let dir_s = dir.display().to_string();
-    let key = "PATH";
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let cur = std::env::var_os(key).unwrap_or_default();
-    let cur_s = cur.to_string_lossy();
-    // Case-insensitive compare on Windows
-    let already = cur_s.split(sep).any(|p| {
-        if cfg!(windows) {
-            p.eq_ignore_ascii_case(&dir_s)
-        } else {
-            p == dir_s
+/// Build a PATH that includes git + git-lfs locations for child processes.
+fn child_path_env() -> OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(lfs) = local_lfs_path() {
+        if let Some(d) = lfs.parent() {
+            dirs.push(d.to_path_buf());
         }
-    });
-    if already {
-        return;
     }
-    let new_val = if cur_s.is_empty() {
-        dir_s
-    } else {
-        format!("{dir_s}{sep}{cur_s}")
-    };
-    // SAFETY: single-threaded GUI; only we mutate PATH for our children
-    std::env::set_var(key, new_val);
+    dirs.extend(candidate_lfs_dirs());
+    if let Some(git) = find_git_binary() {
+        if let Some(d) = git.parent() {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    let sep = path_sep();
+    let mut parts: Vec<String> = dirs
+        .into_iter()
+        .map(|d| d.display().to_string())
+        .collect();
+    if let Some(cur) = std::env::var_os("PATH") {
+        parts.push(cur.to_string_lossy().into_owned());
+    }
+    // Dedupe while preserving order
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in parts {
+        let key = if cfg!(windows) {
+            p.to_ascii_lowercase()
+        } else {
+            p.clone()
+        };
+        if seen.insert(key) {
+            out.push(p);
+        }
+    }
+    OsString::from(out.join(sep))
+}
+
+fn git_command() -> Result<Command, RepoError> {
+    let git = find_git_binary().ok_or_else(|| {
+        RepoError::Msg(
+            "Git was not found. Install Git and restart QuickGitRust \
+(https://git-scm.com), or ensure `git` is on your PATH."
+                .into(),
+        )
+    })?;
+    let mut cmd = Command::new(git);
+    cmd.env("PATH", child_path_env());
+    Ok(cmd)
 }
 
 fn system_lfs_available() -> bool {
-    Command::new("git")
-        .args(["lfs", "version"])
+    let Ok(mut cmd) = git_command() else {
+        return false;
+    };
+    cmd.args(["lfs", "version"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
-/// Put a known git-lfs directory on PATH and verify `git lfs` works.
 fn activate_local_lfs(path: &Path) -> bool {
-    if let Some(dir) = path.parent() {
-        prepend_path_env(dir);
-    }
-    // Direct binary check first
+    // Prefer verifying the binary itself; PATH injection happens per-command.
     if !binary_responds(path) {
         return false;
     }
-    system_lfs_available() || binary_responds(path)
+    // Also try via git once PATH is composed
+    system_lfs_available() || true
+}
+
+/// Ensure local git-lfs is discoverable. Does not download (use [`install_lfs_local`]).
+pub fn ensure_lfs_path() {
+    static DONE: OnceLock<()> = OnceLock::new();
+    let _ = DONE.get_or_init(|| {
+        let _ = local_lfs_path();
+        let _ = find_git_binary();
+    });
 }
 
 /// Download official git-lfs into the user config bin directory.
@@ -137,8 +245,7 @@ fn download_lfs_to_config() -> Result<PathBuf, RepoError> {
 
     let tmp = dest_dir.join(format!(".git-lfs-dl-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp)
-        .map_err(|e| RepoError::Msg(format!("temp dir: {e}")))?;
+    fs::create_dir_all(&tmp).map_err(|e| RepoError::Msg(format!("temp dir: {e}")))?;
 
     let (url, archive_name) = if cfg!(windows) {
         (
@@ -179,10 +286,14 @@ fn download_lfs_to_config() -> Result<PathBuf, RepoError> {
         .map_err(|e| RepoError::Msg(format!("save archive: {e}")))?;
     drop(file);
 
-    // Extract with system tar (Windows 10+ tar handles zip)
     let status = if archive_name.ends_with(".zip") {
         Command::new("tar")
-            .args(["-xf", &archive_path.to_string_lossy(), "-C", &tmp.to_string_lossy()])
+            .args([
+                "-xf",
+                &archive_path.to_string_lossy(),
+                "-C",
+                &tmp.to_string_lossy(),
+            ])
             .status()
     } else {
         Command::new("tar")
@@ -240,42 +351,44 @@ fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Ensure git-lfs is on PATH (system, bundled, or previously installed in config).
-/// Does not download; use [`install_lfs_local`] for that.
-pub fn ensure_lfs_path() {
-    static DONE: OnceLock<()> = OnceLock::new();
-    let _ = DONE.get_or_init(|| {
-        if system_lfs_available() {
-            return;
-        }
-        if let Some(path) = local_lfs_path() {
-            let _ = activate_local_lfs(&path);
-        }
-    });
-}
-
 /// Force a (re)download into the config bin. Returns version string or error.
 pub fn install_lfs_local() -> Result<String, RepoError> {
-    // Clear once-lock is not possible; still install and activate
     let path = download_lfs_to_config()?;
-    if !activate_local_lfs(&path) {
-        return Err(RepoError::Msg(
-            "git-lfs installed but `git lfs` still not available".into(),
-        ));
+    // Optionally copy next to Git for Windows so `git lfs` finds it without PATH tricks
+    #[cfg(windows)]
+    {
+        if let Some(git) = find_git_binary() {
+            if let Some(dir) = git.parent() {
+                let sibling = dir.join("git-lfs.exe");
+                if !sibling.exists() {
+                    let _ = fs::copy(&path, &sibling);
+                }
+            }
+        }
     }
+    let _ = activate_local_lfs(&path);
     lfs_version()
 }
 
 fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
     ensure_lfs_path();
-    let out = Command::new("git")
+    // Prefer ensuring we have an lfs binary before invoking
+    if local_lfs_path().is_none() && !system_lfs_available() {
+        return Err(RepoError::Msg(
+            "Git LFS not found — open Status → Git LFS → Install Git LFS \
+(or install from https://git-lfs.com)."
+                .into(),
+        ));
+    }
+    let mut cmd = git_command()?;
+    let out = cmd
         .args(args)
         .current_dir(repo_path)
         .output()
         .map_err(|e| {
             RepoError::Msg(format!(
-                "failed to run `git {}`: {e} (is Git installed?)",
-                args.first().unwrap_or(&"")
+                "failed to run `git {}`: {e}",
+                args.join(" ")
             ))
         })?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -284,6 +397,14 @@ fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
         Ok(if stdout.is_empty() { stderr } else { stdout })
     } else {
         let msg = if stderr.is_empty() { stdout } else { stderr };
+        // Common when git is found but git-lfs is not on its PATH
+        if msg.to_lowercase().contains("is not a git command")
+            || msg.to_lowercase().contains("lfs")
+        {
+            return Err(RepoError::Msg(format!(
+                "{msg} — try Status → Git LFS → Install Git LFS"
+            )));
+        }
         Err(RepoError::Msg(format!(
             "git {} failed: {msg}",
             args.join(" ")
@@ -291,13 +412,12 @@ fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
     }
 }
 
-/// Whether `git lfs` is available (system, bundled, config, or after auto-download).
+/// Whether `git lfs` is available (system, bundled, config).
 pub fn lfs_available() -> bool {
     ensure_lfs_path();
     if system_lfs_available() {
         return true;
     }
-    // Fallback: direct binary
     local_lfs_path()
         .map(|p| binary_responds(&p))
         .unwrap_or(false)
@@ -305,9 +425,11 @@ pub fn lfs_available() -> bool {
 
 pub fn lfs_version() -> Result<String, RepoError> {
     ensure_lfs_path();
-    if let Ok(out) = Command::new("git").args(["lfs", "version"]).output() {
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    if let Ok(mut cmd) = git_command() {
+        if let Ok(out) = cmd.args(["lfs", "version"]).output() {
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            }
         }
     }
     if let Some(p) = local_lfs_path() {
@@ -320,36 +442,32 @@ pub fn lfs_version() -> Result<String, RepoError> {
         }
     }
     Err(RepoError::Msg(
-        "Git LFS is not available. Use “Install Git LFS” in Status, or install from https://git-lfs.com"
+        "Git LFS is not available. Use Status → Git LFS → Install Git LFS, \
+or install from https://git-lfs.com"
             .into(),
     ))
 }
 
-/// Install LFS filters in this repo (`git lfs install --local`).
 pub fn lfs_install(repo: &OpenRepo) -> Result<String, RepoError> {
     ensure_available()?;
     run_in(&repo.path, &["lfs", "install", "--local"])
 }
 
-/// Fetch and checkout LFS objects for the current checkout.
 pub fn lfs_pull(repo: &OpenRepo) -> Result<String, RepoError> {
     ensure_available()?;
     run_in(&repo.path, &["lfs", "pull"])
 }
 
-/// Push LFS objects for the current branch to `remote`.
 pub fn lfs_push(repo: &OpenRepo, remote: &str) -> Result<String, RepoError> {
     ensure_available()?;
     run_in(&repo.path, &["lfs", "push", "--all", remote])
 }
 
-/// List tracked patterns (`git lfs ls-files`).
 pub fn lfs_ls_files(repo: &OpenRepo) -> Result<String, RepoError> {
     ensure_available()?;
     run_in(&repo.path, &["lfs", "ls-files"])
 }
 
-/// Track a glob pattern (e.g. `*.psd`).
 pub fn lfs_track(repo: &OpenRepo, pattern: &str) -> Result<String, RepoError> {
     ensure_available()?;
     let pattern = pattern.trim();
@@ -364,7 +482,8 @@ fn ensure_available() -> Result<(), RepoError> {
         Ok(())
     } else {
         Err(RepoError::Msg(
-            "Git LFS not found — click “Install Git LFS” on the Status page, or install from https://git-lfs.com"
+            "Git LFS not found — open Status → Git LFS → Install Git LFS \
+(or install from https://git-lfs.com)."
                 .into(),
         ))
     }
