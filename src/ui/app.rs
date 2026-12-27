@@ -2190,7 +2190,7 @@ impl QuickGitApp {
                                 .rounding(egui::Rounding::same(7.0))
                                 .inner_margin(egui::Margin::symmetric(8.0, 3.0))
                                 .stroke(egui::Stroke::new(
-                                    1.0,
+                                    1.0_f32,
                                     if selected {
                                         accent.gamma_multiply(0.65)
                                     } else if dark {
@@ -2208,9 +2208,7 @@ impl QuickGitApp {
                                             title
                                         };
                                         if ui
-                                            .add(
-                                                egui::Label::new(title).sense(egui::Sense::click()),
-                                            )
+                                            .add(egui::Label::new(title).sense(egui::Sense::click()))
                                             .clicked()
                                         {
                                             activate = Some(index);
@@ -2306,14 +2304,13 @@ impl QuickGitApp {
                 }
             });
 
-            if has_repo {
-                if ui
+            if has_repo
+                && ui
                     .button("↻")
                     .on_hover_text("Refresh current view")
                     .clicked()
-                {
-                    self.refresh_current_panel();
-                }
+            {
+                self.refresh_current_panel();
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
