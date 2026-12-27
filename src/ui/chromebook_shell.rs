@@ -82,9 +82,7 @@ pub fn draw_chromebook_toolbar(
                                         text.color(palette.text)
                                     };
                                     if ui
-                                        .add(
-                                            egui::Label::new(text).sense(egui::Sense::click()),
-                                        )
+                                        .add(egui::Label::new(text).sense(egui::Sense::click()))
                                         .clicked()
                                     {
                                         *action = ChromebookAction::SelectTab(tab.index);
@@ -207,10 +205,8 @@ fn draw_menu_items(ui: &mut egui::Ui, in_repository: bool, action: &mut Chromebo
         };
         ui.add_enabled_ui(*enabled, |ui| {
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(16.0_f32, 16.0_f32),
-                    egui::Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(16.0_f32, 16.0_f32), egui::Sense::hover());
                 super::chrome_icons::paint_chrome_icon(
                     ui.painter(),
                     rect,

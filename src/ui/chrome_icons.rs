@@ -34,14 +34,8 @@ pub fn paint_chrome_icon(
     match icon {
         ChromeIcon::Plus => {
             let d = r * 0.62_f32;
-            painter.line_segment(
-                [egui::pos2(c.x - d, c.y), egui::pos2(c.x + d, c.y)],
-                stroke,
-            );
-            painter.line_segment(
-                [egui::pos2(c.x, c.y - d), egui::pos2(c.x, c.y + d)],
-                stroke,
-            );
+            painter.line_segment([egui::pos2(c.x - d, c.y), egui::pos2(c.x + d, c.y)], stroke);
+            painter.line_segment([egui::pos2(c.x, c.y - d), egui::pos2(c.x, c.y + d)], stroke);
         }
         ChromeIcon::Home => {
             let roof_peak = egui::pos2(c.x, c.y - r * 0.72_f32);
@@ -129,7 +123,10 @@ pub fn paint_chrome_icon(
         ChromeIcon::History => {
             painter.circle_stroke(c, r * 0.65_f32, stroke);
             painter.line_segment([c, egui::pos2(c.x, c.y - r * 0.38_f32)], stroke);
-            painter.line_segment([c, egui::pos2(c.x + r * 0.32_f32, c.y + r * 0.12_f32)], stroke);
+            painter.line_segment(
+                [c, egui::pos2(c.x + r * 0.32_f32, c.y + r * 0.12_f32)],
+                stroke,
+            );
         }
         ChromeIcon::Remotes => {
             let box_r = egui::Rect::from_center_size(c, egui::vec2(r * 1.3_f32, r * 1.0_f32));
@@ -169,7 +166,10 @@ pub fn paint_chrome_icon(
             let l_bot = egui::pos2(c.x - r * 0.42_f32, c.y + r * 0.52_f32);
             let r_pt = egui::pos2(c.x + r * 0.42_f32, c.y + r * 0.52_f32);
             painter.line_segment([l, l_bot], stroke);
-            painter.line_segment([r_pt, egui::pos2(c.x + r * 0.42_f32, c.y - r * 0.15_f32)], stroke);
+            painter.line_segment(
+                [r_pt, egui::pos2(c.x + r * 0.42_f32, c.y - r * 0.15_f32)],
+                stroke,
+            );
             painter.circle_filled(l, stroke_w * 0.85_f32, color);
             painter.circle_filled(r_pt, stroke_w * 0.85_f32, color);
         }
@@ -202,13 +202,7 @@ pub fn paint_chrome_icon(
         ChromeIcon::Wiki => {
             let book = egui::Rect::from_center_size(c, egui::vec2(r * 1.38_f32, r * 1.15_f32));
             painter.rect_stroke(book, egui::Rounding::same(2.0_f32), stroke);
-            painter.line_segment(
-                [
-                    egui::pos2(c.x, book.top()),
-                    egui::pos2(c.x, book.bottom()),
-                ],
-                stroke,
-            );
+            painter.line_segment([egui::pos2(c.x, book.top()), egui::pos2(c.x, book.bottom())], stroke);
         }
         ChromeIcon::Settings => {
             painter.circle_stroke(c, r * 0.45_f32, stroke);
