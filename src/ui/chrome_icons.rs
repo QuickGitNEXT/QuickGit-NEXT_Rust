@@ -107,6 +107,32 @@ pub fn paint_chrome_icon(
             ];
             paint_convex_polygon(painter, arrow, color);
         }
+        ChromeIcon::Branches => {
+            let stem_x = c.x - r * 0.36_f32;
+            let branch_x = c.x + r * 0.38_f32;
+            painter.line_segment(
+                [egui::pos2(stem_x, c.y - r * 0.56_f32), egui::pos2(stem_x, c.y + r * 0.56_f32)],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(branch_x, c.y - r * 0.42_f32),
+                    egui::pos2(branch_x, c.y - r * 0.06_f32),
+                    egui::pos2(stem_x, c.y + r * 0.14_f32),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(stem_x, c.y - r * 0.56_f32), stroke_w * 0.8_f32, color);
+            painter.circle_filled(egui::pos2(stem_x, c.y + r * 0.56_f32), stroke_w * 0.8_f32, color);
+            painter.circle_filled(egui::pos2(branch_x, c.y - r * 0.42_f32), stroke_w * 0.8_f32, color);
+        }
+        ChromeIcon::History => {
+            let radius = r * 0.62_f32;
+            painter.circle_stroke(c, radius, stroke);
+            painter.line_segment([c, egui::pos2(c.x, c.y - radius * 0.65_f32)], stroke);
+            painter.line_segment([c, egui::pos2(c.x + radius * 0.52_f32, c.y + radius * 0.18_f32)], stroke);
+        }
         ChromeIcon::Status => {
             let d = r * 0.55_f32;
             painter.circle_stroke(c, radius_or_min(r * 0.65_f32), stroke);
