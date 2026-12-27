@@ -1,7 +1,7 @@
 name: 🧪 CI
 
-# On every push/PR: unit tests + the same package builds as package.yml
-# (deb, rpm, AppImage, MSI). Artifacts only — no GitHub Release.
+# On every push/PR: unit tests and all four package builds (deb, rpm,
+# AppImage, MSI) run in parallel. Artifacts only — no GitHub Release.
 # Failed jobs upload ci-logs/ so you can download the full command output.
 
 on:
@@ -113,7 +113,6 @@ jobs:
   # ---------- Same packages as release workflow (no publish) ----------
   deb:
     name: 📦 Build .deb
-    needs: build-test
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout
@@ -183,7 +182,6 @@ jobs:
 
   rpm:
     name: 📦 Build .rpm
-    needs: build-test
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout
@@ -252,7 +250,6 @@ jobs:
 
   appimage:
     name: 📦 Build .AppImage
-    needs: build-test
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout
@@ -321,7 +318,6 @@ jobs:
 
   msi:
     name: 🪟 Build .msi
-    needs: build-test
     runs-on: windows-latest
     steps:
       - name: 📥 Checkout
