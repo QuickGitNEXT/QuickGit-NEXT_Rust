@@ -115,10 +115,6 @@ struct RepoSession {
     watched_run_id: Option<u64>,
     watched_run: Option<GitHubWorkflowRun>,
     watched_jobs: Vec<GitHubJob>,
-    /// Background network results (workflow watch, etc.).
-    bg_rx: Option<Receiver<BgEvent>>,
-    /// True while a background workflow poll is in flight.
-    bg_watch_busy: bool,
     workflow_inputs: Vec<(String, String)>,
     status_loaded: bool,
     branches_loaded: bool,
@@ -237,6 +233,10 @@ struct QuickGitApp {
     watched_run: Option<GitHubWorkflowRun>,
     watch_last_poll: Option<Instant>,
     watched_jobs: Vec<GitHubJob>,
+    /// Background network results (workflow watch, etc.).
+    bg_rx: Option<Receiver<BgEvent>>,
+    /// True while a background workflow poll is in flight.
+    bg_watch_busy: bool,
     // workflow_dispatch input key/value rows
     workflow_inputs: Vec<(String, String)>,
     // in-app log ring buffer
