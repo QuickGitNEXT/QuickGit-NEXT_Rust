@@ -169,7 +169,7 @@ impl OpenRepo {
                 .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_default();
             commits.push(CommitInfo {
-                id: format!("{:.8}", oid),
+                id: oid.to_string(),
                 summary: commit.summary().unwrap_or("").to_string(),
                 author: commit.author().name().unwrap_or("?").to_string(),
                 email: commit.author().email().unwrap_or("").to_string(),
@@ -542,6 +542,112 @@ impl OpenRepo {
             true
         })?;
         Ok(buf)
+    }
+
+    /// Diff for a single commit (against its first parent, or empty tree for root).
+    pub fn diff_commit(&self, commit_id: &str) -> Result<String, RepoError> {
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let commit = repo.find_commit(oid)?;
+        let tree = commit.tree()?;
+        let parent_tree = if commit.parent_count() > 0 {
+            Some(commit.parent(0)?.tree()?)
+        } else {
+            None
+        };
+        let mut opts = git2::DiffOptions::new();
+        let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))?;
+        let mut buf = String::new();
+        diff.print(git2::DiffFormat::Patch, |_d, _h, line| {
+            let prefix = match line.origin() {
+                '+' | '-' | ' ' => line.origin(),
+                _ => ' ',
+            };
+            buf.push(prefix);
+            buf.push_str(std::str::from_utf8(line.content()).unwrap_or(""));
+            true
+        })?;
+        Ok(buf)
+    }
+
+    /// Create a revert commit for `commit_id` on HEAD.
+    pub fn revert_commit(
+        &self,
+        commit_id: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<String, RepoError> {
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let commit = repo.find_commit(oid)?;
+        let head = repo.head()?.peel_to_commit()?;
+        let mut index = repo.revert_commit(&commit, &head, 0, None)?;
+        if index.has_conflicts() {
+            return Err(RepoError::Msg(
+                "revert produced conflicts — resolve them manually, then commit".into(),
+            ));
+        }
+        let tree_oid = index.write_tree_to(&repo)?;
+        let tree = repo.find_tree(tree_oid)?;
+        let sig = self.signature_with(name, email)?;
+        let summary = commit.summary().unwrap_or(commit_id);
+        let message = format!("Revert \"{}\"\n\nThis reverts commit {}.", summary, oid);
+        let new_oid = repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &[&head])?;
+        Ok(format!("{:.8}", new_oid))
+    }
+
+    /// Cherry-pick `commit_id` onto HEAD.
+    pub fn cherry_pick(
+        &self,
+        commit_id: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<String, RepoError> {
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let commit = repo.find_commit(oid)?;
+        let mut cherrypick_opts = git2::CherrypickOptions::new();
+        repo.cherrypick(&commit, Some(&mut cherrypick_opts))?;
+        let mut index = repo.index()?;
+        if index.has_conflicts() {
+            return Err(RepoError::Msg(
+                "cherry-pick produced conflicts — resolve them manually, then commit".into(),
+            ));
+        }
+        let tree_oid = index.write_tree()?;
+        let tree = repo.find_tree(tree_oid)?;
+        let head = repo.head()?.peel_to_commit()?;
+        let sig = self.signature_with(name, email)?;
+        let message = commit
+            .message()
+            .unwrap_or_else(|| commit.summary().unwrap_or("cherry-pick"))
+            .to_string();
+        let new_oid = repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &[&head])?;
+        // Clear the cherrypick state
+        let state_path = self.path.join(".git").join("CHERRY_PICK_HEAD");
+        let _ = std::fs::remove_file(state_path);
+        let merge_msg = self.path.join(".git").join("MERGE_MSG");
+        let _ = std::fs::remove_file(merge_msg);
+        Ok(format!("{:.8}", new_oid))
+    }
+
+    /// Add a named remote (e.g. a fork).
+    pub fn add_remote(&self, name: &str, url: &str) -> Result<(), RepoError> {
+        let name = name.trim();
+        let url = url.trim();
+        if name.is_empty() || url.is_empty() {
+            return Err(RepoError::Msg("remote name and URL are required".into()));
+        }
+        let repo = self.repo()?;
+        repo.remote(name, url)?;
+        Ok(())
+    }
+
+    /// Remove a remote by name.
+    pub fn remove_remote(&self, name: &str) -> Result<(), RepoError> {
+        let repo = self.repo()?;
+        repo.remote_delete(name.trim())?;
+        Ok(())
     }
 }
 

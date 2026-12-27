@@ -175,6 +175,13 @@ struct QuickGitApp {
     clone_url: String,
     clone_dest: String,
     log_limit: usize,
+    /// Selected commit id (full SHA) in History panel for viewing diff / revert / cherry-pick.
+    history_selected_id: Option<String>,
+    /// Diff of the selected commit (not workdir).
+    history_commit_diff: String,
+    /// Form fields for adding a remote (e.g. a fork).
+    new_remote_name: String,
+    new_remote_url: String,
     // Credentials
     cred_username_input: String,
     cred_token_input: String,
@@ -298,6 +305,10 @@ impl Default for QuickGitApp {
             clone_url: String::new(),
             clone_dest: String::new(),
             log_limit: 50,
+            history_selected_id: None,
+            history_commit_diff: String::new(),
+            new_remote_name: String::new(),
+            new_remote_url: String::new(),
             cred_username_input: String::new(),
             cred_token_input: String::new(),
             cred_git_name_input: String::new(),
@@ -554,6 +565,8 @@ impl QuickGitApp {
             workflow_ref: "main".into(),
             ..Default::default()
         });
+        self.history_selected_id = None;
+        self.history_commit_diff.clear();
     }
 
     /// Persist the currently active tab's session into `tab_sessions`.
@@ -3590,7 +3603,7 @@ impl QuickGitApp {
     fn ui_history(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "History", self.prefs.dark);
         if self.repo.is_none() {
-            ui.label("Open a repository to view commit history and the working-tree diff.");
+            ui.label("Open a repository to view commit history, inspect past commits, and run revert / cherry-pick.");
             return;
         }
         ui.horizontal(|ui| {
@@ -3599,14 +3612,112 @@ impl QuickGitApp {
             if ui.button("↻ Reload log").clicked() {
                 self.refresh_log();
             }
-            if ui.button("↻ Reload diff").clicked() {
+            if ui.button("↻ Workdir diff").clicked() {
+                self.history_selected_id = None;
+                self.history_commit_diff.clear();
                 self.refresh_diff();
             }
         });
         ui.separator();
-        // Split: commits | workdir diff
+
+        // Action bar for selected commit
+        let selected = self.history_selected_id.clone();
+        if let Some(ref sid) = selected {
+            let short = if sid.len() > 8 { &sid[..8] } else { sid.as_str() };
+            ui.horizontal(|ui| {
+                ui.label(format!("Selected: {short}"));
+                if ui.button("Show commit changes").clicked() {
+                    if let Some(repo) = self.repo.as_ref() {
+                        match HistoryService::diff_commit(repo, sid) {
+                            Ok(d) => {
+                                self.history_commit_diff = if d.len() > 400_000 {
+                                    let mut t = d[..400_000].to_string();
+                                    t.push_str("\n\n… [diff truncated for performance] …");
+                                    t
+                                } else {
+                                    d
+                                };
+                                self.set_status(format!("Loaded diff for {short}"));
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                }
+                if ui.button("Revert commit").on_hover_text("Create a new commit that undoes this change").clicked() {
+                    if let Some(repo) = self.repo.clone() {
+                        let (pref_name, pref_email) = self.prefs.git_identity();
+                        let name_owned = pref_name
+                            .map(|s| s.to_string())
+                            .or_else(|| self.prefs.github_username.clone());
+                        let email_owned = pref_email.map(|s| s.to_string()).or_else(|| {
+                            self.prefs
+                                .github_username
+                                .as_ref()
+                                .map(|u| format!("{u}@users.noreply.github.com"))
+                        });
+                        match HistoryService::revert(
+                            &repo,
+                            sid,
+                            name_owned.as_deref(),
+                            email_owned.as_deref(),
+                        ) {
+                            Ok(new_id) => {
+                                self.set_status(format!("Reverted {short} → new commit {new_id}"));
+                                self.refresh_log();
+                                self.refresh_after_worktree_change();
+                                self.history_selected_id = None;
+                                self.history_commit_diff.clear();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                }
+                if ui.button("Cherry-pick").on_hover_text("Apply this commit onto the current branch").clicked() {
+                    if let Some(repo) = self.repo.clone() {
+                        let (pref_name, pref_email) = self.prefs.git_identity();
+                        let name_owned = pref_name
+                            .map(|s| s.to_string())
+                            .or_else(|| self.prefs.github_username.clone());
+                        let email_owned = pref_email.map(|s| s.to_string()).or_else(|| {
+                            self.prefs
+                                .github_username
+                                .as_ref()
+                                .map(|u| format!("{u}@users.noreply.github.com"))
+                        });
+                        match HistoryService::cherry_pick(
+                            &repo,
+                            sid,
+                            name_owned.as_deref(),
+                            email_owned.as_deref(),
+                        ) {
+                            Ok(new_id) => {
+                                self.set_status(format!("Cherry-picked {short} → {new_id}"));
+                                self.refresh_log();
+                                self.refresh_after_worktree_change();
+                                self.history_selected_id = None;
+                                self.history_commit_diff.clear();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                }
+                if ui.small_button("Clear selection").clicked() {
+                    self.history_selected_id = None;
+                    self.history_commit_diff.clear();
+                }
+            });
+            ui.separator();
+        }
+
+        // Split: commits | diff (commit or workdir)
+        let mut clicked_id: Option<String> = None;
         ui.columns(2, |cols| {
             cols[0].heading("Commits");
+            cols[0].label(
+                egui::RichText::new("Click a commit to select it, then view changes / revert / cherry-pick.")
+                    .small()
+                    .color(Self::muted_color(self.prefs.dark)),
+            );
             egui::ScrollArea::vertical()
                 .id_salt("history_log")
                 .show(&mut cols[0], |ui| {
@@ -3614,23 +3725,67 @@ impl QuickGitApp {
                         ui.label("(no commits loaded)");
                     }
                     for c in &self.commits {
-                        ui.group(|ui| {
-                            ui.monospace(format!("{}  {}", c.id, c.summary));
+                        let short = if c.id.len() > 8 { &c.id[..8] } else { c.id.as_str() };
+                        let selected = self.history_selected_id.as_deref() == Some(c.id.as_str());
+                        let response = ui.group(|ui| {
+                            let label = format!("{short}  {}", c.summary);
+                            let rich = if selected {
+                                egui::RichText::new(label).strong()
+                            } else {
+                                egui::RichText::new(label)
+                            };
+                            ui.monospace(rich);
                             ui.label(format!("{} · {} · {}", c.author, c.email, c.time));
                         });
+                        if response.response.clicked() {
+                            clicked_id = Some(c.id.clone());
+                        }
                     }
                 });
-            cols[1].heading("Working tree diff");
+
+            let diff_title = if self.history_selected_id.is_some() && !self.history_commit_diff.is_empty() {
+                "Commit changes"
+            } else if self.history_selected_id.is_some() {
+                "Commit changes (click “Show commit changes”)"
+            } else {
+                "Working tree diff"
+            };
+            cols[1].heading(diff_title);
             egui::ScrollArea::both()
                 .id_salt("history_diff")
                 .show(&mut cols[1], |ui| {
-                    if self.diff_text.is_empty() {
+                    let text = if !self.history_commit_diff.is_empty() {
+                        &self.history_commit_diff
+                    } else {
+                        &self.diff_text
+                    };
+                    if text.is_empty() {
                         ui.label("(no diff)");
                     } else {
-                        ui.monospace(&self.diff_text);
+                        ui.monospace(text);
                     }
                 });
         });
+
+        if let Some(id) = clicked_id {
+            self.history_selected_id = Some(id.clone());
+            self.history_commit_diff.clear();
+            // Auto-load commit diff on click
+            if let Some(repo) = self.repo.as_ref() {
+                match HistoryService::diff_commit(repo, &id) {
+                    Ok(d) => {
+                        self.history_commit_diff = if d.len() > 400_000 {
+                            let mut t = d[..400_000].to_string();
+                            t.push_str("\n\n… [diff truncated for performance] …");
+                            t
+                        } else {
+                            d
+                        };
+                    }
+                    Err(e) => self.set_error(e.to_string()),
+                }
+            }
+        }
     }
 
     fn ui_remotes(&mut self, ui: &mut egui::Ui) {
@@ -3640,8 +3795,48 @@ impl QuickGitApp {
             return;
         };
         let token = self.token_opt().map(|s| s.to_string());
+
+        // Add another remote / fork
+        ui.group(|ui| {
+            ui.heading("Add remote (fork)");
+            ui.label(
+                "Add another remote — e.g. a fork — then Fetch / Pull commits from it.",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_remote_name)
+                        .desired_width(120.0)
+                        .hint_text("fork"),
+                );
+                ui.label("URL");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_remote_url)
+                        .desired_width(360.0)
+                        .hint_text("https://github.com/user/repo.git"),
+                );
+                if ui.button("Add remote").clicked() {
+                    match RemoteService::add(&repo, &self.new_remote_name, &self.new_remote_url) {
+                        Ok(()) => {
+                            self.set_status(format!(
+                                "Added remote '{}' → {}",
+                                self.new_remote_name.trim(),
+                                self.new_remote_url.trim()
+                            ));
+                            self.new_remote_name.clear();
+                            self.new_remote_url.clear();
+                            self.refresh_remotes();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.separator();
+
         if self.remotes.is_empty() {
-            ui.label("(no remotes configured)");
+            ui.label("(no remotes configured yet)");
             return;
         }
         for r in self.remotes.clone() {
@@ -3661,12 +3856,17 @@ impl QuickGitApp {
                             Err(e) => self.error_msg = e.to_string(),
                         }
                     }
-                    if ui.button("Pull").clicked() {
+                    if ui
+                        .button("Pull")
+                        .on_hover_text("Fetch and merge from this remote into the current branch")
+                        .clicked()
+                    {
                         match RemoteService::pull(&repo, &r.name, token.as_deref()) {
                             Ok(msg) => {
                                 self.set_status(msg);
                                 self.refresh_remotes();
                                 self.refresh_status();
+                                self.refresh_log();
                             }
                             Err(e) => self.set_error(e.to_string()),
                         }
@@ -3705,6 +3905,19 @@ impl QuickGitApp {
                                 self.set_status(format!("Force-pushed to {}", r.name));
                                 self.refresh_remotes();
                                 self.refresh_status();
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if ui
+                        .small_button("Remove")
+                        .on_hover_text("Delete this remote from the local repo")
+                        .clicked()
+                    {
+                        match RemoteService::remove(&repo, &r.name) {
+                            Ok(()) => {
+                                self.set_status(format!("Removed remote {}", r.name));
+                                self.refresh_remotes();
                             }
                             Err(e) => self.set_error(e.to_string()),
                         }
@@ -4654,6 +4867,54 @@ impl QuickGitApp {
                                     if ui.button("↻ Poll now").clicked() {
                                         self.watch_last_poll = None;
                                     }
+                                    if ui
+                                        .button("Cancel run")
+                                        .on_hover_text("Cancel this in-progress workflow run")
+                                        .clicked()
+                                    {
+                                        if let (Some(o), Some(n), Some(client), Some(run_id)) = (
+                                            self.gh_owner.clone(),
+                                            self.gh_name.clone(),
+                                            self.github_client(),
+                                            self.watched_run_id,
+                                        ) {
+                                            match client.cancel_workflow_run(&o, &n, run_id) {
+                                                Ok(()) => {
+                                                    self.set_status(format!(
+                                                        "Cancelled workflow run {run_id}"
+                                                    ));
+                                                    self.actions_loaded = false;
+                                                    self.load_actions();
+                                                    self.actions_loaded = true;
+                                                }
+                                                Err(e) => self.set_error(e.to_string()),
+                                            }
+                                        }
+                                    }
+                                    if ui
+                                        .button("Restart run")
+                                        .on_hover_text("Re-run this workflow from the start")
+                                        .clicked()
+                                    {
+                                        if let (Some(o), Some(n), Some(client), Some(run_id)) = (
+                                            self.gh_owner.clone(),
+                                            self.gh_name.clone(),
+                                            self.github_client(),
+                                            self.watched_run_id,
+                                        ) {
+                                            match client.rerun_workflow_run(&o, &n, run_id) {
+                                                Ok(()) => {
+                                                    self.set_status(format!(
+                                                        "Restarted workflow run {run_id}"
+                                                    ));
+                                                    self.actions_loaded = false;
+                                                    self.load_actions();
+                                                    self.actions_loaded = true;
+                                                }
+                                                Err(e) => self.set_error(e.to_string()),
+                                            }
+                                        }
+                                    }
                                 });
                             }
                             ui.separator();
@@ -4756,6 +5017,9 @@ impl QuickGitApp {
                 } else {
                     let mut watch_id = None;
                     let mut open_url = None;
+                    let mut cancel_id: Option<u64> = None;
+                    let mut rerun_id: Option<u64> = None;
+                    let mut rerun_failed_id: Option<u64> = None;
                     let action_rows: Vec<_> = self
                         .actions
                         .iter()
@@ -4776,7 +5040,15 @@ impl QuickGitApp {
                         })
                         .collect();
                     for (i, id, title, run_number, status, conclusion, html_url) in action_rows {
-                        let _ = id;
+                        let status_l = status.as_deref().unwrap_or("").to_lowercase();
+                        let in_progress = matches!(
+                            status_l.as_str(),
+                            "in_progress" | "queued" | "waiting" | "pending" | "requested"
+                        );
+                        let finished = matches!(
+                            status_l.as_str(),
+                            "completed" | "cancelled" | "failure" | "success" | "timed_out" | "neutral"
+                        ) || conclusion.is_some();
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(title);
@@ -4797,6 +5069,30 @@ impl QuickGitApp {
                                 if ui.small_button("Watch progress").clicked() {
                                     watch_id = Some(i);
                                 }
+                                if in_progress
+                                    && ui
+                                        .small_button("Cancel")
+                                        .on_hover_text("Cancel this workflow run")
+                                        .clicked()
+                                {
+                                    cancel_id = Some(id);
+                                }
+                                if finished
+                                    && ui
+                                        .small_button("Restart")
+                                        .on_hover_text("Re-run the entire workflow")
+                                        .clicked()
+                                {
+                                    rerun_id = Some(id);
+                                }
+                                if finished
+                                    && ui
+                                        .small_button("Restart failed")
+                                        .on_hover_text("Re-run only failed jobs")
+                                        .clicked()
+                                {
+                                    rerun_failed_id = Some(id);
+                                }
                             });
                         });
                     }
@@ -4813,6 +5109,53 @@ impl QuickGitApp {
                             "Watching workflow run {}",
                             self.watched_run_id.unwrap_or(0)
                         ));
+                    }
+                    // Cancel / restart workflow runs
+                    let (owner, name, client) = (
+                        self.gh_owner.clone(),
+                        self.gh_name.clone(),
+                        self.github_client(),
+                    );
+                    if let (Some(o), Some(n), Some(client), Some(run_id)) =
+                        (owner.clone(), name.clone(), client.clone(), cancel_id)
+                    {
+                        match client.cancel_workflow_run(&o, &n, run_id) {
+                            Ok(()) => {
+                                self.set_status(format!("Cancelled workflow run {run_id}"));
+                                self.actions_loaded = false;
+                                self.load_actions();
+                                self.actions_loaded = true;
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if let (Some(o), Some(n), Some(client), Some(run_id)) =
+                        (owner.clone(), name.clone(), client.clone(), rerun_id)
+                    {
+                        match client.rerun_workflow_run(&o, &n, run_id) {
+                            Ok(()) => {
+                                self.set_status(format!("Restarted workflow run {run_id}"));
+                                self.actions_loaded = false;
+                                self.load_actions();
+                                self.actions_loaded = true;
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                    if let (Some(o), Some(n), Some(client), Some(run_id)) =
+                        (owner, name, client, rerun_failed_id)
+                    {
+                        match client.rerun_failed_jobs(&o, &n, run_id) {
+                            Ok(()) => {
+                                self.set_status(format!(
+                                    "Restarted failed jobs for run {run_id}"
+                                ));
+                                self.actions_loaded = false;
+                                self.load_actions();
+                                self.actions_loaded = true;
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
                     }
                 }
             });

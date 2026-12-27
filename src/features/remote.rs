@@ -7,6 +7,14 @@ impl RemoteService {
         repo.remotes()
     }
 
+    pub fn add(repo: &OpenRepo, name: &str, url: &str) -> Result<(), RepoError> {
+        repo.add_remote(name, url)
+    }
+
+    pub fn remove(repo: &OpenRepo, name: &str) -> Result<(), RepoError> {
+        repo.remove_remote(name)
+    }
+
     pub fn fetch(repo: &OpenRepo, name: &str) -> Result<(), RepoError> {
         repo.fetch(name)
     }

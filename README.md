@@ -6,20 +6,36 @@ Native **graphical** Git client written in Rust — rewrite track of QuickGit / 
 
 | Area | GUI | CLI |
 |------|-----|-----|
-| Open / recent repos | Yes | Yes |
-| Status + stage all + commit | Yes | Yes |
+| Open / recent repos / multi-tab | Yes | Yes |
+| Status + stage / unstage + commit | Yes | Yes |
 | Branches create / checkout | Yes | Yes |
 | Log / history | Yes | Yes |
-| Diff (workdir) | Yes | Yes |
-| Remotes + fetch | Yes | Yes |
+| **Click commit → view code changes & diff** | Yes | — |
+| **Revert commit from History** | Yes | — |
+| **Cherry-pick commit from History** | Yes | — |
+| Diff (workdir + per-commit) | Yes | Yes |
+| Remotes + fetch / pull / push | Yes | Yes |
+| **Add remote (fork) + pull from fork** | Yes | — |
 | Tags | Yes | Yes |
 | Stash list / push | Yes | Yes |
-| Clone | Yes | Yes |
+| Clone / init | Yes | Yes |
+| In-repo file manager + editor | Yes | — |
+| Wiki pages (local wiki clone) | Yes | — |
 | Dark / light + layout prefs | Yes | Yes |
+| Git identity (name / email) | Yes | — |
 | GitHub login (PAT) | Yes | — |
 | Browse personal / org repos + clone | Yes | — |
-| Hosted PR / Issues / Actions | Planned | — |
-| Full theme catalogue / Chrome shell | Planned | — |
+| GitHub profile (repos / followers) | Yes | — |
+| Hosted Issues (list / create / comment / close) | Yes | — |
+| Hosted Pull Requests (list / create) | Yes | — |
+| Hosted Actions (list / dispatch / live watch) | Yes | — |
+| **Cancel workflow run** | Yes | — |
+| **Restart workflow run (full / failed jobs)** | Yes | — |
+| Hosted Releases (list / create / download) | Yes | — |
+| Git LFS (track / pull / push / install) | Yes | — |
+| App activity log (exportable) | Yes | — |
+| Themes / NamedPalettes | Planned | — |
+| Full Chrome shell / Material modes | Prefs only | — |
 
 ## Run
 

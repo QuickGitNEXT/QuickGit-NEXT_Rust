@@ -578,6 +578,48 @@ impl GitHubClient {
         Ok(resp.jobs)
     }
 
+    /// Cancel a workflow run (in_progress / queued).
+    pub fn cancel_workflow_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+    ) -> Result<(), GitHubError> {
+        self.request_empty(
+            "POST",
+            &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/cancel"),
+            None,
+        )
+    }
+
+    /// Re-run an entire workflow run.
+    pub fn rerun_workflow_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+    ) -> Result<(), GitHubError> {
+        self.request_empty(
+            "POST",
+            &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/rerun"),
+            None,
+        )
+    }
+
+    /// Re-run only failed jobs of a workflow run.
+    pub fn rerun_failed_jobs(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+    ) -> Result<(), GitHubError> {
+        self.request_empty(
+            "POST",
+            &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs"),
+            None,
+        )
+    }
+
     pub fn create_issue(
         &self,
         owner: &str,
