@@ -547,7 +547,8 @@ impl OpenRepo {
     /// Diff for a single commit (against its first parent, or empty tree for root).
     pub fn diff_commit(&self, commit_id: &str) -> Result<String, RepoError> {
         let repo = self.repo()?;
-        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let oid =
+            git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
         let commit = repo.find_commit(oid)?;
         let tree = commit.tree()?;
         let parent_tree = if commit.parent_count() > 0 {
@@ -578,7 +579,8 @@ impl OpenRepo {
         email: Option<&str>,
     ) -> Result<String, RepoError> {
         let repo = self.repo()?;
-        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let oid =
+            git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
         let commit = repo.find_commit(oid)?;
         let head = repo.head()?.peel_to_commit()?;
         let mut index = repo.revert_commit(&commit, &head, 0, None)?;
@@ -604,7 +606,8 @@ impl OpenRepo {
         email: Option<&str>,
     ) -> Result<String, RepoError> {
         let repo = self.repo()?;
-        let oid = git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
+        let oid =
+            git2::Oid::from_str(commit_id.trim()).map_err(|e| RepoError::Msg(e.to_string()))?;
         let commit = repo.find_commit(oid)?;
         let mut cherrypick_opts = git2::CherrypickOptions::new();
         repo.cherrypick(&commit, Some(&mut cherrypick_opts))?;

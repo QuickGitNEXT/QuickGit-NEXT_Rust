@@ -3623,7 +3623,11 @@ impl QuickGitApp {
         // Action bar for selected commit
         let selected = self.history_selected_id.clone();
         if let Some(ref sid) = selected {
-            let short = if sid.len() > 8 { &sid[..8] } else { sid.as_str() };
+            let short = if sid.len() > 8 {
+                &sid[..8]
+            } else {
+                sid.as_str()
+            };
             ui.horizontal(|ui| {
                 ui.label(format!("Selected: {short}"));
                 if ui.button("Show commit changes").clicked() {
@@ -3643,7 +3647,11 @@ impl QuickGitApp {
                         }
                     }
                 }
-                if ui.button("Revert commit").on_hover_text("Create a new commit that undoes this change").clicked() {
+                if ui
+                    .button("Revert commit")
+                    .on_hover_text("Create a new commit that undoes this change")
+                    .clicked()
+                {
                     if let Some(repo) = self.repo.clone() {
                         let (pref_name, pref_email) = self.prefs.git_identity();
                         let name_owned = pref_name
@@ -3672,7 +3680,11 @@ impl QuickGitApp {
                         }
                     }
                 }
-                if ui.button("Cherry-pick").on_hover_text("Apply this commit onto the current branch").clicked() {
+                if ui
+                    .button("Cherry-pick")
+                    .on_hover_text("Apply this commit onto the current branch")
+                    .clicked()
+                {
                     if let Some(repo) = self.repo.clone() {
                         let (pref_name, pref_email) = self.prefs.git_identity();
                         let name_owned = pref_name
@@ -3714,9 +3726,11 @@ impl QuickGitApp {
         ui.columns(2, |cols| {
             cols[0].heading("Commits");
             cols[0].label(
-                egui::RichText::new("Click a commit to select it, then view changes / revert / cherry-pick.")
-                    .small()
-                    .color(Self::muted_color(self.prefs.dark)),
+                egui::RichText::new(
+                    "Click a commit to select it, then view changes / revert / cherry-pick.",
+                )
+                .small()
+                .color(Self::muted_color(self.prefs.dark)),
             );
             egui::ScrollArea::vertical()
                 .id_salt("history_log")
@@ -3725,7 +3739,11 @@ impl QuickGitApp {
                         ui.label("(no commits loaded)");
                     }
                     for c in &self.commits {
-                        let short = if c.id.len() > 8 { &c.id[..8] } else { c.id.as_str() };
+                        let short = if c.id.len() > 8 {
+                            &c.id[..8]
+                        } else {
+                            c.id.as_str()
+                        };
                         let selected = self.history_selected_id.as_deref() == Some(c.id.as_str());
                         let response = ui.group(|ui| {
                             let label = format!("{short}  {}", c.summary);
@@ -3743,13 +3761,14 @@ impl QuickGitApp {
                     }
                 });
 
-            let diff_title = if self.history_selected_id.is_some() && !self.history_commit_diff.is_empty() {
-                "Commit changes"
-            } else if self.history_selected_id.is_some() {
-                "Commit changes (click “Show commit changes”)"
-            } else {
-                "Working tree diff"
-            };
+            let diff_title =
+                if self.history_selected_id.is_some() && !self.history_commit_diff.is_empty() {
+                    "Commit changes"
+                } else if self.history_selected_id.is_some() {
+                    "Commit changes (click “Show commit changes”)"
+                } else {
+                    "Working tree diff"
+                };
             cols[1].heading(diff_title);
             egui::ScrollArea::both()
                 .id_salt("history_diff")
@@ -3799,9 +3818,7 @@ impl QuickGitApp {
         // Add another remote / fork
         ui.group(|ui| {
             ui.heading("Add remote (fork)");
-            ui.label(
-                "Add another remote — e.g. a fork — then Fetch / Pull commits from it.",
-            );
+            ui.label("Add another remote — e.g. a fork — then Fetch / Pull commits from it.");
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.add(
