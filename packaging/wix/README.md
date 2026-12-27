@@ -8,12 +8,21 @@ Locally (Windows + WiX Toolset v3):
 cargo install cargo-wix
 cargo wix init
 cargo build --release
+bash scripts/fetch-git-lfs.sh windows
+python scripts/bundle-git.py
 cargo wix --nocapture -L -sice:ICE38 -L -sice:ICE43 -L -sice:ICE57
 ```
 
 The product name is **QuickGitRust**. Output lands under `target/wix/`.
 
 The installer is per-machine (x64), adds `quickgit-rust.exe` to the system PATH, and creates **Start Menu** and **Desktop** shortcuts (all users when elevated). ICE38/43/57 are suppressed via `cargo-wix` `-L` / `[package.metadata.wix] linker-args` because those shortcuts live under the MSI “user profile” directory tree even for `InstallScope=perMachine`.
+
+## Bundled Git
+
+The MSI installs [MinGit](https://github.com/git-for-windows/git/releases) into
+`git\\` beside the app, with its `LICENSE.txt` (GPLv2). A system Git is preferred
+when one is found. The bundled copy is not added to PATH, and is updated only by
+shipping a new QuickGitRust release.
 
 ## Troubleshooting: MSI “does nothing”
 

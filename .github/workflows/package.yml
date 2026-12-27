@@ -317,6 +317,10 @@ jobs:
           # cargo-wix / WiX expect the exe under packaging/vendor for Source=
           test -f packaging/vendor/git-lfs/git-lfs.exe
 
+      - name: Bundle MinGit (windows)
+        shell: bash
+        run: python scripts/bundle-git.py
+
       - name: Build MSI
         shell: bash
         run: |

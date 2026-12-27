@@ -204,6 +204,14 @@ fn known_git_locations() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(p));
         }
     }
+    // Last, so a user's own Git (with its config and updates) wins over ours.
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        candidates.push(dir.join("git").join("cmd").join("git.exe"));
+    }
     candidates
 }
 

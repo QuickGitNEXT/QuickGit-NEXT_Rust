@@ -55,7 +55,7 @@ QuickGitRust is a native graphical Git client written in Rust (rewrite of QuickG
 Open repositories, view status, stage/commit, branches, log, diff, remotes, tags, stash, and clone."""
 section = "vcs"
 priority = "optional"
-depends = "$auto"
+depends = "$auto, git"
 assets = [
   ["target/release/quickgit-rust", "usr/bin/", "755"],
   ["packaging/vendor/git-lfs/git-lfs", "usr/lib/quickgit-rust/bin/", "755"],
@@ -76,6 +76,7 @@ name = "quickgit-rust"
 license = "MIT"
 summary = "QuickGitRust — native graphical Git client"
 auto-req = "no"
+requires = { git = "*" }
 assets = [
   { source = "target/release/quickgit-rust", dest = "/usr/bin/quickgit-rust", mode = "755" },
   { source = "packaging/vendor/git-lfs/git-lfs", dest = "/usr/lib/quickgit-rust/bin/git-lfs", mode = "755" },
