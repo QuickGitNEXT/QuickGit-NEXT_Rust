@@ -78,55 +78,178 @@ fn candidate_lfs_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Locate a usable `git` executable (PATH is often empty for GUI launches).
+/// Locate a usable `git` executable (PATH is often incomplete for GUI launches).
 fn find_git_binary() -> Option<PathBuf> {
-    static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    GIT.get_or_init(|| {
-        let name = git_exe_name();
-        // 1) PATH
-        if let Some(p) = which_in_path(name) {
-            return Some(p);
-        }
-        // 2) Well-known install locations
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        #[cfg(windows)]
-        {
-            let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
-            let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-            for base in [pf, pf86, local].into_iter().flatten() {
-                candidates.push(base.join("Git").join("cmd").join("git.exe"));
-                candidates.push(base.join("Git").join("bin").join("git.exe"));
-            }
-            candidates.push(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"));
-            candidates.push(PathBuf::from(r"C:\Program Files (x86)\Git\cmd\git.exe"));
-        }
-        #[cfg(not(windows))]
-        {
-            for p in [
-                "/usr/bin/git",
-                "/usr/local/bin/git",
-                "/bin/git",
-                "/opt/homebrew/bin/git",
-            ] {
-                candidates.push(PathBuf::from(p));
-            }
-        }
-        candidates.into_iter().find(|p| p.is_file())
-    })
-    .clone()
+    // Cache only successful lookups so a later PATH fix / install can be found.
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(p) = GIT.get() {
+        return Some(p.clone());
+    }
+    if let Some(p) = discover_git() {
+        let _ = GIT.set(p.clone());
+        return Some(p);
+    }
+    None
 }
 
-fn which_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+fn discover_git() -> Option<PathBuf> {
+    let name = git_exe_name();
+
+    // 1) Process PATH
+    if let Some(p) = which_in_path_env(name, std::env::var_os("PATH")) {
+        if git_works(&p) {
+            return Some(p);
+        }
+    }
+
+    // 2) Windows: merge Machine + User PATH from the registry (GUI apps often miss these)
+    #[cfg(windows)]
+    {
+        if let Some(reg_path) = windows_merged_path() {
+            if let Some(p) = which_in_path_env(name, Some(OsString::from(reg_path))) {
+                if git_works(&p) {
+                    return Some(p);
+                }
+            }
+        }
+        // 3) where.exe (uses system resolution)
+        if let Some(p) = windows_where(name) {
+            if git_works(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    // 4) Well-known install locations
+    for p in known_git_locations() {
+        if p.is_file() && git_works(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn git_works(path: &Path) -> bool {
+    Command::new(path)
+        .args(["--version"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn known_git_locations() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let user = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        for base in [pf, pf86, local].into_iter().flatten() {
+            candidates.push(base.join("Git").join("cmd").join("git.exe"));
+            candidates.push(base.join("Git").join("bin").join("git.exe"));
+        }
+        candidates.push(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\Git\cmd\git.exe"));
+        // Scoop / Chocolatey / user tools
+        if let Some(u) = user {
+            candidates.push(u.join("scoop").join("shims").join("git.exe"));
+            candidates.push(u.join("scoop").join("apps").join("git").join("current").join("cmd").join("git.exe"));
+            candidates.push(
+                u.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Git")
+                    .join("cmd")
+                    .join("git.exe"),
+            );
+        }
+        if let Some(l) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            candidates.push(l.join("Programs").join("Git").join("cmd").join("git.exe"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for p in [
+            "/usr/bin/git",
+            "/usr/local/bin/git",
+            "/bin/git",
+            "/opt/homebrew/bin/git",
+            "/opt/local/bin/git",
+        ] {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    candidates
+}
+
+#[cfg(windows)]
+fn windows_merged_path() -> Option<String> {
+    // Machine + User PATH as Windows would after logon (GUI apps often miss User PATH).
+    let mut parts: Vec<String> = Vec::new();
+    if let Ok(p) = std::env::var("PATH") {
+        parts.push(p);
+    }
+    // PowerShell expands REG_EXPAND_SZ correctly
+    let ps = r#"
+$m = [Environment]::GetEnvironmentVariable('Path','Machine');
+$u = [Environment]::GetEnvironmentVariable('Path','User');
+Write-Output $m;
+Write-Output $u;
+"#;
+    if let Ok(out) = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", ps])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    parts.push(line.to_string());
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(";"))
+    }
+}
+
+#[cfg(windows)]
+fn windows_where(name: &str) -> Option<PathBuf> {
+    let out = Command::new("where.exe").arg(name).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(first);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn which_in_path_env(name: &str, path: Option<OsString>) -> Option<PathBuf> {
+    let path = path?;
     for dir in std::env::split_paths(&path) {
         let p = dir.join(name);
         if p.is_file() {
             return Some(p);
         }
-        // Windows: accept name without extension already handled via git_exe_name
     }
     None
+}
+
+fn which_in_path(name: &str) -> Option<PathBuf> {
+    which_in_path_env(name, std::env::var_os("PATH"))
 }
 
 /// Path to a local git-lfs binary on disk (not necessarily on PATH yet).
