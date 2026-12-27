@@ -2208,7 +2208,9 @@ impl QuickGitApp {
                                             title
                                         };
                                         if ui
-                                            .add(egui::Label::new(title).sense(egui::Sense::click()))
+                                            .add(
+                                                egui::Label::new(title).sense(egui::Sense::click()),
+                                            )
                                             .clicked()
                                         {
                                             activate = Some(index);
