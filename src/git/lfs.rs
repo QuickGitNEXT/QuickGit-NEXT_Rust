@@ -154,7 +154,14 @@ fn known_git_locations() -> Vec<PathBuf> {
         // Scoop / Chocolatey / user tools
         if let Some(u) = user {
             candidates.push(u.join("scoop").join("shims").join("git.exe"));
-            candidates.push(u.join("scoop").join("apps").join("git").join("current").join("cmd").join("git.exe"));
+            candidates.push(
+                u.join("scoop")
+                    .join("apps")
+                    .join("git")
+                    .join("current")
+                    .join("cmd")
+                    .join("git.exe"),
+            );
             candidates.push(
                 u.join("AppData")
                     .join("Local")

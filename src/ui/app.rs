@@ -762,9 +762,11 @@ impl QuickGitApp {
                 // Cap size so the History panel stays responsive on large changes.
                 self.diff_text = if d.len() > 400_000 {
                     let mut t = d[..400_000].to_string();
-                    t.push_str("
+                    t.push_str(
+                        "
 
-… [diff truncated for performance] …");
+… [diff truncated for performance] …",
+                    );
                     t
                 } else {
                     d
@@ -1109,12 +1111,7 @@ impl QuickGitApp {
         };
 
         // Do not hammer the API after completion.
-        if self
-            .watched_run
-            .as_ref()
-            .and_then(|r| r.status.as_deref())
-            == Some("completed")
-        {
+        if self.watched_run.as_ref().and_then(|r| r.status.as_deref()) == Some("completed") {
             return;
         }
 
