@@ -5,8 +5,9 @@ use crate::features::{
     StashService, StatusService, TagService,
 };
 use crate::git::{
-    install_lfs_local, lfs_available, lfs_install, lfs_ls_files, lfs_pull, lfs_push, lfs_track,
-    BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo,
+    install_lfs_local, lfs_available, lfs_cached_availability, lfs_install, lfs_ls_files, lfs_pull,
+    lfs_push, lfs_reset_detection, lfs_track, BranchInfo, CommitInfo, OpenRepo, RemoteInfo,
+    RepoError, StatusSnapshot, TagInfo,
 };
 use crate::github::{
     parse_github_owner_repo, parse_workflow_dispatch_inputs, GitHubClient, GitHubIssue, GitHubJob,
@@ -139,7 +140,19 @@ enum BgEvent {
     },
 }
 
+/// A Git LFS task running off the UI thread.
+struct LfsJob {
+    /// Shown next to the spinner while the task runs.
+    label: &'static str,
+    /// Whether the task can change the worktree, so panels need a reload.
+    refresh: bool,
+    /// `None` is a silent result (availability probe).
+    rx: Receiver<Option<Result<String, String>>>,
+}
+
 struct QuickGitApp {
+    /// Git LFS work running on a worker thread; at most one at a time.
+    lfs_job: Option<LfsJob>,
     prefs: Prefs,
     panel: Panel,
     repo: Option<OpenRepo>,
@@ -367,6 +380,7 @@ impl Default for QuickGitApp {
             profile_loaded: false,
             browse_loaded: false,
             lfs_track_pattern: String::new(),
+            lfs_job: None,
             theme_applied_dark: None,
         };
         // Always seed a writable clone base (never process CWD / Program Files).
@@ -1058,6 +1072,54 @@ impl QuickGitApp {
         }
     }
 
+    /// Run Git LFS work on a worker thread. These tasks download files and wait
+    /// on child processes, which would freeze the window if run in `update()`.
+    fn start_lfs_job(
+        &mut self,
+        ctx: &egui::Context,
+        label: &'static str,
+        refresh: bool,
+        work: impl FnOnce() -> Option<Result<String, RepoError>> + Send + 'static,
+    ) {
+        if self.lfs_job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(work().map(|r| r.map_err(|e| e.to_string())));
+            // egui sleeps when idle; wake it so the result is picked up.
+            ctx.request_repaint();
+        });
+        self.lfs_job = Some(LfsJob { label, refresh, rx });
+    }
+
+    /// Apply a finished Git LFS job, if any (non-blocking).
+    fn poll_lfs_job(&mut self) {
+        let Some(job) = self.lfs_job.as_ref() else {
+            return;
+        };
+        let refresh = job.refresh;
+        let result = match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("Git LFS task stopped unexpectedly".into()))
+            }
+        };
+        self.lfs_job = None;
+        match result {
+            Some(Ok(msg)) => {
+                self.set_status(msg);
+                if refresh {
+                    self.refresh_after_worktree_change();
+                }
+            }
+            Some(Err(e)) => self.set_error(e),
+            None => {}
+        }
+    }
+
     fn poll_watched_run(&mut self, ctx: &egui::Context) {
         // Apply any finished background poll first (non-blocking).
         if let Some(rx) = self.bg_rx.as_ref() {
@@ -1701,6 +1763,18 @@ impl QuickGitApp {
     }
 }
 
+/// Label of the silent availability probe.
+const LFS_CHECKING: &str = "Checking for Git LFS…";
+
+/// Use `fallback` when a command succeeded without printing anything.
+fn or_default(output: String, fallback: impl FnOnce() -> String) -> String {
+    if output.is_empty() {
+        fallback()
+    } else {
+        output
+    }
+}
+
 fn repo_name_from_url(url: &str) -> Option<String> {
     let u = url.trim().trim_end_matches('/');
     let u = u.strip_suffix(".git").unwrap_or(u);
@@ -1988,6 +2062,9 @@ impl QuickGitApp {
 
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Polled here so a job finishes even if the user has left the Status panel.
+        self.poll_lfs_job();
+
         let dark = self.prefs.dark;
         if self.theme_applied_dark != Some(dark) {
             Self::apply_modern_theme(ctx, dark);
@@ -3072,6 +3149,112 @@ impl QuickGitApp {
         }
     }
 
+    /// Body of the Git LFS section. This runs on every repaint, so it must only
+    /// read cached state and hand real work to [`Self::start_lfs_job`].
+    fn ui_lfs(&mut self, ui: &mut egui::Ui, repo: &OpenRepo, remote_name: &str) {
+        let ctx = ui.ctx().clone();
+        if let Some(job) = &self.lfs_job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(job.label);
+            });
+            return;
+        }
+        let Some(available) = lfs_cached_availability() else {
+            self.start_lfs_job(&ctx, LFS_CHECKING, false, || {
+                lfs_available();
+                None
+            });
+            ui.spinner();
+            return;
+        };
+
+        if !available {
+            ui.colored_label(
+                egui::Color32::from_rgb(200, 140, 80),
+                "Git LFS not found yet. Click Install Git LFS to download the official binary into your user config (no admin needed).",
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Install Git LFS")
+                    .on_hover_text("Downloads git-lfs into the QuickGitRust config folder and adds it to PATH for this app")
+                    .clicked()
+                {
+                    self.start_lfs_job(&ctx, "Downloading and installing Git LFS…", false, || {
+                        Some(install_lfs_local().map(|ver| format!("Git LFS ready: {ver}")))
+                    });
+                }
+                if ui.button("Check again").clicked() {
+                    lfs_reset_detection();
+                }
+            });
+            return;
+        }
+
+        ui.colored_label(
+            egui::Color32::from_rgb(100, 180, 100),
+            "Git LFS is available",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Install LFS in repo").clicked() {
+                let repo = repo.clone();
+                self.start_lfs_job(&ctx, "Installing LFS filters…", false, move || {
+                    Some(
+                        lfs_install(&repo).map(|s| {
+                            or_default(s, || "LFS filters installed for this repo.".into())
+                        }),
+                    )
+                });
+            }
+            if ui.button("LFS pull").clicked() {
+                let repo = repo.clone();
+                self.start_lfs_job(&ctx, "Pulling LFS files…", true, move || {
+                    Some(lfs_pull(&repo).map(|s| or_default(s, || "LFS pull complete.".into())))
+                });
+            }
+            if ui.button("LFS push").clicked() {
+                let repo = repo.clone();
+                let remote = remote_name.to_string();
+                self.start_lfs_job(&ctx, "Pushing LFS files…", false, move || {
+                    Some(
+                        lfs_push(&repo, &remote)
+                            .map(|s| or_default(s, || format!("LFS push to {remote} complete."))),
+                    )
+                });
+            }
+            if ui.button("List LFS files").clicked() {
+                let repo = repo.clone();
+                self.start_lfs_job(&ctx, "Listing LFS files…", false, move || {
+                    Some(lfs_ls_files(&repo).map(|s| {
+                        if s.is_empty() {
+                            "No LFS-tracked files in this checkout.".into()
+                        } else {
+                            format!("LFS files:\n{s}")
+                        }
+                    }))
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Track pattern");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.lfs_track_pattern)
+                    .desired_width(160.0_f32)
+                    .hint_text("*.psd"),
+            );
+            if ui.button("git lfs track").clicked() {
+                let repo = repo.clone();
+                let pattern = self.lfs_track_pattern.clone();
+                self.start_lfs_job(&ctx, "Updating .gitattributes…", true, move || {
+                    Some(
+                        lfs_track(&repo, &pattern)
+                            .map(|s| or_default(s, || format!("Tracking {pattern}"))),
+                    )
+                });
+            }
+        });
+    }
+
     fn ui_status(&mut self, ui: &mut egui::Ui) {
         Self::page_title(ui, "Status", self.prefs.dark);
         let Some(repo) = self.repo.clone() else {
@@ -3086,209 +3269,126 @@ impl QuickGitApp {
         let token = self.token_opt().map(|s| s.to_string());
 
         // Sync actions
-        ui.horizontal(|ui| {
-            if ui
-                .button("⬇ Pull")
-                .on_hover_text(format!("git pull ({remote_name})"))
-                .clicked()
-            {
-                match RemoteService::pull(&repo, &remote_name, token.as_deref()) {
-                    Ok(msg) => {
-                        // Best-effort LFS pull after content merge
-                        let lfs_note = if lfs_available() {
-                            match lfs_pull(&repo) {
-                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
-                                Ok(_) => " · LFS: up to date".into(),
-                                Err(e) => format!(" · LFS: {e}"),
-                            }
-                        } else {
-                            String::new()
-                        };
-                        self.set_status(format!("{msg}{lfs_note}"));
-                        self.refresh_after_worktree_change();
+        // Disabled while an LFS task runs, so two commands never share the worktree.
+        let idle = self
+            .lfs_job
+            .as_ref()
+            .map_or(true, |j| j.label == LFS_CHECKING);
+        ui.add_enabled_ui(idle, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("⬇ Pull")
+                    .on_hover_text(format!("git pull ({remote_name})"))
+                    .clicked()
+                {
+                    match RemoteService::pull(&repo, &remote_name, token.as_deref()) {
+                        Ok(msg) => {
+                            // Best-effort LFS pull after content merge
+                            let lfs_note = if lfs_available() {
+                                match lfs_pull(&repo) {
+                                    Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                    Ok(_) => " · LFS: up to date".into(),
+                                    Err(e) => format!(" · LFS: {e}"),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            self.set_status(format!("{msg}{lfs_note}"));
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            if ui
-                .button("⬆ Push")
-                .on_hover_text(format!("git push ({remote_name})"))
-                .clicked()
-            {
-                match RemoteService::push(&repo, &remote_name, token.as_deref()) {
-                    Ok(()) => {
-                        let lfs_note = if lfs_available() {
-                            match lfs_push(&repo, &remote_name) {
-                                Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
-                                Ok(_) => " · LFS: ok".into(),
-                                Err(e) => format!(" · LFS: {e}"),
-                            }
-                        } else {
-                            String::new()
-                        };
-                        self.set_status(format!("Pushed to {remote_name}.{lfs_note}"));
-                        self.refresh_after_worktree_change();
+                if ui
+                    .button("⬆ Push")
+                    .on_hover_text(format!("git push ({remote_name})"))
+                    .clicked()
+                {
+                    match RemoteService::push(&repo, &remote_name, token.as_deref()) {
+                        Ok(()) => {
+                            let lfs_note = if lfs_available() {
+                                match lfs_push(&repo, &remote_name) {
+                                    Ok(s) if !s.is_empty() => format!(" · LFS: {s}"),
+                                    Ok(_) => " · LFS: ok".into(),
+                                    Err(e) => format!(" · LFS: {e}"),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            self.set_status(format!("Pushed to {remote_name}.{lfs_note}"));
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            if ui
-                .button("Fetch")
-                .on_hover_text(format!("git fetch ({remote_name})"))
-                .clicked()
-            {
-                match RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref()) {
-                    Ok(()) => {
-                        self.set_status(format!("Fetched {remote_name}."));
-                        self.refresh_after_worktree_change();
+                if ui
+                    .button("Fetch")
+                    .on_hover_text(format!("git fetch ({remote_name})"))
+                    .clicked()
+                {
+                    match RemoteService::fetch_with_token(&repo, &remote_name, token.as_deref()) {
+                        Ok(()) => {
+                            self.set_status(format!("Fetched {remote_name}."));
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            ui.separator();
-            if ui
-                .button("Force pull")
-                .on_hover_text(
-                    "Fetch then hard-reset this branch to upstream (discards local commits & changes)",
-                )
-                .clicked()
-            {
-                match RemoteService::pull_force(&repo, &remote_name, token.as_deref()) {
-                    Ok(msg) => {
-                        let lfs_note = if lfs_available() {
-                            match lfs_pull(&repo) {
-                                Ok(_) => " · LFS pulled".into(),
-                                Err(e) => format!(" · LFS: {e}"),
-                            }
-                        } else {
-                            String::new()
-                        };
-                        self.set_status(format!("{msg}{lfs_note}"));
-                        self.refresh_after_worktree_change();
+                ui.separator();
+                if ui
+                    .button("Force pull")
+                    .on_hover_text(
+                        "Fetch then hard-reset this branch to upstream (discards local commits & changes)",
+                    )
+                    .clicked()
+                {
+                    match RemoteService::pull_force(&repo, &remote_name, token.as_deref()) {
+                        Ok(msg) => {
+                            let lfs_note = if lfs_available() {
+                                match lfs_pull(&repo) {
+                                    Ok(_) => " · LFS pulled".into(),
+                                    Err(e) => format!(" · LFS: {e}"),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            self.set_status(format!("{msg}{lfs_note}"));
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            if ui
-                .button("Force push")
-                .on_hover_text("Force-push current branch (overwrites remote history)")
-                .clicked()
-            {
-                match RemoteService::push_force(&repo, &remote_name, token.as_deref()) {
-                    Ok(()) => {
-                        let lfs_note = if lfs_available() {
-                            match lfs_push(&repo, &remote_name) {
-                                Ok(_) => " · LFS pushed".into(),
-                                Err(e) => format!(" · LFS: {e}"),
-                            }
-                        } else {
-                            String::new()
-                        };
-                        self.set_status(format!("Force-pushed to {remote_name}.{lfs_note}"));
-                        self.refresh_after_worktree_change();
+                if ui
+                    .button("Force push")
+                    .on_hover_text("Force-push current branch (overwrites remote history)")
+                    .clicked()
+                {
+                    match RemoteService::push_force(&repo, &remote_name, token.as_deref()) {
+                        Ok(()) => {
+                            let lfs_note = if lfs_available() {
+                                match lfs_push(&repo, &remote_name) {
+                                    Ok(_) => " · LFS pushed".into(),
+                                    Err(e) => format!(" · LFS: {e}"),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            self.set_status(format!("Force-pushed to {remote_name}.{lfs_note}"));
+                            self.refresh_after_worktree_change();
+                        }
+                        Err(e) => self.set_error(e.to_string()),
                     }
-                    Err(e) => self.set_error(e.to_string()),
                 }
-            }
-            ui.separator();
-            if ui.button("Refresh").clicked() {
-                self.refresh_after_worktree_change();
-            }
+                ui.separator();
+                if ui.button("Refresh").clicked() {
+                    self.refresh_after_worktree_change();
+                }
+            });
         });
 
         // Git LFS
         ui.add_space(6.0);
-        ui.collapsing("Git LFS", |ui| {
-            if !lfs_available() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(200, 140, 80),
-                    "Git LFS not found yet. Click Install Git LFS to download the official binary into your user config (no admin needed).",
-                );
-                if ui
-                    .button("Install Git LFS")
-                    .on_hover_text("Downloads git-lfs into the QuickGitRust config folder and adds it to PATH for this app")
-                    .clicked()
-                {
-                    match install_lfs_local() {
-                        Ok(ver) => self.set_status(format!("Git LFS ready: {ver}")),
-                        Err(e) => self.set_error(e.to_string()),
-                    }
-                }
-            } else {
-                ui.colored_label(
-                    egui::Color32::from_rgb(100, 180, 100),
-                    "Git LFS is available",
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Install LFS in repo").clicked() {
-                        match lfs_install(&repo) {
-                            Ok(s) => self.set_status(if s.is_empty() {
-                                "LFS filters installed for this repo.".into()
-                            } else {
-                                s
-                            }),
-                            Err(e) => self.set_error(e.to_string()),
-                        }
-                    }
-                    if ui.button("LFS pull").clicked() {
-                        match lfs_pull(&repo) {
-                            Ok(s) => {
-                                self.set_status(if s.is_empty() {
-                                    "LFS pull complete.".into()
-                                } else {
-                                    s
-                                });
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
-                        }
-                    }
-                    if ui.button("LFS push").clicked() {
-                        match lfs_push(&repo, &remote_name) {
-                            Ok(s) => self.set_status(if s.is_empty() {
-                                format!("LFS push to {remote_name} complete.")
-                            } else {
-                                s
-                            }),
-                            Err(e) => self.set_error(e.to_string()),
-                        }
-                    }
-                    if ui.button("List LFS files").clicked() {
-                        match lfs_ls_files(&repo) {
-                            Ok(s) => {
-                                if s.is_empty() {
-                                    self.set_status("No LFS-tracked files in this checkout.");
-                                } else {
-                                    self.set_status(format!("LFS files:\n{s}"));
-                                }
-                            }
-                            Err(e) => self.set_error(e.to_string()),
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Track pattern");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.lfs_track_pattern)
-                            .desired_width(160.0_f32)
-                            .hint_text("*.psd"),
-                    );
-                    if ui.button("git lfs track").clicked() {
-                        match lfs_track(&repo, &self.lfs_track_pattern.clone()) {
-                            Ok(s) => {
-                                self.set_status(if s.is_empty() {
-                                    format!("Tracking {}", self.lfs_track_pattern)
-                                } else {
-                                    s
-                                });
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.set_error(e.to_string()),
-                        }
-                    }
-                });
-            }
-        });
+        ui.collapsing("Git LFS", |ui| self.ui_lfs(ui, &repo, &remote_name));
 
         if let Some(st) = &self.status {
             ui.label(format!(

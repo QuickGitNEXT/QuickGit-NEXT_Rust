@@ -5,14 +5,41 @@
 //! full paths to `git` and `git-lfs` and inject them into the child environment.
 
 use crate::git::{OpenRepo, RepoError};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Pinned for reproducible auto-install; bump intentionally with packaging.
 const GIT_LFS_VERSION: &str = "3.6.1";
+
+/// Cached `git` lookup: outer `None` = not searched yet, inner `None` = not found.
+/// Misses are cached too, because a failed search starts PowerShell and
+/// `where.exe`, which is too expensive to repeat on every call.
+static GIT: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+/// Cached "is Git LFS usable?" answer: `None` = not probed yet.
+static AVAILABLE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Build a `Command` for a background helper process.
+///
+/// Release builds use the Windows GUI subsystem and so own no console. Windows
+/// then opens a new console window for every console child (git, powershell,
+/// where, tar) unless `CREATE_NO_WINDOW` is set. Children of `git`, including
+/// `git-lfs`, share its hidden console.
+fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    // Nobody can answer a prompt from an invisible console, so fail instead.
+    cmd.stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 fn git_lfs_exe_name() -> &'static str {
     if cfg!(windows) {
@@ -80,16 +107,9 @@ fn candidate_lfs_dirs() -> Vec<PathBuf> {
 
 /// Locate a usable `git` executable (PATH is often incomplete for GUI launches).
 fn find_git_binary() -> Option<PathBuf> {
-    // Cache only successful lookups so a later PATH fix / install can be found.
-    static GIT: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(p) = GIT.get() {
-        return Some(p.clone());
-    }
-    if let Some(p) = discover_git() {
-        let _ = GIT.set(p.clone());
-        return Some(p);
-    }
-    None
+    // The lock is held during discovery so concurrent callers do not search twice.
+    let mut cache = GIT.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.get_or_insert_with(discover_git).clone()
 }
 
 fn discover_git() -> Option<PathBuf> {
@@ -127,7 +147,7 @@ fn discover_git() -> Option<PathBuf> {
 }
 
 fn git_works(path: &Path) -> bool {
-    Command::new(path)
+    hidden_command(path)
         .args(["--version"])
         .output()
         .map(|o| o.status.success())
@@ -201,8 +221,8 @@ $u = [Environment]::GetEnvironmentVariable('Path','User');
 Write-Output $m;
 Write-Output $u;
 "#;
-    if let Ok(out) = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", ps])
+    if let Ok(out) = hidden_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
         .output()
     {
         if out.status.success() {
@@ -224,7 +244,7 @@ Write-Output $u;
 
 #[cfg(windows)]
 fn windows_where(name: &str) -> Option<PathBuf> {
-    let out = Command::new("where.exe").arg(name).output().ok()?;
+    let out = hidden_command("where.exe").arg(name).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -270,7 +290,7 @@ pub fn local_lfs_path() -> Option<PathBuf> {
 }
 
 fn binary_responds(path: &Path) -> bool {
-    Command::new(path)
+    hidden_command(path)
         .arg("version")
         .output()
         .map(|o| o.status.success())
@@ -320,7 +340,7 @@ fn git_command() -> Result<Command, RepoError> {
                 .into(),
         )
     })?;
-    let mut cmd = Command::new(git);
+    let mut cmd = hidden_command(git);
     cmd.env("PATH", child_path_env());
     Ok(cmd)
 }
@@ -333,15 +353,6 @@ fn system_lfs_available() -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-fn activate_local_lfs(path: &Path) -> bool {
-    // Prefer verifying the binary itself; PATH injection happens per-command.
-    if !binary_responds(path) {
-        return false;
-    }
-    // Also try via git once PATH is composed
-    system_lfs_available() || true
 }
 
 /// Ensure local git-lfs is discoverable. Does not download (use [`install_lfs_local`]).
@@ -407,7 +418,7 @@ fn download_lfs_to_config() -> Result<PathBuf, RepoError> {
     drop(file);
 
     let status = if archive_name.ends_with(".zip") {
-        Command::new("tar")
+        hidden_command("tar")
             .args([
                 "-xf",
                 &archive_path.to_string_lossy(),
@@ -416,7 +427,7 @@ fn download_lfs_to_config() -> Result<PathBuf, RepoError> {
             ])
             .status()
     } else {
-        Command::new("tar")
+        hidden_command("tar")
             .args([
                 "-xzf",
                 &archive_path.to_string_lossy(),
@@ -473,6 +484,8 @@ fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
 
 /// Force a (re)download into the config bin. Returns version string or error.
 pub fn install_lfs_local() -> Result<String, RepoError> {
+    // Only the Windows-specific copy below reads `path`.
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let path = download_lfs_to_config()?;
     // Optionally copy next to Git for Windows so `git lfs` finds it without PATH tricks
     #[cfg(windows)]
@@ -486,7 +499,9 @@ pub fn install_lfs_local() -> Result<String, RepoError> {
             }
         }
     }
-    let _ = activate_local_lfs(&path);
+    // Drop the earlier "not found" answer so the UI sees the new binary.
+    lfs_reset_detection();
+    lfs_available();
     lfs_version()
 }
 
@@ -526,15 +541,33 @@ fn run_in(repo_path: &Path, args: &[&str]) -> Result<String, RepoError> {
     }
 }
 
+/// Last known availability, without starting any process. Safe to call from
+/// the UI thread on every frame; `None` means nobody has probed yet.
+pub fn lfs_cached_availability() -> Option<bool> {
+    *AVAILABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Forget cached lookups, e.g. after the user installs Git or Git LFS.
+pub fn lfs_reset_detection() {
+    *GIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *AVAILABLE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// Whether `git lfs` is available (system, bundled, config).
+///
+/// The first call starts processes and can block; later calls are cached.
 pub fn lfs_available() -> bool {
-    ensure_lfs_path();
-    if system_lfs_available() {
-        return true;
+    if let Some(known) = lfs_cached_availability() {
+        return known;
     }
-    local_lfs_path()
-        .map(|p| binary_responds(&p))
-        .unwrap_or(false)
+    ensure_lfs_path();
+    // Probe without holding the lock so the UI can keep reading the cache.
+    let found = system_lfs_available()
+        || local_lfs_path()
+            .map(|p| binary_responds(&p))
+            .unwrap_or(false);
+    *AVAILABLE.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+    found
 }
 
 pub fn lfs_version() -> Result<String, RepoError> {
@@ -547,7 +580,7 @@ pub fn lfs_version() -> Result<String, RepoError> {
         }
     }
     if let Some(p) = local_lfs_path() {
-        let out = Command::new(&p)
+        let out = hidden_command(&p)
             .arg("version")
             .output()
             .map_err(|e| RepoError::Msg(format!("git-lfs: {e}")))?;
