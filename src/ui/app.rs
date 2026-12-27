@@ -2222,6 +2222,7 @@ impl QuickGitApp {
                                             "Close repository tab",
                                             false,
                                             true,
+                                            accent,
                                         )
                                         .clicked()
                                         {
@@ -2240,7 +2241,6 @@ impl QuickGitApp {
                 self.close_tab_at(index);
             }
             let has_repo = self.repo.is_some();
-            let _ = fg;
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0_f32;
@@ -2266,8 +2266,11 @@ impl QuickGitApp {
                     );
                 }
                 let menu_resp = menu_btn.on_hover_text("Menu");
-                let menu_popup = egui::Popup::menu(&menu_resp);
-                menu_popup.show(|ui| {
+                let menu_id = ui.make_persistent_id("chromebook_menu_popup");
+                if menu_resp.clicked() {
+                    ui.memory_mut(|mem| mem.toggle_popup(menu_id));
+                }
+                egui::popup_below_widget(ui, menu_id, &menu_resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                     let in_repository = has_repo
                         && matches!(
                             self.panel,
@@ -2301,7 +2304,7 @@ impl QuickGitApp {
                             if ui.selectable_label(self.panel == panel, label).clicked() {
                                 self.panel = panel;
                                 self.ensure_panel_data(panel);
-                                ui.close_menu();
+                                ui.memory_mut(|mem| mem.close_popup());
                             }
                         }
                     } else {
@@ -2319,7 +2322,7 @@ impl QuickGitApp {
                             if ui.selectable_label(self.panel == panel, label).clicked() {
                                 self.panel = panel;
                                 self.ensure_panel_data(panel);
-                                ui.close_menu();
+                                ui.memory_mut(|mem| mem.close_popup());
                             }
                         }
                     }
@@ -2333,6 +2336,7 @@ impl QuickGitApp {
                         "Refresh current view",
                         false,
                         true,
+                        accent,
                     )
                     .clicked()
                 {
@@ -2358,6 +2362,7 @@ impl QuickGitApp {
                     "Repositories",
                     self.panel == Panel::Home,
                     true,
+                    accent,
                 )
                 .clicked()
                 {
@@ -2372,6 +2377,7 @@ impl QuickGitApp {
                     "Open repository in a new tab",
                     false,
                     true,
+                    accent,
                 )
                 .clicked()
                 {
