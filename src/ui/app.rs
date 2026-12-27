@@ -2371,9 +2371,10 @@ impl QuickGitApp {
                         ui.memory_mut(|mem| mem.close_popup());
                     }
                     if ui.input(|i| i.pointer.any_click())
-                        && !area_resp.response.rect.contains(
-                            ui.input(|i| i.pointer.interact_pos().unwrap_or_default()),
-                        )
+                        && !area_resp
+                            .response
+                            .rect
+                            .contains(ui.input(|i| i.pointer.interact_pos().unwrap_or_default()))
                         && !menu_resp.clicked()
                     {
                         ui.memory_mut(|mem| mem.close_popup());
