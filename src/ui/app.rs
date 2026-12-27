@@ -5,8 +5,8 @@ use crate::features::{
     StashService, StatusService, TagService,
 };
 use crate::git::{
-    lfs_available, lfs_install, lfs_ls_files, lfs_pull, lfs_push, lfs_track, BranchInfo,
-    CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo,
+    install_lfs_local, lfs_available, lfs_install, lfs_ls_files, lfs_pull, lfs_push, lfs_track,
+    BranchInfo, CommitInfo, OpenRepo, RemoteInfo, StatusSnapshot, TagInfo,
 };
 use crate::github::{
     parse_github_owner_repo, parse_workflow_dispatch_inputs, GitHubClient, GitHubIssue, GitHubJob,
@@ -3110,8 +3110,18 @@ impl QuickGitApp {
             if !lfs_available() {
                 ui.colored_label(
                     egui::Color32::from_rgb(200, 140, 80),
-                    "Git LFS not found. Official packages ship a bundled git-lfs — reinstall QuickGitRust, or install system git-lfs from https://git-lfs.com and restart.",
+                    "Git LFS not found yet. Click Install Git LFS to download the official binary into your user config (no admin needed).",
                 );
+                if ui
+                    .button("Install Git LFS")
+                    .on_hover_text("Downloads git-lfs into the QuickGitRust config folder and adds it to PATH for this app")
+                    .clicked()
+                {
+                    match install_lfs_local() {
+                        Ok(ver) => self.set_status(format!("Git LFS ready: {ver}")),
+                        Err(e) => self.set_error(e.to_string()),
+                    }
+                }
             } else {
                 ui.colored_label(
                     egui::Color32::from_rgb(100, 180, 100),
