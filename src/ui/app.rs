@@ -18,6 +18,7 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +115,10 @@ struct RepoSession {
     watched_run_id: Option<u64>,
     watched_run: Option<GitHubWorkflowRun>,
     watched_jobs: Vec<GitHubJob>,
+    /// Background network results (workflow watch, etc.).
+    bg_rx: Option<Receiver<BgEvent>>,
+    /// True while a background workflow poll is in flight.
+    bg_watch_busy: bool,
     workflow_inputs: Vec<(String, String)>,
     status_loaded: bool,
     branches_loaded: bool,
@@ -129,7 +134,17 @@ struct RepoSession {
     releases_loaded: bool,
 }
 
-pub struct QuickGitApp {
+pub 
+/// Results from background network work (keeps the UI thread responsive).
+enum BgEvent {
+    WorkflowPoll {
+        run_id: u64,
+        run: Result<GitHubWorkflowRun, String>,
+        jobs: Result<Vec<GitHubJob>, String>,
+    },
+}
+
+struct QuickGitApp {
     prefs: Prefs,
     panel: Panel,
     repo: Option<OpenRepo>,
@@ -334,6 +349,8 @@ impl Default for QuickGitApp {
             watched_run: None,
             watch_last_poll: None,
             watched_jobs: Vec::new(),
+            bg_rx: None,
+            bg_watch_busy: false,
             workflow_inputs: Vec::new(),
             app_log: Vec::new(),
             status_loaded: false,
@@ -743,7 +760,16 @@ impl QuickGitApp {
         };
         match DiffService::workdir(repo) {
             Ok(d) => {
-                self.diff_text = d;
+                // Cap size so the History panel stays responsive on large changes.
+                self.diff_text = if d.len() > 400_000 {
+                    let mut t = d[..400_000].to_string();
+                    t.push_str("
+
+… [diff truncated for performance] …");
+                    t
+                } else {
+                    d
+                };
                 self.diff_loaded = true;
             }
             Err(e) => {
@@ -918,8 +944,8 @@ impl QuickGitApp {
         let ts = chrono::Local::now().format("%H:%M:%S");
         let line = format!("[{ts}] {}", msg.as_ref());
         self.app_log.push(line);
-        if self.app_log.len() > 2000 {
-            let drain = self.app_log.len() - 2000;
+        if self.app_log.len() > 500 {
+            let drain = self.app_log.len() - 500;
             self.app_log.drain(0..drain);
         }
     }
@@ -1041,18 +1067,73 @@ impl QuickGitApp {
         }
     }
 
-    fn poll_watched_run(&mut self) {
+    fn poll_watched_run(&mut self, ctx: &egui::Context) {
+        // Apply any finished background poll first (non-blocking).
+        if let Some(rx) = self.bg_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(BgEvent::WorkflowPoll { run_id, run, jobs }) => {
+                    self.bg_watch_busy = false;
+                    if self.watched_run_id != Some(run_id) {
+                        // User stopped watching or switched runs.
+                    } else {
+                        match run {
+                            Ok(run) => {
+                                let done = run.status.as_deref() == Some("completed");
+                                let conclusion = run.conclusion.clone().unwrap_or_default();
+                                self.watched_run = Some(run);
+                                if done {
+                                    self.set_status(format!(
+                                        "Workflow run {run_id} completed ({conclusion})."
+                                    ));
+                                    // Stop further polling — keeps UI idle.
+                                    self.watch_last_poll = Some(Instant::now());
+                                }
+                            }
+                            Err(e) => self.set_error(format!("watch: {e}")),
+                        }
+                        match jobs {
+                            Ok(j) => self.watched_jobs = j,
+                            Err(e) => self.app_log_push(format!("jobs: {e}")),
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.bg_rx = None;
+                    self.bg_watch_busy = false;
+                }
+            }
+        }
+
         let Some(run_id) = self.watched_run_id else {
             return;
         };
-        let should = match self.watch_last_poll {
-            None => true,
-            Some(t) => t.elapsed() >= Duration::from_secs(2),
-        };
-        if !should {
+
+        // Do not hammer the API after completion.
+        if self
+            .watched_run
+            .as_ref()
+            .and_then(|r| r.status.as_deref())
+            == Some("completed")
+        {
             return;
         }
-        self.watch_last_poll = Some(Instant::now());
+
+        if self.bg_watch_busy {
+            // Still waiting on the worker — schedule a light wake-up.
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+
+        let should = match self.watch_last_poll {
+            None => true,
+            Some(t) => t.elapsed() >= Duration::from_secs(3),
+        };
+        if !should {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+
         let (Some(o), Some(n), Some(client)) = (
             self.gh_owner.clone(),
             self.gh_name.clone(),
@@ -1060,21 +1141,23 @@ impl QuickGitApp {
         ) else {
             return;
         };
-        match client.get_workflow_run(&o, &n, run_id) {
-            Ok(run) => {
-                let done = run.status.as_deref() == Some("completed");
-                let conclusion = run.conclusion.clone().unwrap_or_default();
-                self.watched_run = Some(run);
-                if done {
-                    self.set_status(format!("Workflow run {run_id} completed ({conclusion})."));
-                }
-            }
-            Err(e) => self.set_error(format!("watch: {e}")),
-        }
-        match client.list_workflow_jobs(&o, &n, run_id) {
-            Ok(jobs) => self.watched_jobs = jobs,
-            Err(e) => self.app_log_push(format!("jobs: {e}")),
-        }
+
+        let (tx, rx) = mpsc::channel();
+        self.bg_rx = Some(rx);
+        self.bg_watch_busy = true;
+        self.watch_last_poll = Some(Instant::now());
+
+        std::thread::spawn(move || {
+            let run = client
+                .get_workflow_run(&o, &n, run_id)
+                .map_err(|e| e.to_string());
+            let jobs = client
+                .list_workflow_jobs(&o, &n, run_id)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::WorkflowPoll { run_id, run, jobs });
+        });
+        // Wake UI soon to pick up the result.
+        ctx.request_repaint_after(Duration::from_millis(300));
     }
 
     fn load_workflow_inputs_for_selected(&mut self) {
@@ -2008,17 +2091,44 @@ impl eframe::App for QuickGitApp {
                             )
                             .clicked()
                     {
+                        // Refresh only what the current panel needs — avoids multi-second freezes.
                         self.invalidate_git_cache();
-                        self.issues_loaded = false;
-                        self.pulls_loaded = false;
-                        self.actions_loaded = false;
-                        self.releases_loaded = false;
-                        self.refresh_all();
-                        if self.panel == Panel::Files {
-                            self.refresh_fm();
-                            self.fm_loaded = true;
+                        match self.panel {
+                            Panel::Status => {
+                                self.refresh_status();
+                                self.refresh_stash();
+                            }
+                            Panel::Branches => self.refresh_branches(),
+                            Panel::History => {
+                                self.refresh_log();
+                                self.refresh_diff();
+                            }
+                            Panel::Remotes => self.refresh_remotes(),
+                            Panel::Files => {
+                                self.refresh_fm();
+                                self.fm_loaded = true;
+                            }
+                            Panel::Issues => {
+                                self.issues_loaded = false;
+                                self.load_issues();
+                            }
+                            Panel::Pulls => {
+                                self.pulls_loaded = false;
+                                self.load_pulls();
+                            }
+                            Panel::Actions => {
+                                self.actions_loaded = false;
+                                self.load_actions();
+                            }
+                            Panel::Releases => {
+                                self.releases_loaded = false;
+                                self.load_releases();
+                                self.refresh_tags();
+                            }
+                            _ => {
+                                self.refresh_status();
+                            }
                         }
-                        self.ensure_panel_data(self.panel);
                         self.set_status("Refreshed.");
                     }
                     if has_repo {
@@ -2308,11 +2418,7 @@ impl eframe::App for QuickGitApp {
             });
 
         if self.panel == Panel::Actions && self.watched_run_id.is_some() {
-            self.poll_watched_run();
-            // Keep repainting while watching a run
-            if self.watched_run.as_ref().and_then(|r| r.status.as_deref()) != Some("completed") {
-                ctx.request_repaint_after(Duration::from_secs(2));
-            }
+            self.poll_watched_run(ctx);
         }
 
         egui::CentralPanel::default()
@@ -4431,10 +4537,10 @@ impl QuickGitApp {
                                     (done / total).clamp(0.0, 0.99)
                                 };
                                 // Only animate while running — continuous animate forces perpetual repaint/stutter.
-                                let animate = status != "completed" && status != "unknown";
+                                // animate(false): continuous animation forces permanent repaints/jitter
                                 let bar = egui::ProgressBar::new(frac)
                                     .show_percentage()
-                                    .animate(animate);
+                                    .animate(false);
                                 ui.add(bar);
                                 ui.horizontal(|ui| {
                                     if ui.link("Open on GitHub").clicked() {
