@@ -2270,7 +2270,7 @@ impl QuickGitApp {
                 if menu_resp.clicked() {
                     ui.memory_mut(|mem| mem.toggle_popup(menu_id));
                 }
-                if ui.ctx().memory(|mem| mem.is_popup_open(menu_id)) {
+                if egui::Memory::with_lock(ui.ctx(), |mem| mem.is_popup_open(menu_id)) {
                     let menu_width = 188.0_f32;
                     let screen_rect = ui.ctx().screen_rect();
                     let right_x = menu_rect.right().min(screen_rect.right() - 8.0_f32);
@@ -2323,8 +2323,14 @@ impl QuickGitApp {
                                                     ("Wiki", Panel::Wiki),
                                                 ] {
                                                     let btn = ui.add(
-                                                        egui::Button::new(egui::RichText::new(label))
-                                                        .selected(self.panel == panel),
+                                                        egui::Button::selectable(
+                                                            self.panel == panel,
+                                                            egui::RichText::new(
+                                                                label,
+                                                            )
+                                                            .nowrap(),
+                                                        )
+                                                        .wrap(false),
                                                     );
                                                     if btn.clicked() {
                                                         self.panel = panel;
@@ -2347,8 +2353,14 @@ impl QuickGitApp {
                                                     ("App log", Panel::AppLog),
                                                 ] {
                                                     let btn = ui.add(
-                                                        egui::Button::new(egui::RichText::new(label))
-                                                        .selected(self.panel == panel),
+                                                        egui::Button::selectable(
+                                                            self.panel == panel,
+                                                            egui::RichText::new(
+                                                                label,
+                                                            )
+                                                            .nowrap(),
+                                                        )
+                                                        .wrap(false),
                                                     );
                                                     if btn.clicked() {
                                                         self.panel = panel;
@@ -2412,13 +2424,11 @@ impl QuickGitApp {
                 } else {
                     "Not signed in"
                 };
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(auth_label)
-                            .size(11.5)
-                            .color(Self::muted_color(dark)),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend),
+                ui.label(
+                    egui::RichText::new(auth_label)
+                        .size(11.5)
+                        .color(Self::muted_color(dark))
+                        .nowrap(),
                 );
 
                 // 5. Left of signed-in account: New repository tab (+) button.
