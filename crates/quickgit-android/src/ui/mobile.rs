@@ -12,7 +12,7 @@ use quickgit_core::features::{
 use quickgit_core::git::{FileStatusEntry, OpenRepo};
 use quickgit_core::github::GitHubClient;
 use quickgit_core::prefs::Prefs;
-use quickgit_core::theme::{self, Palette};
+use quickgit_core::theme::Palette;
 use egui::{self, Align, Color32, Layout, RichText, ScrollArea, Vec2};
 use std::path::PathBuf;
 
@@ -223,7 +223,7 @@ impl eframe::App for MobileApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.panel)
-                    .stroke(egui::Stroke::new(1.0, pal.border.gamma_multiply(0.4)))
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.4)))
                     .inner_margin(egui::Margin::symmetric(4.0, 6.0)),
             )
             .show(ctx, |ui| {
@@ -453,8 +453,10 @@ impl MobileApp {
         }
         ui.label(RichText::new("Branches").size(20.0).strong().color(pal.text));
         ui.add_space(8.0);
+        let branches = self.branches.clone();
+        let mut checkout_name: Option<String> = None;
         ScrollArea::vertical().show(ui, |ui| {
-            for b in &self.branches {
+            for b in &branches {
                 let label = if b.is_head {
                     format!("● {}", b.name)
                 } else {
@@ -469,19 +471,22 @@ impl MobileApp {
                     )
                     .clicked()
                 {
-                    if let Some(repo) = self.repo.as_ref() {
-                        match BranchService::checkout(repo, &b.name) {
-                            Ok(()) => {
-                                self.status_msg = format!("Checked out {}", b.name);
-                                self.refresh_all();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
-                        }
-                    }
+                    checkout_name = Some(b.name.clone());
                 }
                 ui.add_space(4.0);
             }
         });
+        if let Some(name) = checkout_name {
+            if let Some(repo) = self.repo.as_ref() {
+                match BranchService::checkout(repo, &name) {
+                    Ok(()) => {
+                        self.status_msg = format!("Checked out {name}");
+                        self.refresh_all();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+        }
     }
 
     fn ui_more(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -646,7 +651,7 @@ fn touch_button(ui: &mut egui::Ui, pal: &Palette, label: &str) -> bool {
     ui.add(
         egui::Button::new(RichText::new(label).color(pal.text))
             .fill(pal.panel)
-            .stroke(egui::Stroke::new(1.0, pal.border.gamma_multiply(0.5)))
+            .stroke(egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.5)))
             .min_size(Vec2::new(0.0, 40.0)),
     )
     .clicked()
@@ -679,7 +684,7 @@ fn apply_mobile_style(ctx: &egui::Context, pal: &Palette, dark: bool) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(14.0, 10.0);
-    style.interaction.interaction_radius = 8.0;
+    style.interaction.interact_radius = 8.0;
     ctx.set_style(style);
     let mut visuals = if dark {
         egui::Visuals::dark()
