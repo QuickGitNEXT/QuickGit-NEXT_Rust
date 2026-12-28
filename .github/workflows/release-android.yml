@@ -80,6 +80,32 @@ jobs:
           echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           echo "Using ANDROID_HOME=${ANDROID_HOME:-unset}"
           test -f "$ANDROID_NDK_HOME/source.properties"
+
+          # openssl-src looks for aarch64-linux-android-{ar,ranlib,clang}.
+          # NDK ships llvm-* only — add prefixed shims on PATH.
+          PREBUILT="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*)"
+          BIN="$PREBUILT/bin"
+          SHIM="$(pwd)/.ndk-shim"
+          mkdir -p "$SHIM"
+          for tool in ar ranlib strip nm objdump; do
+            src="$BIN/llvm-$tool"
+            if [ -x "$src" ]; then
+              ln -sfn "$src" "$SHIM/aarch64-linux-android-$tool"
+            fi
+          done
+          # clang wrappers
+          if [ -x "$BIN/clang" ]; then
+            ln -sfn "$BIN/clang" "$SHIM/aarch64-linux-android-clang"
+            ln -sfn "$BIN/clang++" "$SHIM/aarch64-linux-android-clang++"
+          fi
+          export PATH="$SHIM:$BIN:$PATH"
+          export AR_aarch64_linux_android=llvm-ar
+          export RANLIB_aarch64_linux_android=llvm-ranlib
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RANLIB=llvm-ranlib
+          which aarch64-linux-android-ranlib
+          aarch64-linux-android-ranlib --version | head -1
+
           cargo apk build -p quickgit-android --release \
             --no-default-features --features android
           mkdir -p dist

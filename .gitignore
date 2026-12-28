@@ -8,3 +8,4 @@
 *.apk
 *.aab
 .env
+.ndk-shim/
