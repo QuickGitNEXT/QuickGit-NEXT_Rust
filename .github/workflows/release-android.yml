@@ -26,8 +26,11 @@ jobs:
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked || cargo install cargo-apk
 
+      # Do not install the obsolete `tools` package (removed from modern sdkmanager).
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
 
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
@@ -53,8 +56,6 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.path }}
-          # Prefer ANDROID_HOME from setup-android; fall back if only SDK_ROOT is set
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="${{ steps.ndk.outputs.path }}"
@@ -69,6 +70,7 @@ jobs:
           mkdir -p dist
           find target -name '*.apk' -print -exec cp -v {} dist/ \; || true
           ls -la dist/
+          test -n "$(find dist -name '*.apk' | head -1)"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
