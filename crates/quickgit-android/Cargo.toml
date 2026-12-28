@@ -31,7 +31,7 @@ tracing-subscriber = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 android-activity = { version = "0.6", optional = true }
-winit = { version = "0.30", default-features = false, optional = true }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
