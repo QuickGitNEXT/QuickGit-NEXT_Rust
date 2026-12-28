@@ -200,7 +200,11 @@ impl eframe::App for MobileApp {
         // Top status strip
         egui::TopBottomPanel::top("top")
             .exact_height(48.0)
-            .frame(egui::Frame::none().fill(pal.panel).inner_margin(egui::Margin::symmetric(12.0, 8.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.panel)
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new("QuickGit").color(pal.text).size(18.0));
@@ -231,10 +235,16 @@ impl eframe::App for MobileApp {
                     nav_item(&mut cols[0], &pal, "Repos", self.tab == Tab::Repos, || {
                         self.tab = Tab::Repos
                     });
-                    nav_item(&mut cols[1], &pal, "Status", self.tab == Tab::Status, || {
-                        self.tab = Tab::Status;
-                        self.refresh_all();
-                    });
+                    nav_item(
+                        &mut cols[1],
+                        &pal,
+                        "Status",
+                        self.tab == Tab::Status,
+                        || {
+                            self.tab = Tab::Status;
+                            self.refresh_all();
+                        },
+                    );
                     nav_item(
                         &mut cols[2],
                         &pal,
@@ -263,7 +273,11 @@ impl eframe::App for MobileApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg).inner_margin(egui::Margin::same(12.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(egui::Margin::same(12.0)),
+            )
             .show(ctx, |ui| {
                 if !self.error_msg.is_empty() {
                     ui.colored_label(Color32::from_rgb(220, 80, 80), &self.error_msg);
@@ -287,7 +301,12 @@ impl eframe::App for MobileApp {
 
 impl MobileApp {
     fn ui_repos(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.label(RichText::new("Repositories").size(20.0).strong().color(pal.text));
+        ui.label(
+            RichText::new("Repositories")
+                .size(20.0)
+                .strong()
+                .color(pal.text),
+        );
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
@@ -432,13 +451,9 @@ impl MobileApp {
                     .show(ui, |ui| {
                         ui.label(RichText::new(&c.summary).strong().color(pal.text));
                         ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                &c.id[..c.id.len().min(8)],
-                                c.author
-                            ))
-                            .size(11.5)
-                            .color(pal.muted),
+                            RichText::new(format!("{} · {}", &c.id[..c.id.len().min(8)], c.author))
+                                .size(11.5)
+                                .color(pal.muted),
                         );
                     });
                 ui.add_space(6.0);
@@ -451,7 +466,12 @@ impl MobileApp {
             ui.label(RichText::new("Open a repository from Repos.").color(pal.muted));
             return;
         }
-        ui.label(RichText::new("Branches").size(20.0).strong().color(pal.text));
+        ui.label(
+            RichText::new("Branches")
+                .size(20.0)
+                .strong()
+                .color(pal.text),
+        );
         ui.add_space(8.0);
         let branches = self.branches.clone();
         let mut checkout_name: Option<String> = None;
@@ -517,10 +537,13 @@ impl MobileApp {
                         .desired_width(f32::INFINITY)
                         .hint_text("https://github.com/org/repo.git"),
                 );
-                ui.label(RichText::new("Destination folder").size(12.0).color(pal.muted));
+                ui.label(
+                    RichText::new("Destination folder")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.clone_dest)
-                        .desired_width(f32::INFINITY),
+                    egui::TextEdit::singleline(&mut self.clone_dest).desired_width(f32::INFINITY),
                 );
                 if touch_button(ui, pal, "Clone now") {
                     let url = self.clone_url.trim().to_string();
