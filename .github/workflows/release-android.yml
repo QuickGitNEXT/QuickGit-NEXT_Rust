@@ -26,36 +26,56 @@ jobs:
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked || cargo install cargo-apk
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         id: ndk
         with:
           ndk-version: r26d
+          add-to-path: true
           link-to-sdk: true
+
+      - name: Verify NDK layout
+        run: |
+          echo "NDK path=${{ steps.ndk.outputs.path }}"
+          test -f "${{ steps.ndk.outputs.path }}/source.properties"
+          cat "${{ steps.ndk.outputs.path }}/source.properties"
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          ls -la "${{ steps.ndk.outputs.path }}" | head
+
+      - name: Host preview build
+        run: cargo build -p quickgit-android --release --features desktop-preview
 
       - name: Build APK
         env:
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.path }}
+          # Prefer ANDROID_HOME from setup-android; fall back if only SDK_ROOT is set
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
-          # Host-side check of the mobile crate first
-          cargo build -p quickgit-android --release --features desktop-preview
-          # APK (experimental — may need extra openssl/git2 flags for NDK)
-          cargo apk build -p quickgit-android --release --no-default-features --features android || {
-            echo "::warning::cargo apk build failed; uploading host preview build note only"
-            mkdir -p dist
-            echo "APK build requires further NDK/openssl wiring; mobile crate builds for host preview." > dist/README-android.txt
-            exit 0
-          }
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${{ steps.ndk.outputs.path }}"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          fi
+          echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "Using ANDROID_HOME=${ANDROID_HOME:-unset}"
+          cargo apk build -p quickgit-android --release \
+            --no-default-features --features android
           mkdir -p dist
-          find target -name '*.apk' -exec cp {} dist/ \; || true
+          find target -name '*.apk' -print -exec cp -v {} dist/ \; || true
+          ls -la dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: quickgitnext-android
           path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release (android)
