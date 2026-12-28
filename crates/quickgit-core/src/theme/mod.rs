@@ -4,8 +4,10 @@ use std::cell::Cell;
 
 use egui::{self, Color32, Stroke};
 
-pub use super::data::CHOICES;
-use super::data::{CHROME, CINNAMON, MATE, PLASMA, UBUNTU, WINDOWS};
+mod data;
+
+pub use data::CHOICES;
+use data::{CHROME, CINNAMON, MATE, PLASMA, UBUNTU, WINDOWS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
