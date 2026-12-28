@@ -9,3 +9,5 @@
 *.aab
 .env
 .ndk-shim/
+*.keystore
+android-release.keystore

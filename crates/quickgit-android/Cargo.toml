@@ -49,3 +49,11 @@ name = "android.permission.INTERNET"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
+
+# CI generates this keystore in the Android APK workflow (throwaway, not for Play Store).
+[package.metadata.android.signing.release]
+path = "android-release.keystore"
+keystore_password = "android"
+key_alias = "quickgitnext"
+key_password = "android"
+
