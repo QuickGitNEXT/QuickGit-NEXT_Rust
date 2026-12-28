@@ -6,6 +6,7 @@
 //! Foundations (open repo, status, commit, history, branches, remotes, clone, GitHub)
 //! reuse the desktop Rust services under `crate::{git,features,github,prefs}`.
 
+use egui::{self, Align, Color32, Layout, RichText, ScrollArea, Vec2};
 use quickgit_core::features::{
     BranchService, CloneService, CommitService, HistoryService, RemoteService, StatusService,
 };
@@ -13,7 +14,6 @@ use quickgit_core::git::{FileStatusEntry, OpenRepo};
 use quickgit_core::github::GitHubClient;
 use quickgit_core::prefs::Prefs;
 use quickgit_core::theme::Palette;
-use egui::{self, Align, Color32, Layout, RichText, ScrollArea, Vec2};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
