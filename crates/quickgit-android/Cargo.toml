@@ -11,12 +11,7 @@ description = "QuickGitNext Android / mobile UI (egui)"
 [lib]
 name = "quickgit_android"
 path = "src/lib.rs"
-crate-type = ["lib", "cdylib"]
-
-[[bin]]
-name = "quickgitnext-android"
-path = "src/main.rs"
-required-features = ["desktop-preview"]
+crate-type = ["cdylib"]
 
 [features]
 default = ["desktop-preview"]
