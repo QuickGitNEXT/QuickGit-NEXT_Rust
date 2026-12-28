@@ -13,9 +13,7 @@ pub use ui::mobile::MobileApp;
 #[cfg(all(target_os = "android", feature = "android"))]
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {
-    use eframe::NativeOptions;
-
-    let mut options = NativeOptions::default();
+    let mut options = eframe::NativeOptions::default();
     options.android_app = Some(app);
     options.viewport = egui::ViewportBuilder::default().with_title("QuickGitNext");
 

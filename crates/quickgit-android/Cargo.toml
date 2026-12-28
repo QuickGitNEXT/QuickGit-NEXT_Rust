@@ -21,7 +21,7 @@ required-features = ["desktop-preview"]
 [features]
 default = ["desktop-preview"]
 desktop-preview = ["eframe/default_fonts", "eframe/glow"]
-android = ["eframe/android-native-activity", "dep:android-activity"]
+android = ["eframe/android-native-activity", "eframe/glow", "eframe/default_fonts", "dep:android-activity", "dep:winit"]
 
 [dependencies]
 quickgit-core = { workspace = true }
@@ -31,6 +31,7 @@ tracing-subscriber = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 android-activity = { version = "0.6", optional = true }
+winit = { version = "0.30", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
