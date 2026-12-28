@@ -37,7 +37,10 @@ impl Default for Prefs {
         Self {
             recent_repos: Vec::new(),
             dark: true,
+            #[cfg(not(target_os = "android"))]
             chromebook_mode: false,
+            #[cfg(target_os = "android")]
+            chromebook_mode: true,
             color_style: default_style(),
             default_clone_dir: None,
             github_token: None,

@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "QuickGitNext Android / mobile UI (egui)"
+autobins = false
 
 [lib]
 name = "quickgit_android"
@@ -20,6 +21,7 @@ android = ["eframe/android-native-activity", "eframe/glow", "eframe/default_font
 
 [dependencies]
 quickgit-core = { workspace = true }
+quickgit-desktop = { path = "../quickgit-desktop" }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

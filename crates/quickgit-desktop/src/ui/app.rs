@@ -160,7 +160,7 @@ struct GitNetJob {
     rx: Receiver<Result<String, String>>,
 }
 
-struct QuickGitApp {
+pub struct QuickGitApp {
     /// Git LFS work running on a worker thread; at most one at a time.
     lfs_job: Option<LfsJob>,
     /// Push / pull / fetch running off the UI thread (keeps Windows responsive).
@@ -8786,7 +8786,17 @@ fn format_size(n: u64) -> String {
     }
 }
 
+impl QuickGitApp {
+    /// Android entry: same full UI as desktop, locked to Chromebook mode.
+    pub fn new_for_android(_cc: &eframe::CreationContext<'_>) -> Self {
+        let mut app = Self::default();
+        app.prefs.chromebook_mode = true;
+        app
+    }
+}
+
 pub fn run_gui() -> eframe::Result<()> {
+
     // app_id / WM_CLASS must match StartupWMClass in the .desktop file so the
     // panel (Cinnamon, GNOME, etc.) groups the window with the pinned launcher
     // instead of showing a second icon.
