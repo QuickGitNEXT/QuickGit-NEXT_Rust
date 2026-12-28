@@ -25,3 +25,8 @@ egui = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# Cross-compile openssl from source for Android (host uses system openssl via vendored-openssl on git2).
+[target.'cfg(target_os = "android")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+
