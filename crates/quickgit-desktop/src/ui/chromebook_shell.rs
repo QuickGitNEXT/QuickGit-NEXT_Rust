@@ -262,18 +262,18 @@ fn menu_row(ui: &mut egui::Ui, item: &MenuItem) -> egui::Response {
 /// QuickGitNext + "rust" mark at low opacity, bottom centre, above the content.
 pub fn watermark(ctx: &egui::Context) {
     // Bump id when the embedded asset changes so stale textures are not reused.
-    let id = egui::Id::new("chromebook_watermark_rust_v2");
+    let id = egui::Id::new("chromebook_watermark_rust_v3");
     let texture = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         Some(t) => t,
         None => {
-            // QuickGitNext mark with "rust" under the logo (Rust desktop branding).
+            // QuickGitNext mark with "rust" on the bottom of the logo (Rust branding).
             let bytes = include_bytes!("../../assets/icon-rust.png");
             let Ok(icon) = eframe::icon_data::from_png_bytes(bytes) else {
                 return;
             };
             let size = [icon.width as usize, icon.height as usize];
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
-            let t = ctx.load_texture("watermark_rust_v2", image, egui::TextureOptions::LINEAR);
+            let t = ctx.load_texture("watermark_rust_v3", image, egui::TextureOptions::LINEAR);
             ctx.data_mut(|d| d.insert_temp(id, t.clone()));
             t
         }
@@ -285,7 +285,7 @@ pub fn watermark(ctx: &egui::Context) {
     );
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     // A painter, not a widget, so it never intercepts clicks.
-    // Slightly higher alpha so the "rust" label under the mark remains readable.
+    // Slightly higher alpha so the on-logo "rust" label remains readable.
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, id))
         .image(texture.id(), rect, uv, Color32::from_white_alpha(40));
 }
