@@ -26,7 +26,6 @@ jobs:
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked || cargo install cargo-apk
 
-      # Do not install the obsolete `tools` package (removed from modern sdkmanager).
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -40,31 +39,47 @@ jobs:
           add-to-path: true
           link-to-sdk: true
 
-      - name: Verify NDK layout
+      - name: Resolve NDK path
+        id: ndkpath
         run: |
-          echo "NDK path=${{ steps.ndk.outputs.path }}"
-          test -f "${{ steps.ndk.outputs.path }}/source.properties"
-          cat "${{ steps.ndk.outputs.path }}/source.properties"
-          echo "ANDROID_HOME=${ANDROID_HOME:-}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
-          ls -la "${{ steps.ndk.outputs.path }}" | head
+          set -euo pipefail
+          # nttld/setup-ndk exposes "ndk-path" (not "path")
+          CANDIDATE="${{ steps.ndk.outputs.ndk-path }}"
+          if [ -z "$CANDIDATE" ]; then
+            CANDIDATE="${{ steps.ndk.outputs.path }}"
+          fi
+          if [ -z "$CANDIDATE" ] || [ ! -f "$CANDIDATE/source.properties" ]; then
+            # link-to-sdk installs under $ANDROID_HOME/ndk/<version>
+            CANDIDATE="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [ -z "$CANDIDATE" ] || [ ! -f "$CANDIDATE/source.properties" ]; then
+            echo "Could not resolve NDK with source.properties"
+            echo "ANDROID_HOME=${ANDROID_HOME:-}"
+            ls -la "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" || true
+            exit 1
+          fi
+          echo "NDK_HOME=$CANDIDATE" >> "$GITHUB_ENV"
+          echo "path=$CANDIDATE" >> "$GITHUB_OUTPUT"
+          echo "Resolved NDK: $CANDIDATE"
+          cat "$CANDIDATE/source.properties"
 
       - name: Host preview build
         run: cargo build -p quickgit-android --release --features desktop-preview
 
       - name: Build APK
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.path }}
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.path }}
+          ANDROID_NDK_HOME: ${{ env.NDK_HOME }}
+          ANDROID_NDK_ROOT: ${{ env.NDK_HOME }}
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${{ steps.ndk.outputs.path }}"
-          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          export ANDROID_NDK_HOME="${NDK_HOME}"
+          export ANDROID_NDK_ROOT="${NDK_HOME}"
           if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
             export ANDROID_HOME="$ANDROID_SDK_ROOT"
           fi
           echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           echo "Using ANDROID_HOME=${ANDROID_HOME:-unset}"
+          test -f "$ANDROID_NDK_HOME/source.properties"
           cargo apk build -p quickgit-android --release \
             --no-default-features --features android
           mkdir -p dist
