@@ -1,0 +1,76 @@
+name: Release Android
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android-apk:
+    name: "Android APK (aarch64)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --locked || cargo install cargo-apk
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26d
+          link-to-sdk: true
+
+      - name: Build APK
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.path }}
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.path }}
+        run: |
+          # Host-side check of the mobile crate first
+          cargo build -p quickgit-android --release --features desktop-preview
+          # APK (experimental — may need extra openssl/git2 flags for NDK)
+          cargo apk build -p quickgit-android --release --no-default-features --features android || {
+            echo "::warning::cargo apk build failed; uploading host preview build note only"
+            mkdir -p dist
+            echo "APK build requires further NDK/openssl wiring; mobile crate builds for host preview." > dist/README-android.txt
+            exit 0
+          }
+          mkdir -p dist
+          find target -name '*.apk' -exec cp {} dist/ \; || true
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickgitnext-android
+          path: dist/
+          if-no-files-found: warn
+
+  publish:
+    name: Publish GitHub Release (android)
+    needs: android-apk
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: quickgitnext-android
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,16 +1,10 @@
 /target
-Cargo.lock
+**/target
 **/*.rs.bk
 .idea/
 .vscode/
-*.swp
-
-# Bundled git-lfs binaries (fetched in CI)
-packaging/vendor/git-lfs/git-lfs
-packaging/vendor/git-lfs/git-lfs.exe
-packaging/vendor/.git-lfs-tmp-*
-
-# Bundled MinGit and its WiX file list (scripts/bundle-git.py)
-packaging/vendor/mingit/
-packaging/vendor/MinGit-*.zip
-wix/git-files.wxs
+*.iml
+.DS_Store
+*.apk
+*.aab
+.env

@@ -1,0 +1,178 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prefs {
+    pub recent_repos: Vec<String>,
+    pub dark: bool,
+    /// Use the Chromebook-style browser shell instead of the native Rust sidebar.
+    /// Missing in older prefs files, so those continue to default to Rust Mode.
+    #[serde(default)]
+    pub chromebook_mode: bool,
+    /// Theme id as used by the Kotlin apps ("ACCENT", "NORD", ...).
+    #[serde(default = "default_style")]
+    pub color_style: String,
+    pub default_clone_dir: Option<String>,
+    /// GitHub Personal Access Token (stored locally; treat config dir as sensitive).
+    #[serde(default)]
+    pub github_token: Option<String>,
+    /// Cached GitHub username from last successful auth.
+    #[serde(default)]
+    pub github_username: Option<String>,
+    /// Git author name used when committing (overrides missing git config).
+    #[serde(default)]
+    pub git_user_name: Option<String>,
+    /// Git author email used when committing (overrides missing git config).
+    #[serde(default)]
+    pub git_user_email: Option<String>,
+}
+
+fn default_style() -> String {
+    "ACCENT".to_string()
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            recent_repos: Vec::new(),
+            dark: true,
+            chromebook_mode: false,
+            color_style: default_style(),
+            default_clone_dir: None,
+            github_token: None,
+            github_username: None,
+            git_user_name: None,
+            git_user_email: None,
+        }
+    }
+}
+
+impl Prefs {
+    pub fn config_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("QuickGitNext")
+    }
+
+    /// Writable base directory for clones when the user has not set one.
+    /// Prefer Documents/Repos, then home/Repos — never the process CWD
+    /// (GUI launches from Start Menu often start in Program Files → access denied).
+    pub fn default_clone_base() -> PathBuf {
+        if let Some(docs) = dirs::document_dir() {
+            return docs.join("Repos");
+        }
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Repos");
+        }
+        Self::config_dir().join("clones")
+    }
+
+    /// Effective clone base: user preference if set and non-empty, else default_clone_base().
+    pub fn effective_clone_base(&self) -> PathBuf {
+        self.default_clone_dir
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::default_clone_base)
+    }
+
+    /// Platform Downloads folder / QuickGitNext (created on demand).
+    /// Windows: %USERPROFILE%\Downloads\QuickGitNext
+    /// Linux:   ~/Downloads/QuickGitNext
+    pub fn downloads_dir() -> PathBuf {
+        let base = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("QuickGitNext");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    /// Full path for an in-app download with the given file name.
+    pub fn download_path(file_name: &str) -> PathBuf {
+        let name = PathBuf::from(file_name)
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_else(|| file_name.into());
+        Self::downloads_dir().join(name)
+    }
+
+    pub fn path() -> PathBuf {
+        Self::config_dir().join("prefs.json")
+    }
+
+    pub fn load() -> Self {
+        match fs::read_to_string(Self::path()) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        fs::create_dir_all(Self::config_dir())?;
+        fs::write(
+            Self::path(),
+            serde_json::to_string_pretty(self).unwrap_or_default(),
+        )
+    }
+
+    pub fn remember_repo(&mut self, path: &str) {
+        self.recent_repos.retain(|p| p != path);
+        self.recent_repos.insert(0, path.to_string());
+        self.recent_repos.truncate(30);
+        let _ = self.save();
+    }
+
+    pub fn is_github_logged_in(&self) -> bool {
+        self.github_token
+            .as_ref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn clear_github(&mut self) {
+        self.github_token = None;
+        self.github_username = None;
+        let _ = self.save();
+    }
+
+    pub fn git_identity(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.git_user_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+            self.git_user_email
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Prefs;
+
+    #[test]
+    fn existing_preferences_default_to_rust_mode() {
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"recent_repos":[],"dark":true,"default_clone_dir":null}"#)
+                .expect("legacy preferences should deserialize");
+
+        assert!(!prefs.chromebook_mode);
+    }
+
+    #[test]
+    fn chromebook_mode_round_trips() {
+        let prefs = Prefs {
+            chromebook_mode: true,
+            ..Prefs::default()
+        };
+        let encoded = serde_json::to_string(&prefs).expect("preferences should serialize");
+        let decoded: Prefs =
+            serde_json::from_str(&encoded).expect("preferences should deserialize");
+
+        assert!(decoded.chromebook_mode);
+    }
+}
