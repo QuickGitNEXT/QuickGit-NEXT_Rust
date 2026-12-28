@@ -22,6 +22,36 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+/// Native file dialogs — unavailable on Android (rfd has no backend there).
+#[cfg(not(target_os = "android"))]
+mod native_dialogs {
+    use std::path::{Path, PathBuf};
+    pub fn pick_folder(title: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).pick_folder()
+    }
+    pub fn pick_folder_simple() -> Option<PathBuf> {
+        native_dialogs::pick_folder_simple()
+    }
+    pub fn pick_file(title: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).pick_file()
+    }
+    pub fn save_file(title: &str, dir: &Path) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .set_directory(dir)
+            .save_file()
+    }
+}
+#[cfg(target_os = "android")]
+mod native_dialogs {
+    use std::path::{Path, PathBuf};
+    pub fn pick_folder(_title: &str) -> Option<PathBuf> { None }
+    pub fn pick_folder_simple() -> Option<PathBuf> { None }
+    pub fn pick_file(_title: &str) -> Option<PathBuf> { None }
+    pub fn save_file(_title: &str, _dir: &Path) -> Option<PathBuf> { None }
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
     /// Landing: list of local repos + links to app-level tools.
@@ -990,9 +1020,7 @@ impl QuickGitApp {
     }
 
     fn open_folder_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Open Git repository")
-            .pick_folder()
+        if let Some(path) = native_dialogs::pick_folder("Open Git repository")
         {
             self.try_open_path(path);
         }
@@ -1520,10 +1548,7 @@ impl QuickGitApp {
         let Some(dir) = self.fm_abs() else {
             return;
         };
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Create new file")
-            .set_directory(&dir)
-            .save_file()
+        if let Some(path) = native_dialogs::save_file("Create new file", &dir)
         {
             if let Err(e) = fs::write(&path, b"") {
                 self.set_error(e.to_string());
@@ -1794,9 +1819,7 @@ impl QuickGitApp {
         if targets.len() == 1 {
             let target = &targets[0];
             if target.is_dir() {
-                if let Some(src) = rfd::FileDialog::new()
-                    .set_title("Choose local folder to copy over the selected folder")
-                    .pick_folder()
+                if let Some(src) = native_dialogs::pick_folder("Choose local folder to copy over the selected folder")
                 {
                     match copy_dir_recursive(&src, target) {
                         Ok(()) => {
@@ -1812,9 +1835,7 @@ impl QuickGitApp {
                         Err(e) => self.error_msg = e,
                     }
                 }
-            } else if let Some(src) = rfd::FileDialog::new()
-                .set_title("Choose local file to overwrite the selected file")
-                .pick_file()
+            } else if let Some(src) = native_dialogs::pick_file("Choose local file to overwrite the selected file")
             {
                 match fs::copy(&src, target) {
                     Ok(_) => {
@@ -1831,9 +1852,7 @@ impl QuickGitApp {
         }
 
         // Multi-select: pick a local directory; overwrite each selected item by basename.
-        if let Some(src_root) = rfd::FileDialog::new()
-            .set_title("Choose local folder — matching names overwrite selected items")
-            .pick_folder()
+        if let Some(src_root) = native_dialogs::pick_folder("Choose local folder — matching names overwrite selected items")
         {
             let mut ok = 0usize;
             let mut errors = Vec::new();
@@ -1876,9 +1895,7 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = rfd::FileDialog::new()
-            .set_title("Import local file into this folder")
-            .pick_file()
+        if let Some(src) = native_dialogs::pick_file("Import local file into this folder")
         {
             let name = src
                 .file_name()
@@ -1901,9 +1918,7 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = rfd::FileDialog::new()
-            .set_title("Import local folder into this folder")
-            .pick_folder()
+        if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder")
         {
             let name = src
                 .file_name()
@@ -2878,9 +2893,7 @@ impl QuickGitApp {
                 self.open_folder_dialog();
             }
             if ui.button("Init new…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Create new Git repository")
-                    .pick_folder()
+                if let Some(path) = native_dialogs::pick_folder("Create new Git repository")
                 {
                     match OpenRepo::init(&path) {
                         Ok(repo) => {
@@ -4154,7 +4167,7 @@ impl QuickGitApp {
             ui.label("Clone into");
             ui.text_edit_singleline(&mut self.browse_clone_dest);
             if ui.button("Browse…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                if let Some(p) = native_dialogs::pick_folder_simple() {
                     self.browse_clone_dest = p.display().to_string();
                 }
             }
@@ -5968,7 +5981,7 @@ impl QuickGitApp {
                 .hint_text(format!("{placeholder}/<repo-name>"));
             ui.add(edit);
             if ui.button("Browse…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                if let Some(p) = native_dialogs::pick_folder_simple() {
                     self.clone_dest = p.display().to_string();
                 }
             }
@@ -6100,7 +6113,7 @@ impl QuickGitApp {
                 }
                 ui.add_space(8.0);
                 if Self::primary_button(ui, "Save root").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    if let Some(p) = native_dialogs::pick_folder_simple() {
                         self.prefs.default_clone_dir = Some(p.display().to_string());
                         self.browse_clone_dest = p.display().to_string();
                         self.clone_dest = p.display().to_string();
@@ -6305,7 +6318,7 @@ impl QuickGitApp {
                 let _ = self.prefs.save();
             }
             if ui.button("Browse…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                if let Some(p) = native_dialogs::pick_folder_simple() {
                     self.prefs.default_clone_dir = Some(p.display().to_string());
                     self.browse_clone_dest = p.display().to_string();
                     self.clone_dest = p.display().to_string();
