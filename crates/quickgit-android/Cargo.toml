@@ -14,7 +14,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [features]
-default = ["desktop-preview"]
+default = []
 desktop-preview = ["eframe/default_fonts", "eframe/glow"]
 android = ["eframe/android-native-activity", "eframe/glow", "eframe/default_fonts", "dep:android-activity", "dep:winit"]
 
