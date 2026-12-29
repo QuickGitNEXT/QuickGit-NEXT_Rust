@@ -9,5 +9,6 @@
 *.aab
 .env
 .ndk-shim/
+# Keep the committed release keystore so APK updates share one signature.
 *.keystore
-android-release.keystore
+!crates/quickgit-android/android-release.keystore

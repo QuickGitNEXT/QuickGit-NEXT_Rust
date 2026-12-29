@@ -106,9 +106,11 @@ jobs:
           which aarch64-linux-android-ranlib
           aarch64-linux-android-ranlib --version | head -1
 
-          # Throwaway release keystore for CI APK packaging (not for Play distribution)
+          # Use the committed keystore so every APK shares the same signature
+          # (sideload updates without uninstall). Fallback only if missing.
           KEYSTORE="crates/quickgit-android/android-release.keystore"
           if [ ! -f "$KEYSTORE" ]; then
+            echo "WARNING: committed keystore missing — generating a one-off (updates will require uninstall)"
             keytool -genkeypair -v -storetype PKCS12 \
               -keystore "$KEYSTORE" \
               -alias quickgitnext \
@@ -117,6 +119,7 @@ jobs:
               -dname "CN=QuickGitNext CI, OU=CI, O=QuickGitNext, L=Internet, ST=NA, C=US"
           fi
           ls -la "$KEYSTORE"
+          keytool -list -keystore "$KEYSTORE" -storepass android
 
           cargo apk build -p quickgit-android --release \
             --no-default-features --features android
