@@ -30,7 +30,7 @@ mod native_dialogs {
         rfd::FileDialog::new().set_title(title).pick_folder()
     }
     pub fn pick_folder_simple() -> Option<PathBuf> {
-        native_dialogs::pick_folder_simple()
+        rfd::FileDialog::new().pick_folder()
     }
     pub fn pick_file(title: &str) -> Option<PathBuf> {
         rfd::FileDialog::new().set_title(title).pick_file()
