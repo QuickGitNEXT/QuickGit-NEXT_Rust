@@ -4925,6 +4925,9 @@ impl QuickGitApp {
 
         // Changed files card
         Self::chrome_card(ui, |ui| {
+            if self.phone {
+                ui.set_min_width(ui.available_width());
+            }
             ui.label(
                 egui::RichText::new("Changed files")
                     .size(13.0)
@@ -5006,10 +5009,23 @@ impl QuickGitApp {
                     .max_height(220.0)
                     .show(ui, |ui| {
                         for e in &entries {
-                            ui.horizontal(|ui| {
+                            // A phone has no room for the path and both buttons on one line.
+                            let phone = self.phone;
+                            let layout = if phone {
+                                egui::Layout::top_down(egui::Align::Min)
+                            } else {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            };
+                            ui.with_layout(layout, |ui| {
                                 ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
+                                let actions = if phone {
+                                    egui::Layout::left_to_right(egui::Align::Center)
+                                } else {
+                                    egui::Layout::right_to_left(egui::Align::Center)
+                                };
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 28.0),
+                                    actions,
                                     |ui| {
                                         if ui.small_button("Unstage").clicked() {
                                             match CommitService::unstage_paths(repo, &[&e.path]) {
@@ -8953,7 +8969,9 @@ fn format_size(n: u64) -> String {
 
 impl QuickGitApp {
     /// Android entry: same full UI as desktop, locked to Chromebook mode.
-    pub fn new_for_android(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new_for_android(cc: &eframe::CreationContext<'_>) -> Self {
+        // The default sizes read small on a handset.
+        cc.egui_ctx.set_zoom_factor(1.15);
         let mut app = Self::default();
         app.prefs.chromebook_mode = true;
         app.phone = true;

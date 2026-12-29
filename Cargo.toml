@@ -5,6 +5,7 @@ members = [
     "crates/quickgit-desktop",
     "crates/quickgit-android",
 ]
+exclude = ["vendor/egui_glow"]
 default-members = ["crates/quickgit-desktop"]
 
 [workspace.package]
@@ -41,3 +42,7 @@ quickgit-core = { path = "crates/quickgit-core" }
 lto = true
 codegen-units = 1
 strip = true
+
+# Patched copy of egui_glow 0.29.1: see vendor/egui_glow/src/shader.
+[patch.crates-io]
+egui_glow = { path = "vendor/egui_glow" }

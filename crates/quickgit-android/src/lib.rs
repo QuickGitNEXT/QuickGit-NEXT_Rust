@@ -13,6 +13,11 @@ pub mod ui;
 fn android_main(app: android_activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
+    // Android sets no usable HOME, which leaves settings, tokens and clones
+    // pointing at the read-only root. Set it before anything reads prefs.
+    if let Some(dir) = app.internal_data_path() {
+        std::env::set_var("HOME", dir);
+    }
     let insets_app = app.clone();
 
     let mut options = eframe::NativeOptions::default();
