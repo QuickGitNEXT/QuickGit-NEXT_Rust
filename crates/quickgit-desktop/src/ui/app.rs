@@ -4710,7 +4710,7 @@ impl QuickGitApp {
             };
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
-                .width(ui.available_width().min(280.0).max(160.0))
+                .width(ui.available_width().clamp(160.0, 280.0))
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
@@ -7651,7 +7651,7 @@ impl QuickGitApp {
             ui.label(egui::RichText::new("Workflow").size(13.0).color(pal.muted));
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
-                .width(ui.available_width().min(320.0).max(140.0))
+                .width(ui.available_width().clamp(140.0, 320.0))
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
@@ -7783,7 +7783,7 @@ impl QuickGitApp {
                         .fill(pal.card)
                         .inner_margin(egui::Margin::same(10.0))
                         .rounding(egui::Rounding::same(10.0))
-                        .stroke(egui::Stroke::new(1.0, pal.border.gamma_multiply(0.4)))
+                        .stroke(egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.4)))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
