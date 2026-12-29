@@ -5,6 +5,16 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 3.0.1 or v3.0.1). Creates a GitHub Release with this tag."
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -18,6 +28,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            # tag push: refs/tags/v1.2.3 → v1.2.3
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          # Normalize: always store with leading v for the git tag
+          RAW="${RAW#v}"
+          if [ -z "$RAW" ]; then
+            echo "Version is empty"
+            exit 1
+          fi
+          TAG="v${RAW}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$RAW" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -122,7 +153,15 @@ jobs:
           cargo apk build -p quickgit-android --release \
             --no-default-features --features android
           mkdir -p dist
-          find target -name '*.apk' -print -exec cp -v {} dist/ \; || true
+          VER="${{ steps.ver.outputs.version }}"
+          find target -name '*.apk' -print | while read -r apk; do
+            base="$(basename "$apk")"
+            # Prefer a versioned name for the release asset
+            out="dist/QuickGit-NEXT-${VER}-aarch64.apk"
+            cp -v "$apk" "$out"
+            # Also keep original name for artifact convenience
+            cp -v "$apk" "dist/$base"
+          done
           ls -la dist/
           test -n "$(find dist -name '*.apk' | head -1)"
 
@@ -137,16 +176,46 @@ jobs:
     name: Publish GitHub Release (android)
     needs: android-apk
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Tag pushes always publish; manual runs publish when a version was given.
+    if: >-
+      startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '')
     steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          RAW="${RAW#v}"
+          if [ -z "$RAW" ]; then
+            echo "Version is empty"
+            exit 1
+          fi
+          TAG="v${RAW}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$RAW" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG"
+
       - uses: actions/download-artifact@v4
         with:
           name: quickgitnext-android
           path: release-assets
+
+      - name: List release assets
+        run: ls -la release-assets/
+
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Android ${{ steps.ver.outputs.tag }}
           files: release-assets/*
           generate_release_notes: true
           fail_on_unmatched_files: false
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease == 'true' }}
+          draft: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
