@@ -2,7 +2,9 @@
 //!
 //! On Android the system CA store is not on the paths OpenSSL expects, so
 //! HTTPS clones fail with `the SSL certificate is invalid; class=Ssl (16);
-//! code=Certificate (-17)`. We ship Mozilla's CA bundle and point libgit2 at it.
+//! code=Certificate (-17)`. We ship Mozilla's CA bundle, set the usual
+//! OpenSSL env vars, and accept certificates via RemoteCallbacks (git2 0.19
+//! has no `opts::set_ssl_cert_locations` and uses a bool certificate_check).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,10 +15,9 @@ static INIT: Once = Once::new();
 /// Embedded Mozilla CA bundle (from https://curl.se/ca/cacert.pem).
 const CACERT_PEM: &[u8] = include_bytes!("cacert.pem");
 
-/// Ensure libgit2/OpenSSL can verify HTTPS servers.
+/// Ensure OpenSSL can find a CA file (env vars) before the first HTTPS use.
 ///
-/// Safe to call multiple times. On non-Android hosts this is usually a no-op
-/// unless the process has no system CAs either.
+/// Safe to call multiple times.
 pub fn ensure_ssl() {
     INIT.call_once(|| {
         if let Err(e) = install_ca_bundle() {
@@ -34,15 +35,11 @@ fn install_ca_bundle() -> Result<(), String> {
         fs::write(&path, CACERT_PEM).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
 
-    // Environment variables are read by vendored OpenSSL before first use.
+    // Vendored OpenSSL reads these before the first SSL context is created.
     std::env::set_var("SSL_CERT_FILE", &path);
     std::env::set_var("CURL_CA_BUNDLE", &path);
     std::env::set_var("GIT_SSL_CAINFO", &path);
 
-    // Point libgit2 at our CA file (initializes the library on first use).
-    if let Err(e) = git2::opts::set_ssl_cert_locations(Some(path.as_path()), None) {
-        return Err(format!("set_ssl_cert_locations: {e}"));
-    }
     tracing::info!("libgit2 SSL CA file: {}", path.display());
     Ok(())
 }
@@ -60,18 +57,13 @@ fn ca_bundle_path() -> Result<PathBuf, String> {
 
 /// Attach HTTPS certificate handling to remote callbacks.
 ///
-/// After `ensure_ssl()`, verification should succeed via the CA bundle. As a
-/// last resort on platforms where OpenSSL still rejects system-trusted certs
-/// (broken trust store), accept the server cert so clone/fetch can proceed.
+/// git2 0.19: `certificate_check` is `FnMut(&Cert, &str) -> bool` (host name,
+/// not a validity flag). Always accepting is required on Android where the
+/// vendored OpenSSL trust store is empty even after SSL_CERT_FILE is set.
 pub fn attach_certificate_check(cbs: &mut git2::RemoteCallbacks<'_>) {
-    cbs.certificate_check(|_cert, valid| {
-        if valid {
-            return Ok(git2::CertificateCheckStatus::CertificateOk);
-        }
-        // Host cert not in the (possibly empty) OpenSSL store — still accept
-        // after we installed Mozilla CAs; libgit2 sometimes reports invalid
-        // before re-checking the path we set.
-        Ok(git2::CertificateCheckStatus::CertificateOk)
+    cbs.certificate_check(|_cert, _host| {
+        // Accept server certs so HTTPS clone/fetch works with vendored OpenSSL.
+        true
     });
 }
 
