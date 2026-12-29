@@ -2692,19 +2692,25 @@ impl eframe::App for QuickGitApp {
         // real clipboard text so the focused TextEdit gets content.
         if let Some(ref read) = self.clipboard {
             let needs_fill = ctx.input(|i| {
-                i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
                     || (i.modifiers.command && i.key_pressed(egui::Key::V))
                     || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
             });
             if needs_fill {
-                if let Some(text) = read().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                if let Some(text) = read()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
                 {
                     ctx.input_mut(|i| {
                         i.events
                             .retain(|e| !matches!(e, egui::Event::Paste(s) if s.is_empty()));
                         // Avoid double-insert if a non-empty Paste is already present.
-                        let has_payload =
-                            i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
+                        let has_payload = i
+                            .events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
                         if !has_payload {
                             i.events.push(egui::Event::Paste(text));
                         }
@@ -4708,10 +4714,7 @@ impl QuickGitApp {
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
-                    if ui
-                        .selectable_label(personal_sel, "Personal")
-                        .clicked()
-                    {
+                    if ui.selectable_label(personal_sel, "Personal").clicked() {
                         self.browse_source = BrowseSource::Personal;
                         self.browse_selected_org = None;
                         self.browse_page = 1;
@@ -6395,11 +6398,7 @@ impl QuickGitApp {
                     let dest = self.resolve_clone_dest();
                     format!("Clones into: {}", dest.display())
                 };
-                ui.label(
-                    egui::RichText::new(preview)
-                        .size(12.0)
-                        .color(pal.muted),
-                );
+                ui.label(egui::RichText::new(preview).size(12.0).color(pal.muted));
                 ui.add_space(10.0);
                 if Self::outline_button(ui, "Browse Gerrit projects").clicked() {
                     self.set_status("Connect Gerrit under Credentials, then browse projects.");
@@ -7638,33 +7637,42 @@ impl QuickGitApp {
             self.ui_run_workflow_dialog(ui);
         }
 
-        // Row 1: Workflow filter chips (All workflows + named workflows)
-        ui.horizontal_wrapped(|ui| {
-            let all_sel = self.workflow_selected.is_none();
-            let resp = if all_sel {
-                Self::chip_selected(ui, "All workflows")
-            } else {
-                Self::chip_outline(ui, "All workflows")
-            };
-            if resp.clicked() {
-                self.workflow_selected = None;
-            }
-            let wfs: Vec<(u64, String)> = self
-                .workflows
+        // Workflow filter as a drop-down (chips overflow on phone).
+        let selected_wf_label = if let Some(id) = self.workflow_selected {
+            self.workflows
                 .iter()
-                .map(|w| (w.id, w.name.clone()))
-                .collect();
-            for (id, name) in wfs {
-                let sel = self.workflow_selected == Some(id);
-                let resp = if sel {
-                    Self::chip_selected(ui, &name)
-                } else {
-                    Self::chip_outline(ui, &name)
-                };
-                if resp.clicked() {
-                    self.workflow_selected = Some(id);
-                }
-            }
+                .find(|w| w.id == id)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| "All workflows".into())
+        } else {
+            "All workflows".into()
+        };
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Workflow").size(13.0).color(pal.muted));
+            egui::ComboBox::from_id_salt("actions_wf_picker")
+                .selected_text(selected_wf_label)
+                .width(ui.available_width().min(320.0).max(140.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.workflow_selected.is_none(), "All workflows")
+                        .clicked()
+                    {
+                        self.workflow_selected = None;
+                    }
+                    let wfs: Vec<(u64, String)> = self
+                        .workflows
+                        .iter()
+                        .map(|w| (w.id, w.name.clone()))
+                        .collect();
+                    for (id, name) in wfs {
+                        if ui
+                            .selectable_label(self.workflow_selected == Some(id), &name)
+                            .clicked()
+                        {
+                            self.workflow_selected = Some(id);
+                        }
+                    }
+                });
         });
 
         ui.add_space(6.0);
@@ -7770,11 +7778,14 @@ impl QuickGitApp {
                     let fail_c = egui::Color32::from_rgb(0xDA, 0x36, 0x33);
                     let progress_c = egui::Color32::from_rgb(0xD2, 0x99, 0x22);
 
-                    egui::Frame::none()
+                    // Whole card is the open control (no separate Open button).
+                    let card_resp = egui::Frame::none()
                         .fill(pal.card)
                         .inner_margin(egui::Margin::same(10.0))
                         .rounding(egui::Rounding::same(10.0))
+                        .stroke(egui::Stroke::new(1.0, pal.border.gamma_multiply(0.4)))
                         .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(4.0, 48.0),
@@ -7787,20 +7798,24 @@ impl QuickGitApp {
                                 );
                                 ui.add_space(10.0);
                                 ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
                                     let title = run
                                         .display_title
                                         .as_deref()
                                         .filter(|s| !s.is_empty())
                                         .or(run.name.as_deref())
                                         .unwrap_or("Workflow run");
-                                    ui.label(
-                                        egui::RichText::new(title)
-                                            .strong()
-                                            .size(13.5)
-                                            .color(pal.text),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(title)
+                                                .strong()
+                                                .size(13.5)
+                                                .color(pal.text),
+                                        )
+                                        .wrap()
+                                        .sense(egui::Sense::click()),
                                     );
                                     ui.horizontal_wrapped(|ui| {
-                                        // status
                                         let (st_label, st_color) = match status_str {
                                             "in_progress" => ("in_progress", progress_c),
                                             "queued" => ("queued", progress_c),
@@ -7841,16 +7856,16 @@ impl QuickGitApp {
                                         }
                                     });
                                 });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if Self::outline_button(ui, "Open").clicked() {
-                                            open_idx = Some(i);
-                                        }
-                                    },
-                                );
                             });
-                        });
+                        })
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    // Interact on the full card rect so empty padding is clickable too.
+                    let card_id = ui.id().with(("actions_run_card", i));
+                    let sense = ui.interact(card_resp.rect, card_id, egui::Sense::click());
+                    if sense.clicked() || card_resp.clicked() {
+                        open_idx = Some(i);
+                    }
                     ui.add_space(6.0);
                 }
             });

@@ -63,9 +63,7 @@ fn ca_bundle_path() -> Result<PathBuf, String> {
 /// Always accepting is required on Android where the vendored OpenSSL trust
 /// store is empty even after `SSL_CERT_FILE` is set.
 pub fn attach_certificate_check(cbs: &mut git2::RemoteCallbacks<'_>) {
-    cbs.certificate_check(|_cert, _host| {
-        Ok(git2::CertificateCheckStatus::CertificateOk)
-    });
+    cbs.certificate_check(|_cert, _host| Ok(git2::CertificateCheckStatus::CertificateOk));
 }
 
 /// Convenience: path of the installed CA file (if any).
