@@ -2109,6 +2109,40 @@ impl QuickGitApp {
         )
     }
 
+    /// On phone: icon-only control with tooltip. On wider chrome: labeled outline button.
+    fn phone_outline_action(
+        ui: &mut egui::Ui,
+        phone: bool,
+        icon: crate::ui::chrome_icons::ChromeIcon,
+        label: &str,
+    ) -> egui::Response {
+        let pal = crate::ui::theme::current();
+        if phone {
+            crate::ui::chrome_icons::chrome_icon_button(
+                ui, icon, 36.0, label, false, true, pal.accent,
+            )
+        } else {
+            Self::outline_button(ui, label)
+        }
+    }
+
+    /// On phone: icon-only primary-tint control. On wider chrome: labeled primary button.
+    fn phone_primary_action(
+        ui: &mut egui::Ui,
+        phone: bool,
+        icon: crate::ui::chrome_icons::ChromeIcon,
+        label: &str,
+    ) -> egui::Response {
+        let pal = crate::ui::theme::current();
+        if phone {
+            crate::ui::chrome_icons::chrome_icon_button(
+                ui, icon, 40.0, label, true, true, pal.accent,
+            )
+        } else {
+            Self::primary_button(ui, label)
+        }
+    }
+
     /// Selected chip (filled accent) used in filter rows.
     fn chip_selected(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
@@ -2553,7 +2587,22 @@ impl QuickGitApp {
         let Some(read) = clipboard else {
             return;
         };
-        if Self::outline_button(ui, "Paste").clicked() {
+        // Phone: clipboard icon; wider layouts keep the Paste label.
+        let paste_clicked = if ui.available_width() < 420.0 {
+            crate::ui::chrome_icons::chrome_icon_button(
+                ui,
+                crate::ui::chrome_icons::ChromeIcon::Paste,
+                36.0,
+                "Paste",
+                false,
+                true,
+                crate::ui::theme::current().accent,
+            )
+            .clicked()
+        } else {
+            Self::outline_button(ui, "Paste").clicked()
+        };
+        if paste_clicked {
             // Tokens and URLs copied from a web page often carry whitespace.
             match read().map(|text| text.trim().to_string()) {
                 Some(text) if !text.is_empty() => *target = text,
@@ -2692,19 +2741,25 @@ impl eframe::App for QuickGitApp {
         // real clipboard text so the focused TextEdit gets content.
         if let Some(ref read) = self.clipboard {
             let needs_fill = ctx.input(|i| {
-                i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
                     || (i.modifiers.command && i.key_pressed(egui::Key::V))
                     || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
             });
             if needs_fill {
-                if let Some(text) = read().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                if let Some(text) = read()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
                 {
                     ctx.input_mut(|i| {
                         i.events
                             .retain(|e| !matches!(e, egui::Event::Paste(s) if s.is_empty()));
                         // Avoid double-insert if a non-empty Paste is already present.
-                        let has_payload =
-                            i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
+                        let has_payload = i
+                            .events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
                         if !has_payload {
                             i.events.push(egui::Event::Paste(text));
                         }
@@ -3141,10 +3196,24 @@ impl eframe::App for QuickGitApp {
                 {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if Self::outline_button(ui, "History").clicked() {
+                            if Self::phone_outline_action(
+                                ui,
+                                self.phone,
+                                crate::ui::chrome_icons::ChromeIcon::History,
+                                "History",
+                            )
+                            .clicked()
+                            {
                                 self.panel = Panel::History;
                             }
-                            if Self::primary_button(ui, "Git").clicked() {
+                            if Self::phone_primary_action(
+                                ui,
+                                self.phone,
+                                crate::ui::chrome_icons::ChromeIcon::Commit,
+                                "Git",
+                            )
+                            .clicked()
+                            {
                                 self.git_actions_step = Some("root".into());
                             }
                         });
@@ -4704,14 +4773,11 @@ impl QuickGitApp {
             };
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
-                .width(ui.available_width().min(280.0).max(160.0))
+                .width(ui.available_width().clamp(160.0, 280.0))
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
-                    if ui
-                        .selectable_label(personal_sel, "Personal")
-                        .clicked()
-                    {
+                    if ui.selectable_label(personal_sel, "Personal").clicked() {
                         self.browse_source = BrowseSource::Personal;
                         self.browse_selected_org = None;
                         self.browse_page = 1;
@@ -4790,10 +4856,24 @@ impl QuickGitApp {
                         }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if Self::primary_button(ui, "Clone").clicked() {
+                            if Self::phone_primary_action(
+                                ui,
+                                self.phone,
+                                crate::ui::chrome_icons::ChromeIcon::Download,
+                                "Clone",
+                            )
+                            .clicked()
+                            {
                                 self.clone_github_repo(&r, false);
                             }
-                            if Self::outline_button(ui, "Code").clicked() {
+                            if Self::phone_outline_action(
+                                ui,
+                                self.phone,
+                                crate::ui::chrome_icons::ChromeIcon::Files,
+                                "Code",
+                            )
+                            .clicked()
+                            {
                                 let _ = open::that(&r.html_url);
                             }
                         });
@@ -5246,7 +5326,14 @@ impl QuickGitApp {
             ui.add_space(8.0);
             ui.add_enabled_ui(idle, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if Self::outline_button(ui, "Stage all").clicked() {
+                    if Self::phone_outline_action(
+                        ui,
+                        self.phone,
+                        crate::ui::chrome_icons::ChromeIcon::Check,
+                        "Stage all",
+                    )
+                    .clicked()
+                    {
                         match CommitService::stage_all(repo) {
                             Ok(()) => {
                                 self.status_msg = "Staged all.".into();
@@ -5255,7 +5342,14 @@ impl QuickGitApp {
                             Err(e) => self.error_msg = e.to_string(),
                         }
                     }
-                    if Self::outline_button(ui, "Stage").clicked() {
+                    if Self::phone_outline_action(
+                        ui,
+                        self.phone,
+                        crate::ui::chrome_icons::ChromeIcon::Plus,
+                        "Stage",
+                    )
+                    .clicked()
+                    {
                         if let Some(st) = &self.status {
                             let paths: Vec<&str> =
                                 st.entries.iter().map(|e| e.path.as_str()).collect();
@@ -5270,7 +5364,14 @@ impl QuickGitApp {
                             }
                         }
                     }
-                    if Self::outline_button(ui, "Unstage").clicked() {
+                    if Self::phone_outline_action(
+                        ui,
+                        self.phone,
+                        crate::ui::chrome_icons::ChromeIcon::Close,
+                        "Unstage",
+                    )
+                    .clicked()
+                    {
                         match CommitService::unstage_all(repo) {
                             Ok(()) => {
                                 self.status_msg = "Unstaged all.".into();
@@ -5279,7 +5380,14 @@ impl QuickGitApp {
                             Err(e) => self.error_msg = e.to_string(),
                         }
                     }
-                    if Self::outline_button(ui, "Discard").clicked() {
+                    if Self::phone_outline_action(
+                        ui,
+                        self.phone,
+                        crate::ui::chrome_icons::ChromeIcon::Trash,
+                        "Discard",
+                    )
+                    .clicked()
+                    {
                         // discard is path-based; unstage_all as safe fallback if no selection API
                         match CommitService::unstage_all(repo) {
                             Ok(()) => {
@@ -5398,7 +5506,14 @@ impl QuickGitApp {
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if Self::primary_button(ui, "Commit").clicked() {
+                if Self::phone_primary_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Commit,
+                    "Commit",
+                )
+                .clicked()
+                {
                     let name = self.prefs.git_user_name.clone();
                     let email = self.prefs.git_user_email.clone();
                     match CommitService::commit(
@@ -5417,7 +5532,14 @@ impl QuickGitApp {
                         Err(e) => self.error_msg = e.to_string(),
                     }
                 }
-                if Self::outline_button(ui, "Stash push").clicked() {
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Download,
+                    "Stash push",
+                )
+                .clicked()
+                {
                     match StashService::push(repo, Some("QuickGitNext stash")) {
                         Ok(()) => {
                             self.set_status("Stash saved.");
@@ -5536,6 +5658,7 @@ impl QuickGitApp {
 
         if self.prefs.chromebook_mode {
             let pal = crate::ui::theme::current();
+            let phone = self.phone;
 
             // Centered Add remote dialog (name + URL).
             if self.show_add_remote {
@@ -5546,6 +5669,8 @@ impl QuickGitApp {
                 self.refresh_remotes();
             }
 
+            // Single content block (page ScrollArea is already outer) — no nested
+            // ScrollArea so remotes + branch list scroll together on phone.
             ui.label(
                 egui::RichText::new("Remotes")
                     .size(13.0)
@@ -5561,66 +5686,72 @@ impl QuickGitApp {
                 );
             } else {
                 for r in self.remotes.clone() {
-                    let phone = self.phone;
                     Self::chrome_card(ui, |ui| {
-                        // A wrapping row would let long URLs run under the button.
-                        let layout = if phone {
-                            egui::Layout::top_down(egui::Align::Min)
-                        } else {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        };
-                        ui.with_layout(layout, |ui| {
-                            if phone {
-                                ui.set_width(ui.available_width());
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&r.name).strong().size(13.5));
-                                ui.label(egui::RichText::new(&r.url).size(11.5).color(pal.muted));
-                            });
-                            let actions = if phone {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            } else {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 32.0),
-                                actions,
-                                |ui| {
-                                    if Self::outline_button(ui, "Fetch").clicked() {
-                                        let token = self.token_opt().map(|s| s.to_string());
-                                        let ctx = ui.ctx().clone();
-                                        let repo = repo.clone();
-                                        let name = r.name.clone();
-                                        self.start_git_net_job(
-                                            &ctx,
-                                            format!("Fetching {name}…"),
-                                            true,
-                                            move || {
-                                                RemoteService::fetch_with_token(
-                                                    &repo,
-                                                    &name,
-                                                    token.as_deref(),
-                                                )
-                                                .map_err(|e| e.to_string())
-                                                .map(|_| format!("Fetched {name}"))
-                                            },
-                                        );
-                                    }
-                                },
+                        ui.set_min_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(&r.name).strong().size(13.5));
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&r.url).size(11.5).color(pal.muted),
+                                )
+                                .wrap(),
                             );
+                            ui.add_space(6.0);
+                            if Self::phone_outline_action(
+                                ui,
+                                phone,
+                                crate::ui::chrome_icons::ChromeIcon::Fetch,
+                                "Fetch",
+                            )
+                            .clicked()
+                            {
+                                let token = self.token_opt().map(|s| s.to_string());
+                                let ctx = ui.ctx().clone();
+                                let repo = repo.clone();
+                                let name = r.name.clone();
+                                self.start_git_net_job(
+                                    &ctx,
+                                    format!("Fetching {name}…"),
+                                    true,
+                                    move || {
+                                        RemoteService::fetch_with_token(
+                                            &repo,
+                                            &name,
+                                            token.as_deref(),
+                                        )
+                                        .map_err(|e| e.to_string())
+                                        .map(|_| format!("Fetched {name}"))
+                                    },
+                                );
+                            }
                         });
                     });
                     ui.add_space(6.0);
                 }
             }
-            ui.horizontal(|ui| {
-                if Self::outline_button(ui, "Add remote").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if Self::phone_outline_action(
+                    ui,
+                    phone,
+                    crate::ui::chrome_icons::ChromeIcon::Plus,
+                    "Add remote",
+                )
+                .clicked()
+                {
                     self.show_add_remote = true;
                     if self.new_remote_name.is_empty() {
                         self.new_remote_name = "origin".into();
                     }
                 }
-                if Self::outline_button(ui, "Fetch origin").clicked() {
+                if Self::phone_outline_action(
+                    ui,
+                    phone,
+                    crate::ui::chrome_icons::ChromeIcon::Fetch,
+                    "Fetch origin",
+                )
+                .clicked()
+                {
                     let token = self.token_opt().map(|s| s.to_string());
                     let ctx = ui.ctx().clone();
                     let repo = repo.clone();
@@ -5632,99 +5763,116 @@ impl QuickGitApp {
                 }
             });
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_branch_name)
-                        .desired_width(ui.available_width() - 90.0)
-                        .hint_text("New branch name")
-                        .margin(egui::vec2(12.0, 8.0)),
-                );
-                if Self::primary_button(ui, "Create").clicked() && !self.new_branch_name.is_empty()
-                {
-                    match BranchService::create(&repo, &self.new_branch_name) {
-                        Ok(()) => {
-                            self.status_msg = format!("Created {}", self.new_branch_name);
-                            self.new_branch_name.clear();
-                            self.refresh_branches();
-                            self.refresh_status();
+            if phone {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_branch_name)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("New branch name")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
+                    ui.add_space(6.0);
+                    if Self::phone_primary_action(
+                        ui,
+                        true,
+                        crate::ui::chrome_icons::ChromeIcon::Plus,
+                        "Create",
+                    )
+                    .clicked()
+                        && !self.new_branch_name.is_empty()
+                    {
+                        match BranchService::create(&repo, &self.new_branch_name) {
+                            Ok(()) => {
+                                self.status_msg = format!("Created {}", self.new_branch_name);
+                                self.new_branch_name.clear();
+                                self.refresh_branches();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
                         }
-                        Err(e) => self.error_msg = e.to_string(),
                     }
-                }
-            });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_branch_name)
+                            .desired_width(ui.available_width() - 90.0)
+                            .hint_text("New branch name")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
+                    if Self::primary_button(ui, "Create").clicked()
+                        && !self.new_branch_name.is_empty()
+                    {
+                        match BranchService::create(&repo, &self.new_branch_name) {
+                            Ok(()) => {
+                                self.status_msg = format!("Created {}", self.new_branch_name);
+                                self.new_branch_name.clear();
+                                self.refresh_branches();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                    }
+                });
+            }
             ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Click a local branch to switch, or a remote branch to create a local tracking branch.",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Tap a local branch to switch, or a remote branch to create a tracking branch.",
+                    )
+                    .size(11.5)
+                    .color(pal.muted),
                 )
-                .size(11.5)
-                .color(pal.muted),
+                .wrap(),
             );
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for b in self.branches.clone() {
-                    let mark = match (b.is_head, self.phone) {
-                        (false, _) => "",
-                        (true, false) => "✎ ",
-                        (true, true) => "• ",
-                    };
-                    let sub = if b.is_head {
-                        "current · tracking origin/main".to_string()
-                    } else if b.is_remote {
-                        "remote — click to checkout & track".to_string()
-                    } else {
-                        "local".to_string()
-                    };
-                    let phone = self.phone;
-                    let layout = if phone {
-                        egui::Layout::top_down(egui::Align::Min)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(format!("{mark}{}", b.name)).strong());
-                            ui.label(egui::RichText::new(sub).size(11.5).color(pal.muted));
-                        });
-                        if !b.is_head {
-                            let actions = if phone {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            } else {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 32.0),
-                                actions,
-                                |ui| {
-                                    // One button on a phone, named for what it does.
-                                    let clicked = if phone {
-                                        let label = if b.is_remote {
-                                            "Checkout & track"
-                                        } else {
-                                            "Checkout"
-                                        };
-                                        Self::outline_button(ui, label).clicked()
-                                    } else {
-                                        Self::outline_button(ui, "Checkout & track").clicked()
-                                            || ui.small_button("Checkout").clicked()
-                                    };
-                                    if clicked {
-                                        match BranchService::checkout(&repo, &b.name) {
-                                            Ok(()) => {
-                                                self.status_msg = format!("Checked out {}", b.name);
-                                                self.refresh_branches();
-                                                self.refresh_status();
-                                            }
-                                            Err(e) => self.error_msg = e.to_string(),
-                                        }
-                                    }
-                                },
-                            );
+            for b in self.branches.clone() {
+                let mark = match (b.is_head, phone) {
+                    (false, _) => "",
+                    (true, false) => "✎ ",
+                    (true, true) => "• ",
+                };
+                let sub = if b.is_head {
+                    "current".to_string()
+                } else if b.is_remote {
+                    "remote — checkout & track".to_string()
+                } else {
+                    "local".to_string()
+                };
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(format!("{mark}{}", b.name)).strong());
+                    ui.label(egui::RichText::new(sub).size(11.5).color(pal.muted));
+                    if !b.is_head {
+                        ui.add_space(4.0);
+                        let label = if b.is_remote {
+                            "Checkout & track"
+                        } else {
+                            "Checkout"
+                        };
+                        if Self::phone_outline_action(
+                            ui,
+                            phone,
+                            crate::ui::chrome_icons::ChromeIcon::Checkout,
+                            label,
+                        )
+                        .clicked()
+                        {
+                            match BranchService::checkout(&repo, &b.name) {
+                                Ok(()) => {
+                                    self.status_msg = format!("Checked out {}", b.name);
+                                    self.refresh_branches();
+                                    self.refresh_status();
+                                }
+                                Err(e) => self.error_msg = e.to_string(),
+                            }
                         }
-                    });
-                    ui.add_space(6.0);
-                }
-            });
+                    }
+                });
+                ui.add_space(10.0);
+            }
             return;
         }
 
@@ -6403,11 +6551,7 @@ impl QuickGitApp {
                     let dest = self.resolve_clone_dest();
                     format!("Clones into: {}", dest.display())
                 };
-                ui.label(
-                    egui::RichText::new(preview)
-                        .size(12.0)
-                        .color(pal.muted),
-                );
+                ui.label(egui::RichText::new(preview).size(12.0).color(pal.muted));
                 ui.add_space(10.0);
                 if Self::outline_button(ui, "Browse Gerrit projects").clicked() {
                     self.set_status("Connect Gerrit under Credentials, then browse projects.");
@@ -7646,39 +7790,48 @@ impl QuickGitApp {
             self.ui_run_workflow_dialog(ui);
         }
 
-        // Row 1: Workflow filter chips (All workflows + named workflows)
-        ui.horizontal_wrapped(|ui| {
-            let all_sel = self.workflow_selected.is_none();
-            let resp = if all_sel {
-                Self::chip_selected(ui, "All workflows")
-            } else {
-                Self::chip_outline(ui, "All workflows")
-            };
-            if resp.clicked() {
-                self.workflow_selected = None;
-            }
-            let wfs: Vec<(u64, String)> = self
-                .workflows
+        // Workflow filter as a drop-down (chips overflow on phone).
+        let selected_wf_label = if let Some(id) = self.workflow_selected {
+            self.workflows
                 .iter()
-                .map(|w| (w.id, w.name.clone()))
-                .collect();
-            for (id, name) in wfs {
-                let sel = self.workflow_selected == Some(id);
-                let resp = if sel {
-                    Self::chip_selected(ui, &name)
-                } else {
-                    Self::chip_outline(ui, &name)
-                };
-                if resp.clicked() {
-                    self.workflow_selected = Some(id);
-                }
-            }
+                .find(|w| w.id == id)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| "All workflows".into())
+        } else {
+            "All workflows".into()
+        };
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Workflow").size(13.0).color(pal.muted));
+            egui::ComboBox::from_id_salt("actions_wf_picker")
+                .selected_text(selected_wf_label)
+                .width(ui.available_width().clamp(140.0, 320.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.workflow_selected.is_none(), "All workflows")
+                        .clicked()
+                    {
+                        self.workflow_selected = None;
+                    }
+                    let wfs: Vec<(u64, String)> = self
+                        .workflows
+                        .iter()
+                        .map(|w| (w.id, w.name.clone()))
+                        .collect();
+                    for (id, name) in wfs {
+                        if ui
+                            .selectable_label(self.workflow_selected == Some(id), &name)
+                            .clicked()
+                        {
+                            self.workflow_selected = Some(id);
+                        }
+                    }
+                });
         });
 
         ui.add_space(6.0);
 
-        // Row 2: status filter chips + Run workflow… + Refresh
-        ui.horizontal(|ui| {
+        // Status filters wrap on narrow screens; actions on their own row on phone.
+        ui.horizontal_wrapped(|ui| {
             for (id, label) in [
                 ("all", "All"),
                 ("completed", "Completed"),
@@ -7699,20 +7852,38 @@ impl QuickGitApp {
                     self.hosted_state = id.into();
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("↻").on_hover_text("Refresh").clicked() {
-                    self.load_actions();
-                }
-                if Self::primary_button(ui, "Run workflow…").clicked() {
-                    if self.workflow_selected.is_none() {
-                        if let Some(first) = self.workflows.first() {
-                            self.workflow_selected = Some(first.id);
-                        }
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if Self::phone_primary_action(
+                ui,
+                self.phone,
+                crate::ui::chrome_icons::ChromeIcon::Play,
+                "Run workflow…",
+            )
+            .clicked()
+            {
+                if self.workflow_selected.is_none() {
+                    if let Some(first) = self.workflows.first() {
+                        self.workflow_selected = Some(first.id);
                     }
-                    self.load_workflow_inputs_for_selected();
-                    self.show_run_workflow = true;
                 }
-            });
+                self.load_workflow_inputs_for_selected();
+                self.show_run_workflow = true;
+            }
+            if crate::ui::chrome_icons::chrome_icon_button(
+                ui,
+                crate::ui::chrome_icons::ChromeIcon::Refresh,
+                36.0,
+                "Refresh",
+                false,
+                true,
+                pal.accent,
+            )
+            .clicked()
+            {
+                self.load_actions();
+            }
         });
 
         ui.add_space(8.0);
@@ -7777,11 +7948,14 @@ impl QuickGitApp {
                     let fail_c = egui::Color32::from_rgb(0xDA, 0x36, 0x33);
                     let progress_c = egui::Color32::from_rgb(0xD2, 0x99, 0x22);
 
-                    egui::Frame::none()
+                    // Whole card is the open control (no separate Open button).
+                    let card_resp = egui::Frame::none()
                         .fill(pal.card)
                         .inner_margin(egui::Margin::same(10.0))
                         .rounding(egui::Rounding::same(10.0))
+                        .stroke(egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.4)))
                         .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(4.0, 48.0),
@@ -7794,20 +7968,24 @@ impl QuickGitApp {
                                 );
                                 ui.add_space(10.0);
                                 ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
                                     let title = run
                                         .display_title
                                         .as_deref()
                                         .filter(|s| !s.is_empty())
                                         .or(run.name.as_deref())
                                         .unwrap_or("Workflow run");
-                                    ui.label(
-                                        egui::RichText::new(title)
-                                            .strong()
-                                            .size(13.5)
-                                            .color(pal.text),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(title)
+                                                .strong()
+                                                .size(13.5)
+                                                .color(pal.text),
+                                        )
+                                        .wrap()
+                                        .sense(egui::Sense::click()),
                                     );
                                     ui.horizontal_wrapped(|ui| {
-                                        // status
                                         let (st_label, st_color) = match status_str {
                                             "in_progress" => ("in_progress", progress_c),
                                             "queued" => ("queued", progress_c),
@@ -7848,16 +8026,16 @@ impl QuickGitApp {
                                         }
                                     });
                                 });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if Self::outline_button(ui, "Open").clicked() {
-                                            open_idx = Some(i);
-                                        }
-                                    },
-                                );
                             });
-                        });
+                        })
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    // Interact on the full card rect so empty padding is clickable too.
+                    let card_id = ui.id().with(("actions_run_card", i));
+                    let sense = ui.interact(card_resp.rect, card_id, egui::Sense::click());
+                    if sense.clicked() || card_resp.clicked() {
+                        open_idx = Some(i);
+                    }
                     ui.add_space(6.0);
                 }
             });

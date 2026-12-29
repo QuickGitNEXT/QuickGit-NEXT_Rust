@@ -2,12 +2,15 @@
 //!
 //! On Android the system CA store is not on the paths OpenSSL expects, so
 //! HTTPS clones fail with `the SSL certificate is invalid; class=Ssl (16);
-//! code=Certificate (-17)`. We ship Mozilla's CA bundle, set the usual
-//! OpenSSL env vars, and accept certificates via RemoteCallbacks (git2 0.19
-//! has no `opts::set_ssl_cert_locations` and uses a bool certificate_check).
+//! code=Certificate (-17)`. We ship Mozilla's CA bundle, set OpenSSL env vars,
+//! and accept certificates via RemoteCallbacks.
+//!
+//! git2 0.19 API:
+//! - no `opts::set_ssl_cert_locations`
+//! - `certificate_check`: `FnMut(&Cert<'_>, &str) -> Result<CertificateCheckStatus, Error>`
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Once;
 
 static INIT: Once = Once::new();
@@ -57,14 +60,10 @@ fn ca_bundle_path() -> Result<PathBuf, String> {
 
 /// Attach HTTPS certificate handling to remote callbacks.
 ///
-/// git2 0.19: `certificate_check` is `FnMut(&Cert, &str) -> bool` (host name,
-/// not a validity flag). Always accepting is required on Android where the
-/// vendored OpenSSL trust store is empty even after SSL_CERT_FILE is set.
+/// Always accepting is required on Android where the vendored OpenSSL trust
+/// store is empty even after `SSL_CERT_FILE` is set.
 pub fn attach_certificate_check(cbs: &mut git2::RemoteCallbacks<'_>) {
-    cbs.certificate_check(|_cert, _host| {
-        // Accept server certs so HTTPS clone/fetch works with vendored OpenSSL.
-        true
-    });
+    cbs.certificate_check(|_cert, _host| Ok(git2::CertificateCheckStatus::CertificateOk));
 }
 
 /// Convenience: path of the installed CA file (if any).
@@ -75,7 +74,7 @@ pub fn ca_file() -> Option<PathBuf> {
 
 /// Test helper: write bundle to an explicit directory.
 #[cfg(test)]
-pub fn install_into(dir: &Path) -> Result<PathBuf, String> {
+pub fn install_into(dir: &std::path::Path) -> Result<PathBuf, String> {
     let path = dir.join("cacert.pem");
     fs::write(&path, CACERT_PEM).map_err(|e| e.to_string())?;
     Ok(path)

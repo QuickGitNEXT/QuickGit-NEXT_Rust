@@ -6,98 +6,479 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Version tag (e.g. v3.0.0)"
+      version:
+        description: "Release version (e.g. 3.0.1 or v3.0.1). Creates a GitHub Release with this tag."
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
         required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  APP_NAME: quickgitnext
+  APP_DISPLAY: QuickGit-NEXT
 
 jobs:
-  desktop:
-    name: "Desktop (${{ matrix.target }})"
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Linux + Windows only — no macOS / Darwin builds or releases.
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: quickgitnext-linux-x86_64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: quickgitnext-windows-x86_64
+  # ---------------------------------------------------------------------------
+  # Linux: binary + AppImage + .deb + .rpm
+  # ---------------------------------------------------------------------------
+  linux:
+    name: "Linux packages (x86_64)"
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux GUI deps
-        if: runner.os == 'Linux'
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          RAW="${RAW#v}"
+          if [ -z "$RAW" ]; then
+            echo "Version is empty"
+            exit 1
+          fi
+          echo "tag=v${RAW}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${RAW}"
+
+      - name: Install build + packaging deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config cmake \
+          sudo apt-get install -y \
+            libssl-dev pkg-config cmake \
             libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev
+            libxcb-xfixes0-dev libxkbcommon-dev \
+            libfuse2 \
+            rpm \
+            binutils \
+            desktop-file-utils \
+            libayatana-appindicator3-dev \
+            librsvg2-bin \
+            file \
+            wget
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-gnu
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build
-        run: cargo build -p quickgit-desktop --release --target ${{ matrix.target }}
-
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
+      - name: Install cargo-deb and cargo-generate-rpm
         run: |
-          BIN=target/${{ matrix.target }}/release/quickgitnext
-          chmod +x "$BIN"
-          STAGE=${{ matrix.artifact }}
-          mkdir -p dist/$STAGE
-          cp "$BIN" dist/$STAGE/
-          cp LICENSE README.md dist/$STAGE/ || true
-          (cd dist && tar -czf ${{ matrix.artifact }}.tar.gz $STAGE)
+          cargo install cargo-deb --locked || cargo install cargo-deb
+          cargo install cargo-generate-rpm --locked || cargo install cargo-generate-rpm
 
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Build release binary
+        run: cargo build -p quickgit-desktop --release --target x86_64-unknown-linux-gnu
+
+      - name: Stage dist directory
         run: |
-          $bin = "target/${{ matrix.target }}/release/quickgitnext.exe"
-          New-Item -ItemType Directory -Force -Path "dist/${{ matrix.artifact }}" | Out-Null
-          Copy-Item $bin "dist/${{ matrix.artifact }}/"
-          if (Test-Path LICENSE) { Copy-Item LICENSE "dist/${{ matrix.artifact }}/" }
-          if (Test-Path README.md) { Copy-Item README.md "dist/${{ matrix.artifact }}/" }
-          Compress-Archive -Path "dist/${{ matrix.artifact }}" -DestinationPath "dist/${{ matrix.artifact }}.zip"
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          BIN="target/x86_64-unknown-linux-gnu/release/${APP_NAME}"
+          test -x "$BIN"
+          mkdir -p dist
+          cp "$BIN" "dist/${APP_NAME}"
+          chmod +x "dist/${APP_NAME}"
+          # Portable tarball
+          STAGE="${APP_NAME}-linux-x86_64-${VER}"
+          mkdir -p "dist/${STAGE}"
+          cp "$BIN" "dist/${STAGE}/"
+          cp LICENSE README.md "dist/${STAGE}/" || true
+          (cd dist && tar -czf "${STAGE}.tar.gz" "${STAGE}")
+          ls -la dist/
 
-      - name: Upload artifact
+      - name: Build .deb
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          # cargo-deb reads [package.metadata.deb] if present; otherwise uses defaults.
+          cargo deb -p quickgit-desktop --no-build --target x86_64-unknown-linux-gnu \
+            --deb-version "$VER" \
+            --output dist/ || true
+          # Fallback manual deb if cargo-deb output path differs
+          find target -name '*.deb' -print -exec cp -v {} dist/ \; || true
+          # If still no deb, assemble a minimal one with fpm-like structure via dpkg-deb
+          if ! ls dist/*.deb >/dev/null 2>&1; then
+            echo "Assembling minimal .deb manually"
+            PKG_ROOT="dist/deb-root"
+            mkdir -p "$PKG_ROOT/usr/bin" "$PKG_ROOT/usr/share/applications" \
+              "$PKG_ROOT/usr/share/doc/${APP_NAME}" "$PKG_ROOT/DEBIAN"
+            cp "target/x86_64-unknown-linux-gnu/release/${APP_NAME}" "$PKG_ROOT/usr/bin/"
+            chmod 755 "$PKG_ROOT/usr/bin/${APP_NAME}"
+            cat > "$PKG_ROOT/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=${APP_DISPLAY}
+          Exec=${APP_NAME}
+          Icon=${APP_NAME}
+          Categories=Development;RevisionControl;
+          Terminal=false
+          EOF
+            cp LICENSE "$PKG_ROOT/usr/share/doc/${APP_NAME}/copyright" || true
+            SIZE_KB=$(du -sk "$PKG_ROOT" | cut -f1)
+            cat > "$PKG_ROOT/DEBIAN/control" <<EOF
+          Package: ${APP_NAME}
+          Version: ${VER}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Maintainer: QuickGitNEXT <noreply@users.noreply.github.com>
+          Installed-Size: ${SIZE_KB}
+          Depends: libgtk-3-0, libxcb1, libxkbcommon0
+          Description: QuickGitNext desktop Git client
+           egui-based Git client for desktop.
+          EOF
+            dpkg-deb --build "$PKG_ROOT" "dist/${APP_NAME}_${VER}_amd64.deb"
+          fi
+          ls -la dist/*.deb
+
+      - name: Build .rpm
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          cargo generate-rpm -p quickgit-desktop --target x86_64-unknown-linux-gnu \
+            --set-metadata "{\"version\": \"${VER}\"}" \
+            --output dist/ 2>/dev/null || true
+          find target -name '*.rpm' -print -exec cp -v {} dist/ \; || true
+          if ! ls dist/*.rpm >/dev/null 2>&1; then
+            echo "Assembling minimal .rpm with rpmbuild"
+            RPMROOT="$HOME/rpmbuild"
+            mkdir -p "$RPMROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+            BIN="target/x86_64-unknown-linux-gnu/release/${APP_NAME}"
+            install -D -m 755 "$BIN" "$RPMROOT/BUILD/${APP_NAME}"
+            cat > "$RPMROOT/SPECS/${APP_NAME}.spec" <<EOF
+          Name:           ${APP_NAME}
+          Version:        ${VER}
+          Release:        1%{?dist}
+          Summary:        QuickGitNext desktop Git client
+          License:        MIT
+          BuildArch:      x86_64
+
+          %description
+          egui-based Git client for desktop.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          install -m 755 ${APP_NAME} %{buildroot}/usr/bin/${APP_NAME}
+
+          %files
+          /usr/bin/${APP_NAME}
+          EOF
+            rpmbuild -bb "$RPMROOT/SPECS/${APP_NAME}.spec" || true
+            find "$RPMROOT/RPMS" -name '*.rpm' -exec cp -v {} dist/ \; || true
+          fi
+          ls -la dist/ || true
+          # Soft-fail if rpm tooling is incomplete; AppImage+deb are the primary Linux packages.
+          if ! ls dist/*.rpm >/dev/null 2>&1; then
+            echo "WARNING: no .rpm produced"
+          fi
+
+      - name: Build AppImage
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          BIN="target/x86_64-unknown-linux-gnu/release/${APP_NAME}"
+          AI_DIR="dist/AppDir"
+          rm -rf "$AI_DIR"
+          mkdir -p "$AI_DIR/usr/bin" "$AI_DIR/usr/share/applications" "$AI_DIR/usr/share/icons/hicolor/256x256/apps"
+          cp "$BIN" "$AI_DIR/usr/bin/${APP_NAME}"
+          chmod +x "$AI_DIR/usr/bin/${APP_NAME}"
+          # Optional icon from assets
+          if [ -f crates/quickgit-desktop/assets/icon-rust.png ]; then
+            cp crates/quickgit-desktop/assets/icon-rust.png \
+              "$AI_DIR/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png" || true
+            cp crates/quickgit-desktop/assets/icon-rust.png "$AI_DIR/${APP_NAME}.png" || true
+          fi
+          cat > "$AI_DIR/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=${APP_DISPLAY}
+          Exec=${APP_NAME}
+          Icon=${APP_NAME}
+          Categories=Development;RevisionControl;
+          Terminal=false
+          EOF
+          cp "$AI_DIR/usr/share/applications/${APP_NAME}.desktop" "$AI_DIR/${APP_NAME}.desktop"
+          # AppRun
+          cat > "$AI_DIR/AppRun" <<'EOF'
+          #!/bin/sh
+          SELF=$(readlink -f "$0")
+          HERE=${SELF%/*}
+          exec "${HERE}/usr/bin/quickgitnext" "$@"
+          EOF
+          chmod +x "$AI_DIR/AppRun"
+
+          # Download appimagetool (continuous build)
+          wget -q -O appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          # Extract if FUSE unavailable
+          ./appimagetool --appimage-extract 2>/dev/null || true
+          if [ -x squashfs-root/AppRun ]; then
+            TOOL=./squashfs-root/AppRun
+          else
+            TOOL=./appimagetool
+          fi
+          export ARCH=x86_64
+          OUT="dist/${APP_NAME}-${VER}-x86_64.AppImage"
+          "$TOOL" "$AI_DIR" "$OUT"
+          chmod +x "$OUT"
+          ls -la dist/*.AppImage
+
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: desktop-linux
           path: |
             dist/*.tar.gz
-            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+          if-no-files-found: error
 
+  # ---------------------------------------------------------------------------
+  # Windows: binary zip + MSI (WiX)
+  # ---------------------------------------------------------------------------
+  windows:
+    name: "Windows packages (x86_64)"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          RAW="${RAW#v}"
+          if [ -z "$RAW" ]; then
+            echo "Version is empty"
+            exit 1
+          fi
+          echo "tag=v${RAW}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${RAW}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build -p quickgit-desktop --release --target x86_64-pc-windows-msvc
+
+      - name: Package zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
+          test -f "$BIN"
+          mkdir -p dist
+          STAGE="${APP_NAME}-windows-x86_64-${VER}"
+          mkdir -p "dist/${STAGE}"
+          cp "$BIN" "dist/${STAGE}/"
+          cp LICENSE README.md "dist/${STAGE}/" 2>/dev/null || true
+          (cd dist && powershell -Command "Compress-Archive -Path '${STAGE}' -DestinationPath '${STAGE}.zip'")
+          ls -la dist/
+
+      - name: Install WiX toolset
+        shell: bash
+        run: |
+          set -euo pipefail
+          # WiX v3 is available via chocolatey on windows-latest runners
+          choco install wixtoolset -y --no-progress || true
+          # Also try winget / direct path
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+          echo "C:\\Program Files (x86)\\WiX Toolset v3.11\\bin" >> "$GITHUB_PATH"
+          echo "C:\\Program Files\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+
+      - name: Build MSI with WiX
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
+          # Locate candle/light
+          CANDLE=$(find "/c/Program Files (x86)" "/c/Program Files" -name candle.exe 2>/dev/null | head -1 || true)
+          LIGHT=$(find "/c/Program Files (x86)" "/c/Program Files" -name light.exe 2>/dev/null | head -1 || true)
+          if [ -z "$CANDLE" ] || [ -z "$LIGHT" ]; then
+            echo "WiX not found — trying cargo-wix"
+            cargo install cargo-wix --locked || cargo install cargo-wix
+            # cargo-wix needs a wix project; generate minimal if missing
+            if [ ! -f wix/main.wxs ]; then
+              mkdir -p wix
+              cat > wix/main.wxs <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*" Name="${APP_DISPLAY}" Language="1033" Version="${VER}"
+                     Manufacturer="QuickGitNEXT" UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
+              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
+              <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+              <MediaTemplate EmbedCab="yes"/>
+              <Feature Id="ProductFeature" Title="${APP_DISPLAY}" Level="1">
+                <ComponentGroupRef Id="ProductComponents"/>
+              </Feature>
+            </Product>
+            <Fragment>
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFilesFolder">
+                  <Directory Id="INSTALLFOLDER" Name="${APP_DISPLAY}"/>
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="ApplicationProgramsFolder" Name="${APP_DISPLAY}"/>
+                </Directory>
+              </Directory>
+            </Fragment>
+            <Fragment>
+              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+                <Component Id="MainExecutable" Guid="*">
+                  <File Id="QuickGitExe" Source="${BIN}" KeyPath="yes">
+                    <Shortcut Id="StartMenuShortcut" Directory="ApplicationProgramsFolder"
+                              Name="${APP_DISPLAY}" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
+                  </File>
+                </Component>
+              </ComponentGroup>
+            </Fragment>
+          </Wix>
+          EOF
+            fi
+            cargo wix -p quickgit-desktop --nocapture --name "${APP_NAME}" --version "$VER" || true
+            find target -name '*.msi' -exec cp -v {} dist/ \; || true
+          else
+            echo "Using WiX at $CANDLE"
+            cat > product.wxs <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*" Name="${APP_DISPLAY}" Language="1033" Version="${VER}"
+                     Manufacturer="QuickGitNEXT" UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
+              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"
+                       Description="${APP_DISPLAY} installer"/>
+              <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+              <MediaTemplate EmbedCab="yes"/>
+              <Feature Id="MainFeature" Title="${APP_DISPLAY}" Level="1">
+                <ComponentGroupRef Id="ProductComponents"/>
+              </Feature>
+            </Product>
+            <Fragment>
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFilesFolder">
+                  <Directory Id="INSTALLFOLDER" Name="${APP_DISPLAY}"/>
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="ApplicationProgramsFolder" Name="${APP_DISPLAY}"/>
+                </Directory>
+              </Directory>
+            </Fragment>
+            <Fragment>
+              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+                <Component Id="MainExecutable" Guid="*">
+                  <File Id="QuickGitExe" Source="${BIN}" KeyPath="yes">
+                    <Shortcut Id="StartMenuShortcut" Directory="ApplicationProgramsFolder"
+                              Name="${APP_DISPLAY}" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
+                  </File>
+                </Component>
+              </ComponentGroup>
+            </Fragment>
+          </Wix>
+          EOF
+            "$CANDLE" product.wxs -out product.wixobj
+            "$LIGHT" product.wixobj -out "dist/${APP_NAME}-${VER}-x86_64.msi"
+          fi
+          ls -la dist/ || true
+          if ! ls dist/*.msi >/dev/null 2>&1; then
+            echo "WARNING: MSI not produced — zip is still available"
+          fi
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            dist/*.zip
+            dist/*.msi
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Publish all packages to a GitHub Release
+  # ---------------------------------------------------------------------------
   publish:
     name: Publish GitHub Release (desktop)
-    needs: desktop
+    needs: [linux, windows]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '')
     steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          RAW="${RAW#v}"
+          if [ -z "$RAW" ]; then
+            echo "Version is empty"
+            exit 1
+          fi
+          echo "tag=v${RAW}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: v${RAW}"
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Collect assets
+
+      - name: Collect release assets
         run: |
+          set -euo pipefail
           mkdir -p release-assets
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} release-assets/ \;
-          ls -la release-assets
+          find artifacts -type f \( \
+            -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o \
+            -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' \
+          \) -exec cp -v {} release-assets/ \;
+          echo "=== Release assets ==="
+          ls -lah release-assets/
+          test -n "$(ls -A release-assets)"
+
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Desktop ${{ steps.ver.outputs.tag }}
           files: release-assets/*
           generate_release_notes: true
+          fail_on_unmatched_files: false
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease == 'true' }}
+          draft: false
+          body: |
+            Desktop packages for **${{ steps.ver.outputs.tag }}**:
+
+            | Platform | Package |
+            |----------|---------|
+            | Linux | `.AppImage`, `.deb`, `.rpm`, `.tar.gz` |
+            | Windows | `.msi`, `.zip` |
+
+            No macOS builds are included.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
