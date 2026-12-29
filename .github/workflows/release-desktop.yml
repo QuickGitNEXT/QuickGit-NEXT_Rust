@@ -301,39 +301,43 @@ jobs:
           ls -la dist/
 
       - name: Install Inno Setup
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
           choco install innosetup -y --no-progress
-          echo "C:\\Program Files (x86)\\Inno Setup 6" >> "$GITHUB_PATH"
-          echo "C:\\Program Files\\Inno Setup 6" >> "$GITHUB_PATH"
-          ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
-            || ls "/c/Program Files/Inno Setup 6/ISCC.exe"
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            throw "ISCC.exe not found after installing Inno Setup"
+          }
+          Write-Host "ISCC ready"
 
       - name: Build Windows Setup installer (Inno Setup)
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          VER="${{ steps.ver.outputs.version }}"
-          BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
-          test -f "$BIN"
-          mkdir -p dist installer
+          $ErrorActionPreference = "Stop"
+          $Ver = "${{ steps.ver.outputs.version }}"
+          $AppName = $env:APP_NAME
+          $AppDisplay = $env:APP_DISPLAY
+          $Bin = "target\x86_64-pc-windows-msvc\release\$AppName.exe"
+          Write-Host "Binary path: $Bin"
+          if (-not (Test-Path $Bin)) { throw "Missing binary: $Bin" }
 
-          # Stage payload next to the script so paths stay simple
-          cp -f "$BIN" "installer/${APP_NAME}.exe"
-          if [ -f LICENSE ]; then
-            cp -f LICENSE installer/LICENSE.txt
-          else
-            echo "MIT" > installer/LICENSE.txt
-          fi
+          New-Item -ItemType Directory -Force -Path dist, installer | Out-Null
+          Copy-Item -Force $Bin "installer\$AppName.exe"
+          if (Test-Path LICENSE) {
+            Copy-Item -Force LICENSE "installer\LICENSE.txt"
+          } else {
+            Set-Content -Path "installer\LICENSE.txt" -Value "MIT License"
+          }
 
-          # Inno Setup script: real wizard, Program Files install, shortcuts, uninstaller
-          cat > installer/setup.iss <<EOF
-          #define MyAppName "${APP_DISPLAY}"
-          #define MyAppVersion "${VER}"
+          $parts = @($Ver.Split('.'))
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $FileVer = ($parts[0..3] -join '.')
+
+          $iss = @"
+          #define MyAppName "$AppDisplay"
+          #define MyAppVersion "$Ver"
           #define MyAppPublisher "QuickGitNEXT"
           #define MyAppURL "https://github.com/QuickGitNEXT/QuickGit-NEXT_Rust"
-          #define MyAppExeName "${APP_NAME}.exe"
+          #define MyAppExeName "$AppName.exe"
 
           [Setup]
           AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
@@ -343,12 +347,12 @@ jobs:
           AppPublisherURL={#MyAppURL}
           AppSupportURL={#MyAppURL}
           AppUpdatesURL={#MyAppURL}
-          DefaultDirName={autopf}\\{#MyAppName}
+          DefaultDirName={autopf}\{#MyAppName}
           DefaultGroupName={#MyAppName}
           DisableProgramGroupPage=yes
           LicenseFile=LICENSE.txt
-          OutputDir=..\\dist
-          OutputBaseFilename=${APP_NAME}-${VER}-windows-x86_64-setup
+          OutputDir=..\dist
+          OutputBaseFilename=$AppName-$Ver-windows-x86_64-setup
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
@@ -356,7 +360,7 @@ jobs:
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
           UninstallDisplayName={#MyAppName}
-          VersionInfoVersion=${VER}.0
+          VersionInfoVersion=$FileVer
           VersionInfoCompany={#MyAppPublisher}
           VersionInfoProductName={#MyAppName}
           SetupLogging=yes
@@ -371,30 +375,40 @@ jobs:
           Source: "{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 
           [Icons]
-          Name: "{group}\\{#MyAppName}"; Filename: "{app}\\{#MyAppExeName}"
-          Name: "{group}\\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-          Name: "{autodesktop}\\{#MyAppName}"; Filename: "{app}\\{#MyAppExeName}"; Tasks: desktopicon
+          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+          Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
           [Run]
-          Filename: "{app}\\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-          EOF
+          Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+          "@
 
-          # Strip leading spaces from the ISS (heredoc indent)
-          sed -i 's/^[[:space:]]*//' installer/setup.iss
+          $issLines = $iss -split "`n" | ForEach-Object { $_.TrimStart() }
+          Set-Content -Path "installer\setup.iss" -Value ($issLines -join "`r`n") -Encoding ASCII
 
-          ISCC=$(find "/c/Program Files (x86)/Inno Setup 6" "/c/Program Files/Inno Setup 6" \
-            -name ISCC.exe 2>/dev/null | head -1)
-          if [ -z "$ISCC" ]; then
-            echo "ISCC.exe not found"
-            exit 1
-          fi
-          echo "Compiling with $ISCC"
-          # ISCC needs Windows paths; run from installer/ so relative Source works
-          (cd installer && "$ISCC" //O"..\\dist" setup.iss)
+          Write-Host "----- setup.iss -----"
+          Get-Content "installer\setup.iss" | Write-Host
+          Write-Host "----- end setup.iss -----"
 
-          ls -lah dist/
-          test -f "dist/${APP_NAME}-${VER}-windows-x86_64-setup.exe"
-          echo "Windows Setup installer ready."
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+
+          Write-Host "Compiling with $iscc"
+          Push-Location installer
+          try {
+            & $iscc "setup.iss"
+            if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          $setup = "dist\$AppName-$Ver-windows-x86_64-setup.exe"
+          if (-not (Test-Path $setup)) { throw "Setup exe not produced: $setup" }
+          Get-ChildItem dist | Format-Table Name, Length
+          Write-Host "Windows Setup installer ready: $setup"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
