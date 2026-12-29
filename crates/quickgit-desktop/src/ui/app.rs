@@ -2544,7 +2544,6 @@ impl QuickGitApp {
     /// fields rather than `&self` so it can sit beside borrows of other fields.
     fn paste_button(
         ui: &mut egui::Ui,
-        label: &str,
         clipboard: &Option<ClipboardReader>,
         target: &mut String,
         status: &mut String,
@@ -2552,8 +2551,7 @@ impl QuickGitApp {
         let Some(read) = clipboard else {
             return;
         };
-        ui.add_space(6.0);
-        if Self::outline_button(ui, label).clicked() {
+        if Self::outline_button(ui, "Paste").clicked() {
             // Tokens and URLs copied from a web page often carry whitespace.
             match read().map(|text| text.trim().to_string()) {
                 Some(text) if !text.is_empty() => *target = text,
@@ -4194,20 +4192,25 @@ impl QuickGitApp {
                         .margin(egui::vec2(12.0, 10.0)),
                 );
                 ui.add_space(8.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_token_input)
-                        .password(true)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Personal access token")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                Self::paste_button(
-                    ui,
-                    "Paste token",
-                    &self.clipboard,
-                    &mut self.cred_token_input,
-                    &mut self.status_msg,
-                );
+                // The button shares the field's row: anything placed below it is
+                // hidden behind the keyboard while the field has focus.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Self::paste_button(
+                            ui,
+                            &self.clipboard,
+                            &mut self.cred_token_input,
+                            &mut self.status_msg,
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.cred_token_input)
+                                .password(true)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Personal access token")
+                                .margin(egui::vec2(12.0, 10.0)),
+                        );
+                    });
+                });
                 ui.add_space(10.0);
                 let can_add = !self.cred_username_input.trim().is_empty()
                     && !self.cred_token_input.trim().is_empty();
@@ -6281,19 +6284,24 @@ impl QuickGitApp {
                         .size(12.0)
                         .color(pal.muted),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.clone_url)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Repository URL")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                Self::paste_button(
-                    ui,
-                    "Paste URL",
-                    &self.clipboard,
-                    &mut self.clone_url,
-                    &mut self.status_msg,
-                );
+                // The button shares the field's row: anything placed below it is
+                // hidden behind the keyboard while the field has focus.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Self::paste_button(
+                            ui,
+                            &self.clipboard,
+                            &mut self.clone_url,
+                            &mut self.status_msg,
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.clone_url)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Repository URL")
+                                .margin(egui::vec2(12.0, 10.0)),
+                        );
+                    });
+                });
                 ui.add_space(10.0);
                 ui.label(
                     egui::RichText::new("Folder name (optional)")
