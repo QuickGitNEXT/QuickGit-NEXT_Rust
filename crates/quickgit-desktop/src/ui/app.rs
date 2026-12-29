@@ -510,7 +510,9 @@ impl Default for QuickGitApp {
         // Always seed a writable clone base (never process CWD / Program Files).
         let base = app.prefs.effective_clone_base().display().to_string();
         app.browse_clone_dest = base.clone();
-        if app.clone_dest.trim().is_empty() {
+        // Desktop: prefill full destination path. Chromebook/phone: leave empty so
+        // the field is an optional folder name under the base (see resolve_clone_dest).
+        if app.clone_dest.trim().is_empty() && !app.prefs.chromebook_mode {
             app.clone_dest = base;
         }
         if let Some(u) = app.prefs.github_username.clone() {
@@ -2684,6 +2686,33 @@ impl eframe::App for QuickGitApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
+        // Android NativeActivity has no IME paste path: the soft-keyboard Paste
+        // key often delivers an empty Paste event (or Ctrl/Cmd+V with no payload).
+        // When we have a platform clipboard reader, replace empty pastes with the
+        // real clipboard text so the focused TextEdit gets content.
+        if let Some(ref read) = self.clipboard {
+            let needs_fill = ctx.input(|i| {
+                i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
+                    || (i.modifiers.command && i.key_pressed(egui::Key::V))
+                    || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
+            });
+            if needs_fill {
+                if let Some(text) = read().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                {
+                    ctx.input_mut(|i| {
+                        i.events
+                            .retain(|e| !matches!(e, egui::Event::Paste(s) if s.is_empty()));
+                        // Avoid double-insert if a non-empty Paste is already present.
+                        let has_payload =
+                            i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
+                        if !has_payload {
+                            i.events.push(egui::Event::Paste(text));
+                        }
+                    });
+                }
+            }
+        }
+
         let dark = self.prefs.dark;
         let chromebook = self.prefs.chromebook_mode;
         let wanted = (self.prefs.color_style.clone(), dark, chromebook);
@@ -2693,12 +2722,18 @@ impl eframe::App for QuickGitApp {
             // Chromebook mode draws its own title bar.
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!chromebook));
             if self.phone {
-                // Finger-sized controls.
+                // Finger-sized controls; longer press delay makes text-cursor
+                // placement (tap to move caret) more reliable than a short
+                // accidental drag.
                 ctx.style_mut(|style| {
-                    style.spacing.interact_size.y = 36.0;
-                    style.spacing.button_padding = egui::vec2(12.0, 8.0);
+                    style.spacing.interact_size.y = 40.0;
+                    style.spacing.button_padding = egui::vec2(12.0, 10.0);
                     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
                     style.spacing.icon_width = 22.0;
+                    style.interaction.interact_radius = 8.0;
+                    // Let a brief hold count as a click so the caret moves to
+                    // the tap point instead of starting a selection drag.
+                    style.interaction.tooltip_delay = 0.6;
                 });
             }
             self.theme_applied = Some(wanted);
@@ -2882,20 +2917,32 @@ impl eframe::App for QuickGitApp {
                     });
                 }
                 if !self.error_msg.is_empty() {
-                    ui.horizontal(|ui| {
-                        // The Chromebook panel has no padding of its own.
-                        if chromebook {
-                            ui.add_space(10.0);
-                        }
+                    // On phone, wrap the full message so the red clone/path error is readable.
+                    if chromebook && self.phone {
+                        ui.add_space(6.0);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(one_line(&self.error_msg))
+                                egui::RichText::new(&self.error_msg)
                                     .size(12.0_f32)
                                     .color(crate::ui::theme::current().danger),
                             )
-                            .truncate(),
+                            .wrap(),
                         );
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if chromebook {
+                                ui.add_space(10.0);
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(one_line(&self.error_msg))
+                                        .size(12.0_f32)
+                                        .color(crate::ui::theme::current().danger),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
                 }
             });
 
@@ -4562,15 +4609,23 @@ impl QuickGitApp {
         });
     }
 
-    /// Resolve clone destination: explicit path, else default base + repo name from URL.
+    /// Resolve clone destination: absolute path as-is; relative folder name under
+    /// the clone base; empty → base + repo name from URL.
     fn resolve_clone_dest(&self) -> PathBuf {
         let dest = self.clone_dest.trim();
-        if !dest.is_empty() && dest != "." {
-            return PathBuf::from(dest);
-        }
         let base = self.prefs.effective_clone_base();
-        let name = repo_name_from_url(&self.clone_url).unwrap_or_else(|| "repo".into());
-        base.join(name)
+        if dest.is_empty() || dest == "." {
+            let name = repo_name_from_url(&self.clone_url).unwrap_or_else(|| "repo".into());
+            return base.join(name);
+        }
+        let path = PathBuf::from(dest);
+        // Chromebook/Android UI labels this field "Folder name (optional)" — a
+        // relative name must land under the writable clone base, not `/name`.
+        if path.is_absolute() {
+            path
+        } else {
+            base.join(path)
+        }
     }
 
     fn clone_github_repo(&mut self, repo: &GitHubRepo, use_ssh: bool) {
@@ -4632,34 +4687,53 @@ impl QuickGitApp {
             return;
         }
 
-        // Org chips row
+        // Org picker (dropdown — chips overflow on phone when you have many orgs)
         if self.browse_orgs.is_empty() && !self.browse_loading {
             self.load_orgs();
         }
         ui.horizontal(|ui| {
-            let personal =
-                self.browse_selected_org.is_none() && self.browse_source == BrowseSource::Personal;
-            if (personal && Self::chip_selected(ui, "Personal").clicked())
-                || (!personal && Self::chip_outline(ui, "Personal").clicked())
+            ui.label(egui::RichText::new("Source").size(13.0).color(pal.muted));
+            let selected_label = if self.browse_source == BrowseSource::Personal
+                || self.browse_selected_org.is_none()
             {
-                self.browse_source = BrowseSource::Personal;
-                self.browse_selected_org = None;
-                self.browse_page = 1;
+                "Personal".to_string()
+            } else {
+                self.browse_selected_org
+                    .clone()
+                    .unwrap_or_else(|| "Personal".into())
+            };
+            egui::ComboBox::from_id_salt("org_picker_cb")
+                .selected_text(selected_label)
+                .width(ui.available_width().min(280.0).max(160.0))
+                .show_ui(ui, |ui| {
+                    let personal_sel = self.browse_source == BrowseSource::Personal
+                        && self.browse_selected_org.is_none();
+                    if ui
+                        .selectable_label(personal_sel, "Personal")
+                        .clicked()
+                    {
+                        self.browse_source = BrowseSource::Personal;
+                        self.browse_selected_org = None;
+                        self.browse_page = 1;
+                        self.load_browse_repos();
+                    }
+                    for org in self.browse_orgs.clone() {
+                        let sel = self.browse_selected_org.as_deref() == Some(&org.login);
+                        if ui.selectable_label(sel, &org.login).clicked() {
+                            self.browse_source = BrowseSource::Org;
+                            self.browse_selected_org = Some(org.login);
+                            self.browse_page = 1;
+                            self.load_browse_repos();
+                        }
+                    }
+                });
+            if ui
+                .small_button("↻")
+                .on_hover_text("Reload organizations and repos")
+                .clicked()
+            {
+                self.load_orgs();
                 self.load_browse_repos();
-            }
-            for org in self.browse_orgs.clone() {
-                let sel = self.browse_selected_org.as_deref() == Some(&org.login);
-                let resp = if sel {
-                    Self::chip_selected(ui, &org.login)
-                } else {
-                    Self::chip_outline(ui, &org.login)
-                };
-                if resp.clicked() {
-                    self.browse_source = BrowseSource::Org;
-                    self.browse_selected_org = Some(org.login);
-                    self.browse_page = 1;
-                    self.load_browse_repos();
-                }
             }
         });
         ui.add_space(10.0);
@@ -6308,15 +6382,29 @@ impl QuickGitApp {
                         .size(12.0)
                         .color(pal.muted),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.clone_dest)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Folder name (optional)")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Self::paste_button(
+                            ui,
+                            &self.clipboard,
+                            &mut self.clone_dest,
+                            &mut self.status_msg,
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.clone_dest)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Folder name under base (or leave empty)")
+                                .margin(egui::vec2(12.0, 10.0)),
+                        );
+                    });
+                });
                 ui.add_space(6.0);
+                let preview = {
+                    let dest = self.resolve_clone_dest();
+                    format!("Clones into: {}", dest.display())
+                };
                 ui.label(
-                    egui::RichText::new(format!("Clones into: {base}"))
+                    egui::RichText::new(preview)
                         .size(12.0)
                         .color(pal.muted),
                 );
@@ -9215,6 +9303,8 @@ impl QuickGitApp {
         let mut app = Self::default();
         app.prefs.chromebook_mode = true;
         app.phone = true;
+        // Optional folder name under the clone base — not a full path.
+        app.clone_dest.clear();
         app
     }
 }

@@ -47,7 +47,7 @@ impl CloneService {
         if !dest.exists() {
             fs::create_dir_all(dest).map_err(|e| {
                 RepoError::Msg(format!(
-                    "access denied creating directory {}: {e} (pick a folder you can write to — not Program Files)",
+                    "cannot create directory {}: {e} — use a writable path (app storage / Documents/Repos), not a system folder",
                     dest.display()
                 ))
             })?;

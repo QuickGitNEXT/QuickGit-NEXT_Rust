@@ -32,6 +32,17 @@ fn default_style() -> String {
     "ACCENT".to_string()
 }
 
+/// True when we can create (or already have) the directory tree under `path`.
+fn can_create_under(path: &std::path::Path) -> bool {
+    if path.exists() {
+        return path.is_dir();
+    }
+    match fs::create_dir_all(path) {
+        Ok(()) => true,
+        Err(_) => false,
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -61,14 +72,24 @@ impl Prefs {
     /// Writable base directory for clones when the user has not set one.
     /// Prefer Documents/Repos, then home/Repos — never the process CWD
     /// (GUI launches from Start Menu often start in Program Files → access denied).
+    /// On Android, HOME is set to the app internal data path before prefs load.
     pub fn default_clone_base() -> PathBuf {
         if let Some(docs) = dirs::document_dir() {
-            return docs.join("Repos");
+            let p = docs.join("Repos");
+            if can_create_under(&p) {
+                return p;
+            }
         }
         if let Some(home) = dirs::home_dir() {
-            return home.join("Repos");
+            let p = home.join("Repos");
+            if can_create_under(&p) {
+                return p;
+            }
         }
-        Self::config_dir().join("clones")
+        // Last resort: config dir (Android internal storage when HOME is set).
+        let fallback = Self::config_dir().join("clones");
+        let _ = fs::create_dir_all(&fallback);
+        fallback
     }
 
     /// Effective clone base: user preference if set and non-empty, else default_clone_base().
