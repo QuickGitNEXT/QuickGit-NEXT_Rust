@@ -8077,11 +8077,12 @@ impl QuickGitApp {
         let event = run.event.clone().unwrap_or_else(|| "—".into());
         let finished = status == "completed";
 
+        // Header: back + title on first row; actions wrap below on phone.
         ui.horizontal(|ui| {
             if crate::ui::chrome_icons::chrome_icon_button(
                 ui,
                 crate::ui::chrome_icons::ChromeIcon::Back,
-                28.0,
+                32.0,
                 "Back",
                 false,
                 true,
@@ -8094,32 +8095,50 @@ impl QuickGitApp {
                 self.watched_jobs.clear();
                 return;
             }
-            ui.label(
-                egui::RichText::new(title)
-                    .size(16.0)
-                    .strong()
-                    .color(pal.text),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .size(if self.phone { 15.0 } else { 16.0 })
+                        .strong()
+                        .color(pal.text),
+                )
+                .wrap(),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if Self::outline_button(ui, "Re-run").clicked() {
-                    if let (Some(o), Some(n), Some(client)) = (
-                        self.gh_owner.clone(),
-                        self.gh_name.clone(),
-                        self.github_client(),
-                    ) {
-                        match client.rerun_workflow_run(&o, &n, run_id) {
-                            Ok(()) => {
-                                self.status_msg = "Re-run requested.".into();
-                                self.watch_last_poll = None;
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if Self::phone_outline_action(
+                ui,
+                self.phone,
+                crate::ui::chrome_icons::ChromeIcon::Files,
+                "Open live run",
+            )
+            .clicked()
+            {
+                let _ = open::that(&html_url);
+            }
+            if Self::phone_outline_action(
+                ui,
+                self.phone,
+                crate::ui::chrome_icons::ChromeIcon::Refresh,
+                "Re-run",
+            )
+            .clicked()
+            {
+                if let (Some(o), Some(n), Some(client)) = (
+                    self.gh_owner.clone(),
+                    self.gh_name.clone(),
+                    self.github_client(),
+                ) {
+                    match client.rerun_workflow_run(&o, &n, run_id) {
+                        Ok(()) => {
+                            self.status_msg = "Re-run requested.".into();
+                            self.watch_last_poll = None;
                         }
+                        Err(e) => self.error_msg = e.to_string(),
                     }
                 }
-                if Self::outline_button(ui, "Open live run").clicked() {
-                    let _ = open::that(&html_url);
-                }
-            });
+            }
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -8179,47 +8198,22 @@ impl QuickGitApp {
                         .inner_margin(egui::Margin::same(12.0))
                         .rounding(egui::Rounding::same(10.0))
                         .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            // Job title row: dot + wrapping name
                             ui.horizontal(|ui| {
-                                // status dot
                                 let (dot, _) = ui.allocate_exact_size(
                                     egui::vec2(10.0, 10.0),
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(dot.center(), 5.0, j_color);
-                                ui.label(
-                                    egui::RichText::new(&job.name)
-                                        .strong()
-                                        .size(13.5)
-                                        .color(pal.text),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .small_button("↓")
-                                            .on_hover_text("Download log")
-                                            .clicked()
-                                        {
-                                            // Best-effort: open job page on GitHub.
-                                            if let Some(url) = &job.html_url {
-                                                let _ = open::that(url);
-                                            }
-                                        }
-                                        if ui
-                                            .small_button("📋")
-                                            .on_hover_text("Copy job URL")
-                                            .clicked()
-                                        {
-                                            if let Some(url) = &job.html_url {
-                                                ui.ctx().copy_text(url.clone());
-                                            }
-                                        }
-                                        if Self::outline_button(ui, "View log").clicked() {
-                                            if let Some(url) = &job.html_url {
-                                                let _ = open::that(url);
-                                            }
-                                        }
-                                    },
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&job.name)
+                                            .strong()
+                                            .size(13.5)
+                                            .color(pal.text),
+                                    )
+                                    .wrap(),
                                 );
                             });
                             ui.label(
@@ -8231,9 +8225,55 @@ impl QuickGitApp {
                                 .size(11.5)
                                 .color(j_color),
                             );
+                            // Job actions on their own row (no overlap with title)
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if Self::phone_outline_action(
+                                    ui,
+                                    self.phone,
+                                    crate::ui::chrome_icons::ChromeIcon::Files,
+                                    "View log",
+                                )
+                                .clicked()
+                                {
+                                    if let Some(url) = &job.html_url {
+                                        let _ = open::that(url);
+                                    }
+                                }
+                                if crate::ui::chrome_icons::chrome_icon_button(
+                                    ui,
+                                    crate::ui::chrome_icons::ChromeIcon::Download,
+                                    32.0,
+                                    "Open job on GitHub",
+                                    false,
+                                    true,
+                                    pal.accent,
+                                )
+                                .clicked()
+                                {
+                                    if let Some(url) = &job.html_url {
+                                        let _ = open::that(url);
+                                    }
+                                }
+                                if crate::ui::chrome_icons::chrome_icon_button(
+                                    ui,
+                                    crate::ui::chrome_icons::ChromeIcon::Copy,
+                                    32.0,
+                                    "Copy job URL",
+                                    false,
+                                    true,
+                                    pal.accent,
+                                )
+                                .clicked()
+                                {
+                                    if let Some(url) = &job.html_url {
+                                        ui.ctx().copy_text(url.clone());
+                                    }
+                                }
+                            });
                             if let Some(steps) = &job.steps {
                                 if !steps.is_empty() {
-                                    ui.add_space(6.0);
+                                    ui.add_space(8.0);
                                     ui.label(
                                         egui::RichText::new("Steps")
                                             .size(12.0)
@@ -8250,35 +8290,37 @@ impl QuickGitApp {
                                             _ => pal.muted,
                                         };
                                         let num = step.number.unwrap_or(0);
+                                        // Stacked step row: name wraps, status underneath
+                                        ui.add_space(4.0);
                                         ui.horizontal(|ui| {
-                                            ui.painter().circle_filled(
-                                                ui.cursor().left_top() + egui::vec2(6.0, 8.0),
-                                                4.0,
-                                                s_color,
+                                            let (dot, _) = ui.allocate_exact_size(
+                                                egui::vec2(10.0, 10.0),
+                                                egui::Sense::hover(),
                                             );
-                                            ui.add_space(14.0);
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{num}. {}",
-                                                    step.name
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
+                                            ui.painter().circle_filled(dot.center(), 4.0, s_color);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.add(
+                                                    egui::Label::new(
                                                         egui::RichText::new(format!(
-                                                            "{} · {}",
-                                                            s_status,
-                                                            s_conc.unwrap_or("—")
+                                                            "{num}. {}",
+                                                            step.name
                                                         ))
-                                                        .size(11.0)
-                                                        .color(s_color),
-                                                    );
-                                                },
-                                            );
+                                                        .size(12.5)
+                                                        .color(pal.text),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} · {}",
+                                                        s_status,
+                                                        s_conc.unwrap_or("—")
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(s_color),
+                                                );
+                                            });
                                         });
                                     }
                                 }

@@ -32,3 +32,25 @@ tempfile = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = { workspace = true }
 
+[package.metadata.deb]
+name = "quickgitnext"
+maintainer = "QuickGitNEXT <noreply@users.noreply.github.com>"
+copyright = "QuickGitNEXT"
+license-file = ["../../LICENSE", "0"]
+extended-description = "egui-based Git client for desktop (QuickGitNext)."
+depends = "$auto"
+section = "devel"
+priority = "optional"
+assets = [
+    ["target/release/quickgitnext", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/quickgitnext/README", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "quickgitnext"
+license = "MIT"
+summary = "QuickGitNext desktop Git client"
+assets = [
+    { source = "target/release/quickgitnext", dest = "/usr/bin/quickgitnext", mode = "755" },
+]
+
