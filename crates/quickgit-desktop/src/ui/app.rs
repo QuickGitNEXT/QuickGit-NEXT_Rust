@@ -359,6 +359,10 @@ pub struct QuickGitApp {
     theme_search: String,
     /// Touch-first narrow layout: no window controls, stacked columns.
     phone: bool,
+    /// Panels visited before `nav_current`, oldest first. Drives Android Back.
+    nav_history: Vec<Panel>,
+    /// Panel shown at the end of the previous frame.
+    nav_current: Panel,
 }
 
 impl Default for QuickGitApp {
@@ -367,6 +371,8 @@ impl Default for QuickGitApp {
         let mut app = Self {
             prefs,
             phone: false,
+            nav_history: Vec::new(),
+            nav_current: Panel::Home,
             panel: Panel::Home,
             repo: None,
             open_tabs: Vec::new(),
@@ -850,6 +856,17 @@ impl QuickGitApp {
                 .map(|u| format!("{u}@users.noreply.github.com"))
         });
         (name_owned, email_owned)
+    }
+
+    /// Show `dir` (empty = root) of the selected commit's tree.
+    fn history_open_tree_dir(&mut self, dir: String) {
+        self.history_tree_dir = dir;
+        if let (Some(repo), Some(sid)) = (self.repo.clone(), self.history_selected_id.clone()) {
+            match HistoryService::list_tree(&repo, &sid, &self.history_tree_dir) {
+                Ok(t) => self.history_tree_entries = t,
+                Err(e) => self.set_error(e.to_string()),
+            }
+        }
     }
 
     fn history_open_commit(&mut self, id: String) {
@@ -2160,8 +2177,10 @@ impl QuickGitApp {
         let pal = crate::ui::theme::current();
         let avail = ui.available_size();
         let w = max_w.min(avail.x - 44.0_f32).max(280.0_f32);
-        // Leave room for top chrome / margins so the card never clips the window.
-        let max_h = (avail.y - 24.0_f32).max(160.0_f32);
+        // Lowest y the card may reach. It is an absolute position, so everything
+        // drawn above the scrolling body (spacer, padding, title) can be measured
+        // from the cursor below instead of being guessed with a constant.
+        let limit = ui.cursor().top() + avail.y;
         ui.vertical_centered(|ui| {
             ui.add_space((avail.y * 0.04_f32).min(24.0_f32));
             egui::Frame::none()
@@ -2174,7 +2193,6 @@ impl QuickGitApp {
                 .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                 .show(ui, |ui| {
                     ui.set_width(w);
-                    ui.set_max_height(max_h);
                     ui.label(
                         egui::RichText::new(title)
                             .size(18.0_f32)
@@ -2182,14 +2200,19 @@ impl QuickGitApp {
                             .color(pal.text),
                     );
                     ui.add_space(12.0_f32);
+                    // What is left after the title, less the card's bottom margin
+                    // (16) and a gap so the rounded edge stays on screen.
+                    let body_h = (limit - ui.cursor().top() - 28.0_f32).max(80.0_f32);
                     // Scroll the body so Credentials / Settings / Clone fit short windows.
                     egui::ScrollArea::vertical()
                         .id_salt("chrome_dialog_scroll")
                         .auto_shrink([false, true])
-                        .max_height((max_h - 48.0_f32).max(80.0_f32))
+                        .max_height(body_h)
                         .show(ui, |ui| {
                             ui.set_width(w - 8.0_f32);
                             content(ui);
+                            // Keeps the last button clear of the scroll clip edge.
+                            ui.add_space(6.0_f32);
                         });
                 });
         });
@@ -2458,6 +2481,124 @@ impl QuickGitApp {
             _ => self.refresh_status(),
         }
         self.set_status("Refreshed.");
+    }
+}
+
+/// Upper bound on remembered panels; older entries are dropped.
+const NAV_HISTORY_LIMIT: usize = 32;
+
+impl QuickGitApp {
+    fn track_navigation(&mut self) {
+        if self.panel == self.nav_current {
+            return;
+        }
+        self.nav_history.push(self.nav_current);
+        if self.nav_history.len() > NAV_HISTORY_LIMIT {
+            self.nav_history.remove(0);
+        }
+        self.nav_current = self.panel;
+    }
+
+    /// One step back: popup, then dialog, then drill-down view, then panel.
+    ///
+    /// Returns `false` only when there is nothing left to go back to (the Repos
+    /// screen), so the platform shell can leave the app.
+    pub fn handle_back(&mut self, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+
+        // Title bar menu and other egui popups.
+        if ctx.memory(|m| m.any_popup_open()) {
+            ctx.memory_mut(|m| m.close_popup());
+            return true;
+        }
+
+        // Modal sheets and dialogs. The Git sheet steps up to its root first.
+        if let Some(step) = self.git_actions_step.take() {
+            if step != "root" {
+                self.git_actions_step = Some("root".into());
+            }
+            return true;
+        }
+        // Each flag is only honoured on the panel that draws it, so a stale one
+        // cannot swallow a Back press with nothing visibly happening.
+        if self.panel == Panel::Home && self.show_new_repo {
+            self.show_new_repo = false;
+            return true;
+        }
+        if self.panel == Panel::Branches && self.show_add_remote {
+            self.show_add_remote = false;
+            return true;
+        }
+        if self.panel == Panel::Actions && self.show_run_workflow {
+            self.show_run_workflow = false;
+            return true;
+        }
+
+        if self.close_sub_view() {
+            return true;
+        }
+
+        // Previous panel. Repo panels are skipped once no repository is open.
+        while let Some(previous) = self.nav_history.pop() {
+            if previous == self.panel || (self.repo.is_none() && Self::is_repo_panel(previous)) {
+                continue;
+            }
+            self.nav_current = previous;
+            self.show_panel(previous);
+            return true;
+        }
+        if self.panel != Panel::Home {
+            self.nav_current = Panel::Home;
+            self.show_panel(Panel::Home);
+            return true;
+        }
+        false
+    }
+
+    /// Close the innermost drill-down view of the current panel, if one is open.
+    fn close_sub_view(&mut self) -> bool {
+        match self.panel {
+            Panel::Actions if self.watched_run.is_some() || self.watched_run_id.is_some() => {
+                self.watched_run_id = None;
+                self.watched_run = None;
+                self.watched_jobs.clear();
+            }
+            Panel::Releases if self.release_detail_id.is_some() => {
+                self.release_detail_id = None;
+            }
+            Panel::Issues if self.issue_selected.is_some() => self.issue_selected = None,
+            Panel::Pulls if self.pr_selected.is_some() => {
+                self.pr_selected = None;
+                // PR comments share the issues API, so both ids were set.
+                self.issue_selected = None;
+            }
+            Panel::History if self.history_file_view.is_some() => self.history_file_view = None,
+            Panel::History if !self.history_tree_dir.is_empty() => {
+                let parent = self
+                    .history_tree_dir
+                    .rsplit_once('/')
+                    .map_or_else(String::new, |(parent, _)| parent.to_string());
+                self.history_open_tree_dir(parent);
+            }
+            Panel::History if self.history_selected_id.is_some() => {
+                // Re-opening the selected commit toggles it closed.
+                if let Some(id) = self.history_selected_id.clone() {
+                    self.history_open_commit(id);
+                }
+            }
+            Panel::Files if self.file_edit_path.is_some() => {
+                // Never discard typed work on a swipe.
+                if self.file_edit_dirty {
+                    self.set_status("Unsaved changes: Save or Close editor first.");
+                } else {
+                    self.file_edit_path = None;
+                    self.file_edit_buf.clear();
+                }
+            }
+            Panel::Files if !self.fm_rel.as_os_str().is_empty() => self.fm_go_up(),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -2922,6 +3063,10 @@ impl eframe::App for QuickGitApp {
                     self.ui_git_actions_sheet(ui);
                 }
             });
+
+        // Recorded once per frame rather than at each `self.panel = …` site, so
+        // every way of changing panel (menu, buttons, tabs) is covered.
+        self.track_navigation();
     }
 }
 
@@ -5789,14 +5934,7 @@ impl QuickGitApp {
             self.history_open_commit(id);
         }
         if let Some(dir) = tree_nav {
-            self.history_tree_dir = dir;
-            if let (Some(repo), Some(sid)) = (self.repo.clone(), self.history_selected_id.clone()) {
-                let tree_dir = self.history_tree_dir.clone();
-                match HistoryService::list_tree(&repo, &sid, &tree_dir) {
-                    Ok(t) => self.history_tree_entries = t,
-                    Err(e) => self.set_error(e.to_string()),
-                }
-            }
+            self.history_open_tree_dir(dir);
         }
         if let Some(path) = open_file {
             if let (Some(repo), Some(sid)) = (self.repo.clone(), self.history_selected_id.clone()) {

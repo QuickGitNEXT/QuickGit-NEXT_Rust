@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 [features]
 default = []
 desktop-preview = ["eframe/default_fonts", "eframe/glow"]
-android = ["eframe/android-native-activity", "eframe/glow", "eframe/default_fonts", "dep:android-activity", "dep:winit"]
+android = ["eframe/android-native-activity", "eframe/glow", "eframe/default_fonts", "dep:android-activity", "dep:winit", "dep:jni"]
 
 [dependencies]
 quickgit-core = { workspace = true }
@@ -28,6 +28,7 @@ tracing-subscriber = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 android-activity = { version = "0.6", optional = true }
+jni = { version = "0.21", optional = true }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"], optional = true }
 
 [dev-dependencies]

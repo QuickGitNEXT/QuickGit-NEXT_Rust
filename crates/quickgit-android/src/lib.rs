@@ -65,8 +65,40 @@ impl eframe::App for AndroidShell {
                 },
             );
         }
+        // Back arrives as F35 (see vendor/egui-winit). Handled before drawing so
+        // the new screen shows in this same frame.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F35))
+            && !self.inner.handle_back(ctx)
+        {
+            leave_app(&self.android);
+        }
         self.inner.update(ctx, frame);
     }
+}
+
+/// Send the app to the background, as Back on a root screen normally does.
+///
+/// Deliberately not `ViewportCommand::Close`: that ends the winit event loop,
+/// which cannot be created a second time if Android reuses the process.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn leave_app(app: &android_activity::AndroidApp) {
+    if let Err(e) = move_task_to_back(app) {
+        tracing::warn!("moveTaskToBack failed: {e}");
+    }
+}
+
+#[cfg(all(target_os = "android", feature = "android"))]
+fn move_task_to_back(app: &android_activity::AndroidApp) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    // SAFETY: android-activity keeps both pointers valid while `app` is alive,
+    // and neither wrapper frees what it points to when dropped.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+    // `true`: move the task even though this activity is its root.
+    env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
+    Ok(())
 }
 
 /// Reserve blank strips along the screen edges. Call before drawing any other panel.
