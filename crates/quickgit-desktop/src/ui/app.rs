@@ -357,6 +357,8 @@ pub struct QuickGitApp {
     chrome_tabs: Vec<Option<std::path::PathBuf>>,
     chrome_active: usize,
     theme_search: String,
+    /// Touch-first narrow layout: no window controls, stacked columns.
+    phone: bool,
 }
 
 impl Default for QuickGitApp {
@@ -364,6 +366,7 @@ impl Default for QuickGitApp {
         let prefs = Prefs::load();
         let mut app = Self {
             prefs,
+            phone: false,
             panel: Panel::Home,
             repo: None,
             open_tabs: Vec::new(),
@@ -2123,6 +2126,31 @@ impl QuickGitApp {
 
     /// Centered dialog card for workspace panels in Chromebook mode.
     /// Content scrolls when it exceeds the available viewport height.
+    /// Columns side by side, or stacked top to bottom on a phone.
+    fn split(
+        ui: &mut egui::Ui,
+        stacked: bool,
+        count: usize,
+        mut column: impl FnMut(usize, &mut egui::Ui),
+    ) {
+        if stacked {
+            for i in 0..count {
+                let drawn = ui.push_id(i, |ui| column(i, ui)).response.rect;
+                // Skip the divider under a section that drew nothing.
+                if drawn.height() > 0.0 {
+                    ui.add_space(8.0);
+                    ui.separator();
+                }
+            }
+        } else {
+            ui.columns(count, |cols| {
+                for (i, col) in cols.iter_mut().enumerate() {
+                    column(i, col);
+                }
+            });
+        }
+    }
+
     fn chrome_dialog(
         ui: &mut egui::Ui,
         title: &str,
@@ -2131,7 +2159,7 @@ impl QuickGitApp {
     ) {
         let pal = crate::ui::theme::current();
         let avail = ui.available_size();
-        let w = max_w.min(avail.x - 24.0_f32).max(280.0_f32);
+        let w = max_w.min(avail.x - 44.0_f32).max(280.0_f32);
         // Leave room for top chrome / margins so the card never clips the window.
         let max_h = (avail.y - 24.0_f32).max(160.0_f32);
         ui.vertical_centered(|ui| {
@@ -2376,7 +2404,7 @@ impl QuickGitApp {
             .collect();
         let header = if in_repo { "Repository" } else { "App" };
 
-        match title_bar(ui, &titles, self.chrome_active, header, &items) {
+        match title_bar(ui, &titles, self.chrome_active, header, &items, self.phone) {
             Some(ShellAction::Select(i)) => self.select_chrome_tab(i),
             Some(ShellAction::Close(i)) => self.close_chrome_tab(i),
             Some(ShellAction::NewTab) => {
@@ -2451,11 +2479,23 @@ impl eframe::App for QuickGitApp {
             crate::ui::theme::apply(ctx, palette, dark);
             // Chromebook mode draws its own title bar.
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!chromebook));
+            if self.phone {
+                // Finger-sized controls.
+                ctx.style_mut(|style| {
+                    style.spacing.interact_size.y = 36.0;
+                    style.spacing.button_padding = egui::vec2(12.0, 8.0);
+                    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+                    style.spacing.icon_width = 22.0;
+                });
+            }
             self.theme_applied = Some(wanted);
         }
         if chromebook {
-            crate::ui::chromebook_shell::resize_edges(ctx);
-            crate::ui::chromebook_shell::watermark(ctx);
+            // Neither belongs on a phone: no resizable window, and the mark covers content.
+            if !self.phone {
+                crate::ui::chromebook_shell::resize_edges(ctx);
+                crate::ui::chromebook_shell::watermark(ctx);
+            }
             // Kotlin's bar has no refresh button, so keep it on F5.
             if self.repo.is_some() && ctx.input(|i| i.key_pressed(egui::Key::F5)) {
                 self.refresh_current_panel();
@@ -2828,7 +2868,10 @@ impl eframe::App for QuickGitApp {
             .frame(
                 egui::Frame::none()
                     .fill(crate::ui::theme::current().bg)
-                    .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32)),
+                    .inner_margin(egui::Margin::symmetric(
+                        if self.phone { 12.0_f32 } else { 20.0_f32 },
+                        if self.phone { 10.0_f32 } else { 16.0_f32 },
+                    )),
             )
             .show(ctx, |ui| {
                 // Kotlin Chromebook: Git + History chips on the right for repo pages.
@@ -3031,7 +3074,7 @@ impl QuickGitApp {
             "lfs" => "LFS",
             _ => "Git Actions",
         };
-        let card_w = 420.0_f32;
+        let card_w = 420.0_f32.min(ui.ctx().screen_rect().width() - 64.0);
 
         // Full-screen dim + centered card (viewport center, independent of
         // leftover central-panel height after the page content).
@@ -3359,7 +3402,8 @@ impl QuickGitApp {
                     self.new_repo_branch = "main".into();
                 }
             }
-            if Self::outline_button(ui, "Open…").clicked() {
+            // Android has no native file dialog, so this would do nothing there.
+            if !self.phone && Self::outline_button(ui, "Open…").clicked() {
                 self.open_folder_dialog();
             }
             if Self::outline_button(ui, "Clone…").clicked() {
@@ -3390,6 +3434,24 @@ impl QuickGitApp {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
+            if self.phone {
+                Self::chrome_card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(&name).strong().size(15.0));
+                    ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
+                            self.try_open_path(PathBuf::from(&path));
+                        }
+                        if ui.button("Remove").clicked() {
+                            self.prefs.recent_repos.retain(|p| p != &path);
+                            let _ = self.prefs.save();
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                continue;
+            }
             Self::chrome_card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -3520,23 +3582,30 @@ impl QuickGitApp {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if Self::outline_button(ui, "↑ Upload").clicked() {
-                    self.fm_import_file();
+                // These three need a native file dialog, which Android lacks.
+                if !self.phone {
+                    if Self::outline_button(ui, "↑ Upload").clicked() {
+                        self.fm_import_file();
+                    }
+                    if Self::outline_button(ui, "Folder").clicked() {
+                        self.fm_import_folder();
+                    }
+                    if Self::outline_button(ui, "File").clicked() {
+                        self.file_create_new();
+                    }
                 }
-                if Self::outline_button(ui, "Folder").clicked() {
-                    self.fm_import_folder();
-                }
-                if Self::outline_button(ui, "File").clicked() {
-                    self.file_create_new();
-                }
-                if Self::outline_button(ui, "↑ Up").clicked() {
+                if Self::outline_button(ui, if self.phone { "Up" } else { "↑ Up" }).clicked() {
                     self.fm_go_up();
                 }
             });
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Open a folder, or select a file to view / edit. Use Upload to add local files or folders.",
+                    if self.phone {
+                        "Open a folder, or select a file to view / edit."
+                    } else {
+                        "Open a folder, or select a file to view / edit. Use Upload to add local files or folders."
+                    },
                 )
                 .size(12.0)
                 .color(crate::ui::theme::current().muted),
@@ -3596,112 +3665,127 @@ impl QuickGitApp {
         }
 
         // 3 columns: list | preview | editor — index-based to avoid cloning every frame
-        ui.columns(3, |cols| {
-            cols[0].set_min_width(220.0);
-            cols[0].label("Browser");
-            egui::ScrollArea::vertical()
-                .id_salt("fm_list")
-                .show(&mut cols[0], |ui| {
-                    if self.fm_entries.is_empty() {
-                        ui.label("(empty folder)");
-                    }
-                    let mut toggle = None;
-                    let mut enter = None;
-                    let mut edit = None;
-                    let rows: Vec<_> = self
-                        .fm_entries
-                        .iter()
-                        .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
-                        .collect();
-                    for (is_dir, name, path) in rows {
-                        let is_sel = self.fm_selected.contains(&path);
-                        ui.horizontal(|ui| {
-                            let mut checked = is_sel;
-                            if ui.checkbox(&mut checked, "").changed() {
-                                toggle = Some(path.clone());
-                            }
-                            let label = if is_dir {
-                                format!("📁 {name}/")
-                            } else {
-                                format!("📄 {name}")
-                            };
-                            let resp = ui.selectable_label(is_sel, label);
-                            if resp.clicked() {
-                                toggle = Some(path.clone());
-                            }
-                            if is_dir
-                                && (resp.double_clicked() || ui.small_button("Open").clicked())
-                            {
-                                enter = Some(name.clone());
-                            }
-                            if !is_dir && ui.small_button("Edit").clicked() {
-                                edit = Some(path.clone());
-                            }
-                        });
-                    }
-                    if let Some(p) = toggle {
-                        self.fm_toggle_select(p);
-                    }
-                    if let Some(name) = enter {
-                        self.fm_enter_dir(&name);
-                    }
-                    if let Some(p) = edit {
-                        self.file_open_editor(p);
-                    }
-                });
-
-            cols[1].label("Preview");
-            egui::ScrollArea::both()
-                .id_salt("fm_preview")
-                .show(&mut cols[1], |ui| {
-                    if self.fm_selected.is_empty() {
-                        ui.label("Select or Edit a file.");
-                    } else {
-                        for p in self.fm_selected.iter().take(12) {
-                            ui.monospace(p.display().to_string());
+        let stacked = self.phone;
+        Self::split(ui, stacked, 3, |column, col| match column {
+            0 => {
+                if !stacked {
+                    col.set_min_width(220.0);
+                    col.label("Browser");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("fm_list")
+                    .max_height(if stacked { 320.0 } else { f32::INFINITY })
+                    .show(col, |ui| {
+                        if self.fm_entries.is_empty() {
+                            ui.label("(empty folder)");
                         }
-                        ui.separator();
-                        ui.monospace(&self.fm_preview);
-                    }
-                });
-
-            cols[2].horizontal(|ui| {
-                ui.label("Editor");
-                if self.file_edit_dirty {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
-                }
-            });
-            if let Some(path) = &self.file_edit_path {
-                cols[2].label(path.display().to_string());
-            } else {
-                cols[2].label("No file open — click Edit on a file.");
+                        let mut toggle = None;
+                        let mut enter = None;
+                        let mut edit = None;
+                        let rows: Vec<_> = self
+                            .fm_entries
+                            .iter()
+                            .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
+                            .collect();
+                        for (is_dir, name, path) in rows {
+                            let is_sel = self.fm_selected.contains(&path);
+                            ui.horizontal(|ui| {
+                                let mut checked = is_sel;
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    toggle = Some(path.clone());
+                                }
+                                let label = if is_dir {
+                                    format!("📁 {name}/")
+                                } else {
+                                    format!("📄 {name}")
+                                };
+                                let resp = ui.selectable_label(is_sel, label);
+                                if resp.clicked() {
+                                    toggle = Some(path.clone());
+                                }
+                                if is_dir
+                                    && (resp.double_clicked() || ui.small_button("Open").clicked())
+                                {
+                                    enter = Some(name.clone());
+                                }
+                                if !is_dir && ui.small_button("Edit").clicked() {
+                                    edit = Some(path.clone());
+                                }
+                            });
+                        }
+                        if let Some(p) = toggle {
+                            self.fm_toggle_select(p);
+                        }
+                        if let Some(name) = enter {
+                            self.fm_enter_dir(&name);
+                        }
+                        if let Some(p) = edit {
+                            self.file_open_editor(p);
+                        }
+                    });
             }
-            cols[2].horizontal(|ui| {
-                if ui
-                    .add_enabled(self.file_edit_path.is_some(), egui::Button::new("Save"))
-                    .clicked()
-                {
-                    self.file_save_editor();
+            1 => {
+                if stacked && self.fm_selected.is_empty() {
+                    return;
                 }
-                if ui.button("Close editor").clicked() {
-                    self.file_edit_path = None;
-                    self.file_edit_buf.clear();
-                    self.file_edit_dirty = false;
+                col.label("Preview");
+                egui::ScrollArea::both()
+                    .id_salt("fm_preview")
+                    .max_height(if stacked { 240.0 } else { f32::INFINITY })
+                    .show(col, |ui| {
+                        if self.fm_selected.is_empty() {
+                            ui.label("Select or Edit a file.");
+                        } else {
+                            for p in self.fm_selected.iter().take(12) {
+                                ui.monospace(p.display().to_string());
+                            }
+                            ui.separator();
+                            ui.monospace(&self.fm_preview);
+                        }
+                    });
+            }
+            _ => {
+                if stacked && self.file_edit_path.is_none() {
+                    return;
                 }
-            });
-            egui::ScrollArea::both()
-                .id_salt("fm_editor")
-                .show(&mut cols[2], |ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::multiline(&mut self.file_edit_buf)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(28),
-                    );
-                    if resp.changed() {
-                        self.file_edit_dirty = true;
+                col.horizontal(|ui| {
+                    ui.label("Editor");
+                    if self.file_edit_dirty {
+                        ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
                     }
                 });
+                if let Some(path) = &self.file_edit_path {
+                    col.label(path.display().to_string());
+                } else {
+                    col.label("No file open — click Edit on a file.");
+                }
+                col.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.file_edit_path.is_some(), egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        self.file_save_editor();
+                    }
+                    if ui.button("Close editor").clicked() {
+                        self.file_edit_path = None;
+                        self.file_edit_buf.clear();
+                        self.file_edit_dirty = false;
+                    }
+                });
+                egui::ScrollArea::both()
+                    .id_salt("fm_editor")
+                    .show(col, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::multiline(&mut self.file_edit_buf)
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(if stacked { 14 } else { 28 }),
+                        );
+                        if resp.changed() {
+                            self.file_edit_dirty = true;
+                        }
+                    });
+            }
         });
     }
 
@@ -5056,7 +5140,7 @@ impl QuickGitApp {
                     ))
                     .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                     .show(ui, |ui| {
-                        ui.set_width(420.0);
+                        ui.set_width(420.0_f32.min(ui.ctx().screen_rect().width() - 64.0));
                         ui.label(
                             egui::RichText::new("Add remote")
                                 .size(18.0)
@@ -5152,14 +5236,30 @@ impl QuickGitApp {
                 );
             } else {
                 for r in self.remotes.clone() {
+                    let phone = self.phone;
                     Self::chrome_card(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        // A wrapping row would let long URLs run under the button.
+                        let layout = if phone {
+                            egui::Layout::top_down(egui::Align::Min)
+                        } else {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            if phone {
+                                ui.set_width(ui.available_width());
+                            }
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new(&r.name).strong().size(13.5));
                                 ui.label(egui::RichText::new(&r.url).size(11.5).color(pal.muted));
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            let actions = if phone {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            } else {
+                                egui::Layout::right_to_left(egui::Align::Center)
+                            };
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 32.0),
+                                actions,
                                 |ui| {
                                     if Self::outline_button(ui, "Fetch").clicked() {
                                         let token = self.token_opt().map(|s| s.to_string());
@@ -5238,7 +5338,11 @@ impl QuickGitApp {
             ui.add_space(8.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for b in self.branches.clone() {
-                    let mark = if b.is_head { "✎ " } else { "" };
+                    let mark = match (b.is_head, self.phone) {
+                        (false, _) => "",
+                        (true, false) => "✎ ",
+                        (true, true) => "• ",
+                    };
                     let sub = if b.is_head {
                         "current · tracking origin/main".to_string()
                     } else if b.is_remote {
@@ -5246,18 +5350,40 @@ impl QuickGitApp {
                     } else {
                         "local".to_string()
                     };
-                    ui.horizontal(|ui| {
+                    let phone = self.phone;
+                    let layout = if phone {
+                        egui::Layout::top_down(egui::Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(format!("{mark}{}", b.name)).strong());
                             ui.label(egui::RichText::new(sub).size(11.5).color(pal.muted));
                         });
                         if !b.is_head {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            let actions = if phone {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            } else {
+                                egui::Layout::right_to_left(egui::Align::Center)
+                            };
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 32.0),
+                                actions,
                                 |ui| {
-                                    if Self::outline_button(ui, "Checkout & track").clicked()
-                                        || ui.small_button("Checkout").clicked()
-                                    {
+                                    // One button on a phone, named for what it does.
+                                    let clicked = if phone {
+                                        let label = if b.is_remote {
+                                            "Checkout & track"
+                                        } else {
+                                            "Checkout"
+                                        };
+                                        Self::outline_button(ui, label).clicked()
+                                    } else {
+                                        Self::outline_button(ui, "Checkout & track").clicked()
+                                            || ui.small_button("Checkout").clicked()
+                                    };
+                                    if clicked {
                                         match BranchService::checkout(&repo, &b.name) {
                                             Ok(()) => {
                                                 self.status_msg = format!("Checked out {}", b.name);
@@ -5430,201 +5556,216 @@ impl QuickGitApp {
         let mut tree_nav: Option<String> = None;
         let mut open_file: Option<String> = None;
 
-        ui.columns(2, |cols| {
-            cols[0].heading("Commits");
-            egui::ScrollArea::vertical()
-                .id_salt("history_commits")
-                .auto_shrink([false, false])
-                .show(&mut cols[0], |ui| {
-                    for c in self.commits.clone() {
-                        let selected = self.history_selected_id.as_deref() == Some(c.id.as_str());
-                        let multi = self.history_cherry_selection.contains(&c.id);
-                        let short = if c.id.len() > 8 {
-                            &c.id[..8]
-                        } else {
-                            c.id.as_str()
-                        };
-                        egui::Frame::none()
-                            .fill(if selected {
-                                pal.high
-                            } else if multi {
-                                pal.card
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            })
-                            .rounding(egui::Rounding::same(8.0))
-                            .inner_margin(egui::Margin::same(8.0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let mut checked = multi;
-                                    if ui.checkbox(&mut checked, "").changed() {
-                                        if checked {
-                                            self.history_cherry_selection.insert(c.id.clone());
-                                        } else {
-                                            self.history_cherry_selection.remove(&c.id);
-                                        }
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&c.summary).strong().size(13.0),
-                                            )
-                                            .sense(egui::Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
-                                        open_id = Some(c.id.clone());
-                                    }
-                                });
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{short} · {} · {}",
-                                        c.author, c.time
-                                    ))
-                                    .size(11.5)
-                                    .color(pal.muted),
-                                );
-                                ui.horizontal(|ui| {
-                                    if Self::outline_button(ui, "Cherry-pick").clicked() {
-                                        do_cherry = Some(c.id.clone());
-                                    }
-                                    if Self::outline_button(ui, "Revert").clicked() {
-                                        do_revert = Some(c.id.clone());
-                                    }
-                                    if Self::outline_button(ui, "Reset…").clicked() {
-                                        // Default to mixed; hard/soft via extra buttons when selected.
-                                        do_reset = Some((c.id.clone(), "mixed"));
-                                    }
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-                });
-
-            cols[1].heading("Past code");
-            if let Some(sid) = self.history_selected_id.clone() {
-                let short = if sid.len() > 8 {
-                    &sid[..8]
-                } else {
-                    sid.as_str()
-                };
-                cols[1].label(
-                    egui::RichText::new(format!("Commit {short}"))
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                cols[1].horizontal(|ui| {
-                    if Self::outline_button(ui, "Soft reset").clicked() {
-                        do_reset = Some((sid.clone(), "soft"));
-                    }
-                    if Self::outline_button(ui, "Mixed reset").clicked() {
-                        do_reset = Some((sid.clone(), "mixed"));
-                    }
-                    if Self::outline_button(ui, "Hard reset").clicked() {
-                        do_reset = Some((sid.clone(), "hard"));
-                    }
-                });
-                cols[1].add_space(4.0);
-                cols[1].label(egui::RichText::new("Changed files").strong().size(12.5));
+        let stacked = self.phone;
+        Self::split(ui, stacked, 2, |column, col| {
+            if column == 0 {
+                col.heading("Commits");
                 egui::ScrollArea::vertical()
-                    .id_salt("history_changes")
-                    .max_height(120.0)
-                    .show(&mut cols[1], |ui| {
-                        if self.history_changes.is_empty() {
-                            ui.label(egui::RichText::new("No path changes.").color(pal.muted));
-                        }
-                        for (st, path) in self.history_changes.clone() {
-                            if ui
-                                .add(
-                                    egui::Label::new(format!("{st}  {path}"))
-                                        .sense(egui::Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                open_file = Some(path);
-                            }
+                    .id_salt("history_commits")
+                    .auto_shrink([false, stacked])
+                    .max_height(if stacked { 360.0 } else { f32::INFINITY })
+                    .show(col, |ui| {
+                        for c in self.commits.clone() {
+                            let selected =
+                                self.history_selected_id.as_deref() == Some(c.id.as_str());
+                            let multi = self.history_cherry_selection.contains(&c.id);
+                            let short = if c.id.len() > 8 {
+                                &c.id[..8]
+                            } else {
+                                c.id.as_str()
+                            };
+                            egui::Frame::none()
+                                .fill(if selected {
+                                    pal.high
+                                } else if multi {
+                                    pal.card
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .rounding(egui::Rounding::same(8.0))
+                                .inner_margin(egui::Margin::same(8.0))
+                                .show(ui, |ui| {
+                                    if stacked {
+                                        ui.set_width(ui.available_width());
+                                    }
+                                    ui.horizontal_top(|ui| {
+                                        let mut checked = multi;
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            if checked {
+                                                self.history_cherry_selection.insert(c.id.clone());
+                                            } else {
+                                                self.history_cherry_selection.remove(&c.id);
+                                            }
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&c.summary)
+                                                        .strong()
+                                                        .size(13.0),
+                                                )
+                                                .wrap()
+                                                .sense(egui::Sense::click()),
+                                            )
+                                            .clicked()
+                                        {
+                                            open_id = Some(c.id.clone());
+                                        }
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{short} · {} · {}",
+                                            c.author, c.time
+                                        ))
+                                        .size(11.5)
+                                        .color(pal.muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if Self::outline_button(ui, "Cherry-pick").clicked() {
+                                            do_cherry = Some(c.id.clone());
+                                        }
+                                        if Self::outline_button(ui, "Revert").clicked() {
+                                            do_revert = Some(c.id.clone());
+                                        }
+                                        if Self::outline_button(ui, "Reset…").clicked() {
+                                            // Default to mixed; hard/soft via extra buttons when selected.
+                                            do_reset = Some((c.id.clone(), "mixed"));
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
                         }
                     });
-                cols[1].add_space(6.0);
-                cols[1].horizontal(|ui| {
-                    ui.label(egui::RichText::new("Browse tree").strong().size(12.5));
-                    if !self.history_tree_dir.is_empty() && ui.small_button("↑ up").clicked() {
-                        let mut parts: Vec<&str> = self
-                            .history_tree_dir
-                            .split('/')
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        parts.pop();
-                        tree_nav = Some(parts.join("/"));
-                    }
-                });
-                cols[1].label(
-                    egui::RichText::new(if self.history_tree_dir.is_empty() {
-                        "/".into()
+            } else {
+                col.heading("Past code");
+                if let Some(sid) = self.history_selected_id.clone() {
+                    let short = if sid.len() > 8 {
+                        &sid[..8]
                     } else {
-                        format!("/{}", self.history_tree_dir)
-                    })
-                    .size(11.5)
-                    .color(pal.muted),
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt("history_tree")
-                    .auto_shrink([false, false])
-                    .show(&mut cols[1], |ui| {
-                        for (name, is_dir) in self.history_tree_entries.clone() {
-                            let label = if is_dir {
-                                format!("📁 {name}/")
-                            } else {
-                                format!("📄 {name}")
-                            };
-                            if ui
-                                .add(egui::Label::new(label).sense(egui::Sense::click()))
-                                .clicked()
-                            {
-                                if is_dir {
-                                    let next = if self.history_tree_dir.is_empty() {
-                                        name
-                                    } else {
-                                        format!("{}/{}", self.history_tree_dir, name)
-                                    };
-                                    tree_nav = Some(next);
-                                } else {
-                                    let path = if self.history_tree_dir.is_empty() {
-                                        name
-                                    } else {
-                                        format!("{}/{}", self.history_tree_dir, name)
-                                    };
+                        sid.as_str()
+                    };
+                    col.label(
+                        egui::RichText::new(format!("Commit {short}"))
+                            .size(12.0)
+                            .color(pal.muted),
+                    );
+                    col.horizontal_wrapped(|ui| {
+                        if Self::outline_button(ui, "Soft reset").clicked() {
+                            do_reset = Some((sid.clone(), "soft"));
+                        }
+                        if Self::outline_button(ui, "Mixed reset").clicked() {
+                            do_reset = Some((sid.clone(), "mixed"));
+                        }
+                        if Self::outline_button(ui, "Hard reset").clicked() {
+                            do_reset = Some((sid.clone(), "hard"));
+                        }
+                    });
+                    col.add_space(4.0);
+                    col.label(egui::RichText::new("Changed files").strong().size(12.5));
+                    egui::ScrollArea::vertical()
+                        .id_salt("history_changes")
+                        .max_height(120.0)
+                        .show(col, |ui| {
+                            if self.history_changes.is_empty() {
+                                ui.label(egui::RichText::new("No path changes.").color(pal.muted));
+                            }
+                            for (st, path) in self.history_changes.clone() {
+                                if ui
+                                    .add(
+                                        egui::Label::new(format!("{st}  {path}"))
+                                            .sense(egui::Sense::click()),
+                                    )
+                                    .clicked()
+                                {
                                     open_file = Some(path);
                                 }
                             }
+                        });
+                    col.add_space(6.0);
+                    col.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("Browse tree").strong().size(12.5));
+                        if !self.history_tree_dir.is_empty() && ui.small_button("↑ up").clicked()
+                        {
+                            let mut parts: Vec<&str> = self
+                                .history_tree_dir
+                                .split('/')
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            parts.pop();
+                            tree_nav = Some(parts.join("/"));
                         }
                     });
-                if let Some((path, content)) = &self.history_file_view {
-                    cols[1].add_space(6.0);
-                    cols[1].label(
-                        egui::RichText::new(format!("File · {path}"))
-                            .strong()
-                            .size(12.5),
+                    col.label(
+                        egui::RichText::new(if self.history_tree_dir.is_empty() {
+                            "/".into()
+                        } else {
+                            format!("/{}", self.history_tree_dir)
+                        })
+                        .size(11.5)
+                        .color(pal.muted),
                     );
                     egui::ScrollArea::vertical()
-                        .id_salt("history_file")
-                        .max_height(220.0)
-                        .show(&mut cols[1], |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(content.as_str()).monospace().size(12.0),
-                                )
-                                .wrap(),
-                            );
+                        .id_salt("history_tree")
+                        .auto_shrink([false, stacked])
+                        .max_height(if stacked { 280.0 } else { f32::INFINITY })
+                        .show(col, |ui| {
+                            for (name, is_dir) in self.history_tree_entries.clone() {
+                                let label = if is_dir {
+                                    format!("📁 {name}/")
+                                } else {
+                                    format!("📄 {name}")
+                                };
+                                if ui
+                                    .add(egui::Label::new(label).sense(egui::Sense::click()))
+                                    .clicked()
+                                {
+                                    if is_dir {
+                                        let next = if self.history_tree_dir.is_empty() {
+                                            name
+                                        } else {
+                                            format!("{}/{}", self.history_tree_dir, name)
+                                        };
+                                        tree_nav = Some(next);
+                                    } else {
+                                        let path = if self.history_tree_dir.is_empty() {
+                                            name
+                                        } else {
+                                            format!("{}/{}", self.history_tree_dir, name)
+                                        };
+                                        open_file = Some(path);
+                                    }
+                                }
+                            }
                         });
-                }
-            } else {
-                cols[1].label(
+                    if let Some((path, content)) = &self.history_file_view {
+                        col.add_space(6.0);
+                        col.label(
+                            egui::RichText::new(format!("File · {path}"))
+                                .strong()
+                                .size(12.5),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("history_file")
+                            .max_height(220.0)
+                            .show(col, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(content.as_str())
+                                            .monospace()
+                                            .size(12.0),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                } else {
+                    col.label(
                     egui::RichText::new(
                         "Select a commit to list changed files and browse the tree as it was then.",
                     )
                     .color(pal.muted),
                 );
+                }
             }
         });
 
@@ -6226,25 +6367,28 @@ impl QuickGitApp {
                     .color(pal.muted),
                 );
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if (!self.prefs.chromebook_mode && Self::chip_selected(ui, "Classic").clicked())
-                        || (self.prefs.chromebook_mode
-                            && Self::chip_outline(ui, "Classic").clicked())
-                    {
-                        self.prefs.chromebook_mode = false;
-                        let _ = self.prefs.save();
-                        self.set_status("Classic layout enabled.");
-                    }
-                    if (self.prefs.chromebook_mode
-                        && Self::chip_selected(ui, "Chromebook").clicked())
-                        || (!self.prefs.chromebook_mode
-                            && Self::chip_outline(ui, "Chromebook").clicked())
-                    {
-                        self.prefs.chromebook_mode = true;
-                        let _ = self.prefs.save();
-                        self.set_status("Chromebook layout enabled.");
-                    }
-                });
+                if !self.phone {
+                    ui.horizontal(|ui| {
+                        if (!self.prefs.chromebook_mode
+                            && Self::chip_selected(ui, "Classic").clicked())
+                            || (self.prefs.chromebook_mode
+                                && Self::chip_outline(ui, "Classic").clicked())
+                        {
+                            self.prefs.chromebook_mode = false;
+                            let _ = self.prefs.save();
+                            self.set_status("Classic layout enabled.");
+                        }
+                        if (self.prefs.chromebook_mode
+                            && Self::chip_selected(ui, "Chromebook").clicked())
+                            || (!self.prefs.chromebook_mode
+                                && Self::chip_outline(ui, "Chromebook").clicked())
+                        {
+                            self.prefs.chromebook_mode = true;
+                            let _ = self.prefs.save();
+                            self.set_status("Chromebook layout enabled.");
+                        }
+                    });
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if self.prefs.dark {
@@ -7663,7 +7807,7 @@ impl QuickGitApp {
                     ))
                     .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                     .show(ui, |ui| {
-                        ui.set_width(480.0);
+                        ui.set_width(480.0_f32.min(ui.ctx().screen_rect().width() - 64.0));
                         ui.label(
                             egui::RichText::new(format!("Run \"{wf_name}\""))
                                 .size(18.0)
@@ -8733,60 +8877,63 @@ impl QuickGitApp {
                 self.wiki_create_page();
             }
         });
-        ui.columns(2, |cols| {
-            cols[0].heading("Pages");
-            egui::ScrollArea::vertical()
-                .id_salt("wiki_pages")
-                .show(&mut cols[0], |ui| {
-                    if self.wiki_pages.is_empty() {
-                        ui.label("(no .md pages)");
-                    }
-                    let mut open_page = None;
-                    for page in self.wiki_pages.clone() {
-                        let sel = self.wiki_current.as_deref() == Some(page.as_str());
-                        if ui.selectable_label(sel, &page).clicked() {
-                            open_page = Some(page);
+        let stacked = self.phone;
+        Self::split(ui, stacked, 2, |column, col| {
+            if column == 0 {
+                col.heading("Pages");
+                egui::ScrollArea::vertical()
+                    .id_salt("wiki_pages")
+                    .max_height(if stacked { 220.0 } else { f32::INFINITY })
+                    .show(col, |ui| {
+                        if self.wiki_pages.is_empty() {
+                            ui.label("(no .md pages)");
                         }
-                    }
-                    if let Some(page) = open_page {
-                        self.wiki_open_page(&page);
+                        let mut open_page = None;
+                        for page in self.wiki_pages.clone() {
+                            let sel = self.wiki_current.as_deref() == Some(page.as_str());
+                            if ui.selectable_label(sel, &page).clicked() {
+                                open_page = Some(page);
+                            }
+                        }
+                        if let Some(page) = open_page {
+                            self.wiki_open_page(&page);
+                        }
+                    });
+            } else {
+                col.horizontal(|ui| {
+                    ui.heading("Editor");
+                    if self.wiki_dirty {
+                        ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
                     }
                 });
-            cols[1].horizontal(|ui| {
-                ui.heading("Editor");
-                if self.wiki_dirty {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 80), "• unsaved");
+                if let Some(cur) = &self.wiki_current {
+                    col.label(cur);
+                } else {
+                    col.label("Select a page to edit.");
                 }
-            });
-            if let Some(cur) = &self.wiki_current {
-                cols[1].label(cur);
-            } else {
-                cols[1].label("Select a page to edit.");
-            }
-            cols[1].horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        self.wiki_current.is_some(),
-                        egui::Button::new("Save & push"),
-                    )
-                    .clicked()
-                {
-                    self.wiki_save_page(ui.ctx());
-                }
-            });
-            egui::ScrollArea::both()
-                .id_salt("wiki_ed")
-                .show(&mut cols[1], |ui| {
+                col.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.wiki_current.is_some(),
+                            egui::Button::new("Save & push"),
+                        )
+                        .clicked()
+                    {
+                        self.wiki_save_page(ui.ctx());
+                    }
+                });
+                egui::ScrollArea::both().id_salt("wiki_ed").show(col, |ui| {
                     let resp = ui.add(
                         egui::TextEdit::multiline(&mut self.wiki_buf)
                             .code_editor()
                             .desired_width(f32::INFINITY)
-                            .desired_rows(24),
+                            .desired_rows(if stacked { 14 } else { 24 }),
                     );
                     if resp.changed() {
                         self.wiki_dirty = true;
                     }
                 });
+            }
         });
     }
 }
@@ -8809,6 +8956,7 @@ impl QuickGitApp {
     pub fn new_for_android(_cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::default();
         app.prefs.chromebook_mode = true;
+        app.phone = true;
         app
     }
 }

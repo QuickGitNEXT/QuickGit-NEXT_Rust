@@ -135,25 +135,34 @@ pub fn title_bar(
     active: usize,
     header: &str,
     items: &[MenuItem],
+    phone: bool,
 ) -> Option<ShellAction> {
     let pal = theme::current();
     let mut out = None;
     let width = ui.available_width();
-    let (bar, _) = ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), Sense::hover());
+    let height = if phone { 48.0 } else { BAR_HEIGHT };
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
 
     // Registered before the widgets so that they take clicks first.
     let drag = ui.interact(bar, ui.id().with("titlebar_drag"), Sense::click_and_drag());
-    if drag.double_clicked() {
+    if phone {
+        // There is no window to move or maximise.
+    } else if drag.double_clicked() {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
     } else if drag.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 
-    // Right cluster: Home, menu, then window buttons.
-    const RIGHT: f32 = 40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0;
-    let right = egui::Rect::from_min_max(egui::pos2(bar.right() - RIGHT, bar.top()), bar.max);
+    // Right cluster: Home, menu, then (desktop only) window buttons.
+    let right_width = if phone {
+        44.0 * 2.0 + 4.0
+    } else {
+        40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0
+    };
+    let right = egui::Rect::from_min_max(egui::pos2(bar.right() - right_width, bar.top()), bar.max);
+    let target = if phone { 44.0 } else { 40.0 };
     let left = egui::Rect::from_min_max(
         egui::pos2(bar.left() + 6.0, bar.top() + 4.0),
         egui::pos2(right.left() - 4.0, bar.bottom()),
@@ -185,7 +194,7 @@ pub fn title_bar(
             if button(
                 ui,
                 Glyph::Icon(ChromeIcon::Home),
-                40.0,
+                target,
                 18.0,
                 "Repositories",
             )
@@ -193,7 +202,7 @@ pub fn title_bar(
             {
                 out = Some(ShellAction::Home);
             }
-            let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), 40.0, 18.0, "Menu");
+            let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), target, 18.0, "Menu");
             let popup = ui.make_persistent_id("chromebook_menu");
             if menu.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(popup));
@@ -207,12 +216,15 @@ pub fn title_bar(
                     ui.set_min_width(180.0);
                     ui.label(egui::RichText::new(header).small().color(pal.muted));
                     for (i, item) in items.iter().enumerate() {
-                        if menu_row(ui, item).clicked() {
+                        if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked() {
                             out = Some(ShellAction::Menu(i));
                         }
                     }
                 },
             );
+            if phone {
+                return;
+            }
             ui.add_space(4.0);
             let ctx = ui.ctx().clone();
             if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
@@ -233,9 +245,9 @@ pub fn title_bar(
     out
 }
 
-fn menu_row(ui: &mut egui::Ui, item: &MenuItem) -> egui::Response {
+fn menu_row(ui: &mut egui::Ui, item: &MenuItem, height: f32) -> egui::Response {
     let pal = theme::current();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(180.0, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(180.0, height), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, pal.high);
     }
@@ -420,7 +432,7 @@ pub fn title_bar_with_header(
                             ui.set_min_width(180.0);
                             ui.label(egui::RichText::new(header_label).small().color(pal.muted));
                             for (i, item) in items.iter().enumerate() {
-                                if menu_row(ui, item).clicked() {
+                                if menu_row(ui, item, 30.0).clicked() {
                                     out = Some(ShellAction::Menu(i));
                                 }
                             }
@@ -445,5 +457,5 @@ pub fn title_bar_with_header(
             return out;
         }
     }
-    title_bar(ui, tabs, active, header_label, items)
+    title_bar(ui, tabs, active, header_label, items, false)
 }
