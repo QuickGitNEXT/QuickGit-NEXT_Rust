@@ -5536,6 +5536,7 @@ impl QuickGitApp {
 
         if self.prefs.chromebook_mode {
             let pal = crate::ui::theme::current();
+            let phone = self.phone;
 
             // Centered Add remote dialog (name + URL).
             if self.show_add_remote {
@@ -5546,6 +5547,8 @@ impl QuickGitApp {
                 self.refresh_remotes();
             }
 
+            // Single content block (page ScrollArea is already outer) — no nested
+            // ScrollArea so remotes + branch list scroll together on phone.
             ui.label(
                 egui::RichText::new("Remotes")
                     .size(13.0)
@@ -5561,59 +5564,44 @@ impl QuickGitApp {
                 );
             } else {
                 for r in self.remotes.clone() {
-                    let phone = self.phone;
                     Self::chrome_card(ui, |ui| {
-                        // A wrapping row would let long URLs run under the button.
-                        let layout = if phone {
-                            egui::Layout::top_down(egui::Align::Min)
-                        } else {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        };
-                        ui.with_layout(layout, |ui| {
-                            if phone {
-                                ui.set_width(ui.available_width());
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&r.name).strong().size(13.5));
-                                ui.label(egui::RichText::new(&r.url).size(11.5).color(pal.muted));
-                            });
-                            let actions = if phone {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            } else {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 32.0),
-                                actions,
-                                |ui| {
-                                    if Self::outline_button(ui, "Fetch").clicked() {
-                                        let token = self.token_opt().map(|s| s.to_string());
-                                        let ctx = ui.ctx().clone();
-                                        let repo = repo.clone();
-                                        let name = r.name.clone();
-                                        self.start_git_net_job(
-                                            &ctx,
-                                            format!("Fetching {name}…"),
-                                            true,
-                                            move || {
-                                                RemoteService::fetch_with_token(
-                                                    &repo,
-                                                    &name,
-                                                    token.as_deref(),
-                                                )
-                                                .map_err(|e| e.to_string())
-                                                .map(|_| format!("Fetched {name}"))
-                                            },
-                                        );
-                                    }
-                                },
+                        ui.set_min_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(&r.name).strong().size(13.5));
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&r.url).size(11.5).color(pal.muted),
+                                )
+                                .wrap(),
                             );
+                            ui.add_space(6.0);
+                            if Self::outline_button(ui, "Fetch").clicked() {
+                                let token = self.token_opt().map(|s| s.to_string());
+                                let ctx = ui.ctx().clone();
+                                let repo = repo.clone();
+                                let name = r.name.clone();
+                                self.start_git_net_job(
+                                    &ctx,
+                                    format!("Fetching {name}…"),
+                                    true,
+                                    move || {
+                                        RemoteService::fetch_with_token(
+                                            &repo,
+                                            &name,
+                                            token.as_deref(),
+                                        )
+                                        .map_err(|e| e.to_string())
+                                        .map(|_| format!("Fetched {name}"))
+                                    },
+                                );
+                            }
                         });
                     });
                     ui.add_space(6.0);
                 }
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if Self::outline_button(ui, "Add remote").clicked() {
                     self.show_add_remote = true;
                     if self.new_remote_name.is_empty() {
@@ -5632,99 +5620,103 @@ impl QuickGitApp {
                 }
             });
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_branch_name)
-                        .desired_width(ui.available_width() - 90.0)
-                        .hint_text("New branch name")
-                        .margin(egui::vec2(12.0, 8.0)),
-                );
-                if Self::primary_button(ui, "Create").clicked() && !self.new_branch_name.is_empty()
-                {
-                    match BranchService::create(&repo, &self.new_branch_name) {
-                        Ok(()) => {
-                            self.status_msg = format!("Created {}", self.new_branch_name);
-                            self.new_branch_name.clear();
-                            self.refresh_branches();
-                            self.refresh_status();
+            if phone {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_branch_name)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("New branch name")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
+                    ui.add_space(6.0);
+                    if Self::primary_button(ui, "Create").clicked()
+                        && !self.new_branch_name.is_empty()
+                    {
+                        match BranchService::create(&repo, &self.new_branch_name) {
+                            Ok(()) => {
+                                self.status_msg = format!("Created {}", self.new_branch_name);
+                                self.new_branch_name.clear();
+                                self.refresh_branches();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
                         }
-                        Err(e) => self.error_msg = e.to_string(),
                     }
-                }
-            });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_branch_name)
+                            .desired_width(ui.available_width() - 90.0)
+                            .hint_text("New branch name")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
+                    if Self::primary_button(ui, "Create").clicked()
+                        && !self.new_branch_name.is_empty()
+                    {
+                        match BranchService::create(&repo, &self.new_branch_name) {
+                            Ok(()) => {
+                                self.status_msg = format!("Created {}", self.new_branch_name);
+                                self.new_branch_name.clear();
+                                self.refresh_branches();
+                                self.refresh_status();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                    }
+                });
+            }
             ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Click a local branch to switch, or a remote branch to create a local tracking branch.",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Tap a local branch to switch, or a remote branch to create a tracking branch.",
+                    )
+                    .size(11.5)
+                    .color(pal.muted),
                 )
-                .size(11.5)
-                .color(pal.muted),
+                .wrap(),
             );
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for b in self.branches.clone() {
-                    let mark = match (b.is_head, self.phone) {
-                        (false, _) => "",
-                        (true, false) => "✎ ",
-                        (true, true) => "• ",
-                    };
-                    let sub = if b.is_head {
-                        "current · tracking origin/main".to_string()
-                    } else if b.is_remote {
-                        "remote — click to checkout & track".to_string()
-                    } else {
-                        "local".to_string()
-                    };
-                    let phone = self.phone;
-                    let layout = if phone {
-                        egui::Layout::top_down(egui::Align::Min)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(format!("{mark}{}", b.name)).strong());
-                            ui.label(egui::RichText::new(sub).size(11.5).color(pal.muted));
-                        });
-                        if !b.is_head {
-                            let actions = if phone {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            } else {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 32.0),
-                                actions,
-                                |ui| {
-                                    // One button on a phone, named for what it does.
-                                    let clicked = if phone {
-                                        let label = if b.is_remote {
-                                            "Checkout & track"
-                                        } else {
-                                            "Checkout"
-                                        };
-                                        Self::outline_button(ui, label).clicked()
-                                    } else {
-                                        Self::outline_button(ui, "Checkout & track").clicked()
-                                            || ui.small_button("Checkout").clicked()
-                                    };
-                                    if clicked {
-                                        match BranchService::checkout(&repo, &b.name) {
-                                            Ok(()) => {
-                                                self.status_msg = format!("Checked out {}", b.name);
-                                                self.refresh_branches();
-                                                self.refresh_status();
-                                            }
-                                            Err(e) => self.error_msg = e.to_string(),
-                                        }
-                                    }
-                                },
-                            );
+            for b in self.branches.clone() {
+                let mark = match (b.is_head, phone) {
+                    (false, _) => "",
+                    (true, false) => "✎ ",
+                    (true, true) => "• ",
+                };
+                let sub = if b.is_head {
+                    "current".to_string()
+                } else if b.is_remote {
+                    "remote — checkout & track".to_string()
+                } else {
+                    "local".to_string()
+                };
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(format!("{mark}{}", b.name)).strong());
+                    ui.label(egui::RichText::new(sub).size(11.5).color(pal.muted));
+                    if !b.is_head {
+                        ui.add_space(4.0);
+                        let label = if b.is_remote {
+                            "Checkout & track"
+                        } else {
+                            "Checkout"
+                        };
+                        if Self::outline_button(ui, label).clicked() {
+                            match BranchService::checkout(&repo, &b.name) {
+                                Ok(()) => {
+                                    self.status_msg = format!("Checked out {}", b.name);
+                                    self.refresh_branches();
+                                    self.refresh_status();
+                                }
+                                Err(e) => self.error_msg = e.to_string(),
+                            }
                         }
-                    });
-                    ui.add_space(6.0);
-                }
-            });
+                    }
+                });
+                ui.add_space(10.0);
+            }
             return;
         }
 
@@ -7677,8 +7669,8 @@ impl QuickGitApp {
 
         ui.add_space(6.0);
 
-        // Row 2: status filter chips + Run workflow… + Refresh
-        ui.horizontal(|ui| {
+        // Status filters wrap on narrow screens; actions on their own row on phone.
+        ui.horizontal_wrapped(|ui| {
             for (id, label) in [
                 ("all", "All"),
                 ("completed", "Completed"),
@@ -7699,20 +7691,21 @@ impl QuickGitApp {
                     self.hosted_state = id.into();
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("↻").on_hover_text("Refresh").clicked() {
-                    self.load_actions();
-                }
-                if Self::primary_button(ui, "Run workflow…").clicked() {
-                    if self.workflow_selected.is_none() {
-                        if let Some(first) = self.workflows.first() {
-                            self.workflow_selected = Some(first.id);
-                        }
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if Self::primary_button(ui, "Run workflow…").clicked() {
+                if self.workflow_selected.is_none() {
+                    if let Some(first) = self.workflows.first() {
+                        self.workflow_selected = Some(first.id);
                     }
-                    self.load_workflow_inputs_for_selected();
-                    self.show_run_workflow = true;
                 }
-            });
+                self.load_workflow_inputs_for_selected();
+                self.show_run_workflow = true;
+            }
+            if ui.button("↻").on_hover_text("Refresh").clicked() {
+                self.load_actions();
+            }
         });
 
         ui.add_space(8.0);
