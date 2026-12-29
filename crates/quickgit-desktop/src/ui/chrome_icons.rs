@@ -20,6 +20,23 @@ pub enum ChromeIcon {
     Releases,
     Wiki,
     Settings,
+    // Task / action glyphs used on phone toolbars and cards.
+    Fetch,
+    Checkout,
+    Play,
+    Commit,
+    Push,
+    Pull,
+    Paste,
+    Search,
+    Folder,
+    Download,
+    Upload,
+    Check,
+    Trash,
+    Edit,
+    Copy,
+    Cloud,
 }
 
 fn paint_polyline(painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: egui::Stroke) {
@@ -263,6 +280,307 @@ pub fn paint_chrome_icon(
             painter.rect_stroke(book, egui::Rounding::same(2.0_f32), stroke);
             painter.line_segment(
                 [egui::pos2(c.x, book.top()), egui::pos2(c.x, book.bottom())],
+                stroke,
+            );
+        }
+        ChromeIcon::Fetch => {
+            // Cloud with down arrow
+            let top = c.y - r * 0.15_f32;
+            painter.circle_stroke(
+                egui::pos2(c.x - r * 0.28_f32, top),
+                r * 0.32_f32,
+                stroke,
+            );
+            painter.circle_stroke(
+                egui::pos2(c.x + r * 0.22_f32, top + r * 0.05_f32),
+                r * 0.28_f32,
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y - r * 0.05_f32),
+                    egui::pos2(c.x, c.y + r * 0.55_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.28_f32, c.y + r * 0.28_f32),
+                    egui::pos2(c.x, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.28_f32, c.y + r * 0.28_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Checkout => {
+            // Arrow into a branch tip
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.55_f32, c.y),
+                    egui::pos2(c.x + r * 0.25_f32, c.y),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x + r * 0.05_f32, c.y - r * 0.28_f32),
+                    egui::pos2(c.x + r * 0.35_f32, c.y),
+                    egui::pos2(c.x + r * 0.05_f32, c.y + r * 0.28_f32),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(c.x + r * 0.52_f32, c.y), stroke_w * 0.9_f32, color);
+        }
+        ChromeIcon::Play => {
+            paint_convex_polygon(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.32_f32, c.y - r * 0.52_f32),
+                    egui::pos2(c.x + r * 0.55_f32, c.y),
+                    egui::pos2(c.x - r * 0.32_f32, c.y + r * 0.52_f32),
+                ],
+                color,
+            );
+        }
+        ChromeIcon::Commit => {
+            painter.circle_stroke(c, r * 0.38_f32, stroke);
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y - r * 0.72_f32),
+                    egui::pos2(c.x, c.y - r * 0.38_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y + r * 0.38_f32),
+                    egui::pos2(c.x, c.y + r * 0.72_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Push => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y + r * 0.55_f32),
+                    egui::pos2(c.x, c.y - r * 0.35_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.32_f32, c.y - r * 0.05_f32),
+                    egui::pos2(c.x, c.y - r * 0.42_f32),
+                    egui::pos2(c.x + r * 0.32_f32, c.y - r * 0.05_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.45_f32, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.45_f32, c.y + r * 0.55_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Pull => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y - r * 0.55_f32),
+                    egui::pos2(c.x, c.y + r * 0.35_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.32_f32, c.y + r * 0.05_f32),
+                    egui::pos2(c.x, c.y + r * 0.42_f32),
+                    egui::pos2(c.x + r * 0.32_f32, c.y + r * 0.05_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.45_f32, c.y - r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.45_f32, c.y - r * 0.55_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Paste => {
+            let clip = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y + r * 0.08_f32),
+                egui::vec2(r * 1.1_f32, r * 1.25_f32),
+            );
+            painter.rect_stroke(clip, egui::Rounding::same(2.0_f32), stroke);
+            let head = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y - r * 0.48_f32),
+                egui::vec2(r * 0.55_f32, r * 0.28_f32),
+            );
+            painter.rect_stroke(head, egui::Rounding::same(1.5_f32), stroke);
+        }
+        ChromeIcon::Search => {
+            painter.circle_stroke(
+                egui::pos2(c.x - r * 0.12_f32, c.y - r * 0.12_f32),
+                r * 0.42_f32,
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + r * 0.18_f32, c.y + r * 0.18_f32),
+                    egui::pos2(c.x + r * 0.55_f32, c.y + r * 0.55_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Folder => {
+            let body = egui::Rect::from_min_max(
+                egui::pos2(c.x - r * 0.62_f32, c.y - r * 0.18_f32),
+                egui::pos2(c.x + r * 0.62_f32, c.y + r * 0.55_f32),
+            );
+            painter.rect_stroke(body, egui::Rounding::same(2.0_f32), stroke);
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.62_f32, c.y - r * 0.18_f32),
+                    egui::pos2(c.x - r * 0.62_f32, c.y - r * 0.42_f32),
+                    egui::pos2(c.x - r * 0.05_f32, c.y - r * 0.42_f32),
+                    egui::pos2(c.x + r * 0.12_f32, c.y - r * 0.18_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Download => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y - r * 0.55_f32),
+                    egui::pos2(c.x, c.y + r * 0.25_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.32_f32, c.y - r * 0.02_f32),
+                    egui::pos2(c.x, c.y + r * 0.32_f32),
+                    egui::pos2(c.x + r * 0.32_f32, c.y - r * 0.02_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.48_f32, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.48_f32, c.y + r * 0.55_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Upload => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y + r * 0.55_f32),
+                    egui::pos2(c.x, c.y - r * 0.25_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.32_f32, c.y + r * 0.02_f32),
+                    egui::pos2(c.x, c.y - r * 0.32_f32),
+                    egui::pos2(c.x + r * 0.32_f32, c.y + r * 0.02_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.48_f32, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.48_f32, c.y + r * 0.55_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Check => {
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.45_f32, c.y + r * 0.02_f32),
+                    egui::pos2(c.x - r * 0.08_f32, c.y + r * 0.42_f32),
+                    egui::pos2(c.x + r * 0.52_f32, c.y - r * 0.38_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Trash => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.42_f32, c.y - r * 0.28_f32),
+                    egui::pos2(c.x + r * 0.42_f32, c.y - r * 0.28_f32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r * 0.18_f32, c.y - r * 0.42_f32),
+                    egui::pos2(c.x + r * 0.18_f32, c.y - r * 0.42_f32),
+                ],
+                stroke,
+            );
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.35_f32, c.y - r * 0.28_f32),
+                    egui::pos2(c.x - r * 0.28_f32, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.28_f32, c.y + r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.35_f32, c.y - r * 0.28_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Edit => {
+            paint_polyline(
+                painter,
+                vec![
+                    egui::pos2(c.x - r * 0.45_f32, c.y + r * 0.45_f32),
+                    egui::pos2(c.x - r * 0.35_f32, c.y + r * 0.15_f32),
+                    egui::pos2(c.x + r * 0.35_f32, c.y - r * 0.55_f32),
+                    egui::pos2(c.x + r * 0.55_f32, c.y - r * 0.35_f32),
+                    egui::pos2(c.x - r * 0.15_f32, c.y + r * 0.35_f32),
+                    egui::pos2(c.x - r * 0.45_f32, c.y + r * 0.45_f32),
+                ],
+                stroke,
+            );
+        }
+        ChromeIcon::Copy => {
+            let back = egui::Rect::from_min_max(
+                egui::pos2(c.x - r * 0.15_f32, c.y - r * 0.55_f32),
+                egui::pos2(c.x + r * 0.55_f32, c.y + r * 0.25_f32),
+            );
+            painter.rect_stroke(back, egui::Rounding::same(1.5_f32), stroke);
+            let front = egui::Rect::from_min_max(
+                egui::pos2(c.x - r * 0.55_f32, c.y - r * 0.25_f32),
+                egui::pos2(c.x + r * 0.15_f32, c.y + r * 0.55_f32),
+            );
+            painter.rect_stroke(front, egui::Rounding::same(1.5_f32), stroke);
+        }
+        ChromeIcon::Cloud => {
+            painter.circle_stroke(
+                egui::pos2(c.x - r * 0.22_f32, c.y + r * 0.05_f32),
+                r * 0.38_f32,
+                stroke,
+            );
+            painter.circle_stroke(
+                egui::pos2(c.x + r * 0.28_f32, c.y + r * 0.08_f32),
+                r * 0.32_f32,
+                stroke,
+            );
+            painter.circle_stroke(
+                egui::pos2(c.x + r * 0.02_f32, c.y - r * 0.22_f32),
+                r * 0.35_f32,
                 stroke,
             );
         }
