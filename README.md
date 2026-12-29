@@ -10,7 +10,7 @@ QuickGit-NEXT_Rust/
 │   └── quickgit-android/    # mobile UI + APK packaging
 ├── .github/workflows/
 │   ├── ci.yml               # fmt, clippy, test, build all crates
-│   ├── release-desktop.yml  # Linux / Windows / macOS on tag v*
+│   ├── release-desktop.yml  # Linux / Windows on tag v* (no macOS)
 │   └── release-android.yml  # Android APK on tag v*
 └── README.md
 ```
@@ -39,7 +39,7 @@ cargo test -p quickgit-core
 ## Release
 
 1. Tag a version: `git tag v3.0.0 && git push origin v3.0.0`
-2. **Release Desktop** builds Linux, Windows, and macOS (Intel + Apple Silicon) archives and attaches them to the GitHub Release.
+2. **Release Desktop** builds Linux and Windows archives only (no macOS/Darwin) and attaches them to the GitHub Release.
 3. **Release Android** builds the mobile crate and attempts an aarch64 APK via `cargo-apk` + NDK.
 
 Manual runs: Actions → *Release Desktop* / *Release Android* → Run workflow.
