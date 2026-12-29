@@ -37,6 +37,7 @@ tempfile = { workspace = true }
 package = "com.quickgitnext.android"
 apk_name = "QuickGitNext"
 # Launcher icons: res/mipmap-*/ic_launcher.png
+resources = "res"
 
 [package.metadata.android.application]
 icon = "@mipmap/ic_launcher"
