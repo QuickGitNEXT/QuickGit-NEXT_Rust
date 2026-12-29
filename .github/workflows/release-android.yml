@@ -63,9 +63,7 @@ jobs:
           echo "Resolved NDK: $CANDIDATE"
           cat "$CANDIDATE/source.properties"
 
-      - name: Host preview build
-        run: cargo build -p quickgit-android --release --features desktop-preview
-
+      # APK only — host desktop-preview lives in CI, not this release job.
       - name: Build APK
         env:
           ANDROID_NDK_HOME: ${{ env.NDK_HOME }}
