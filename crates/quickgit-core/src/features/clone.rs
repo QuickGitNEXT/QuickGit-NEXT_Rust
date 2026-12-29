@@ -56,8 +56,12 @@ impl CloneService {
             let _ = fs::remove_dir(dest);
         }
 
+        // Vendored OpenSSL on Android has no system CA store without this.
+        crate::ssl::ensure_ssl();
+
         let token = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
+        crate::ssl::attach_certificate_check(&mut cbs);
         cbs.credentials(move |_url, username, allowed| {
             if allowed.contains(git2::CredentialType::SSH_KEY) {
                 Cred::ssh_key_from_agent(username.unwrap_or("git"))

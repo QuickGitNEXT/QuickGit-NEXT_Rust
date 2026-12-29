@@ -9,7 +9,12 @@ pub mod features;
 pub mod git;
 pub mod github;
 pub mod prefs;
+pub mod ssl;
 pub mod theme;
+
+/// Install the embedded CA bundle and configure libgit2 for HTTPS.
+/// Call once at process start on Android (and optionally on other hosts).
+pub use ssl::ensure_ssl;
 
 pub use features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,

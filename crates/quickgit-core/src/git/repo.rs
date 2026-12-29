@@ -503,10 +503,12 @@ impl OpenRepo {
         remote_name: &str,
         token: Option<&str>,
     ) -> Result<(), RepoError> {
+        crate::ssl::ensure_ssl();
         let repo = self.repo()?;
         let mut remote = repo.find_remote(remote_name)?;
         let token_owned = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
+        crate::ssl::attach_certificate_check(&mut cbs);
         cbs.credentials(move |_url, username, allowed| {
             if allowed.contains(git2::CredentialType::SSH_KEY) {
                 Cred::ssh_key_from_agent(username.unwrap_or("git"))
@@ -558,9 +560,11 @@ impl OpenRepo {
         } else {
             format!("refs/heads/{branch}:refs/heads/{branch}")
         };
+        crate::ssl::ensure_ssl();
         let mut remote = repo.find_remote(remote_name)?;
         let token_owned = token.map(|s| s.to_string());
         let mut cbs = RemoteCallbacks::new();
+        crate::ssl::attach_certificate_check(&mut cbs);
         cbs.credentials(move |_url, username, allowed| {
             if allowed.contains(git2::CredentialType::SSH_KEY) {
                 Cred::ssh_key_from_agent(username.unwrap_or("git"))

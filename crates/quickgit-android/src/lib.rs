@@ -18,6 +18,9 @@ fn android_main(app: android_activity::AndroidApp) {
     if let Some(dir) = app.internal_data_path() {
         std::env::set_var("HOME", dir);
     }
+    // Vendored OpenSSL has no system CA store on Android — install Mozilla CAs
+    // before any HTTPS clone/fetch (avoids Certificate (-17)).
+    quickgit_core::ensure_ssl();
     let insets_app = app.clone();
 
     let mut options = eframe::NativeOptions::default();
