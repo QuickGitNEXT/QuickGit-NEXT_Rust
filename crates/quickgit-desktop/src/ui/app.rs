@@ -45,12 +45,19 @@ mod native_dialogs {
 #[cfg(target_os = "android")]
 mod native_dialogs {
     use std::path::{Path, PathBuf};
-    pub fn pick_folder(_title: &str) -> Option<PathBuf> { None }
-    pub fn pick_folder_simple() -> Option<PathBuf> { None }
-    pub fn pick_file(_title: &str) -> Option<PathBuf> { None }
-    pub fn save_file(_title: &str, _dir: &Path) -> Option<PathBuf> { None }
+    pub fn pick_folder(_title: &str) -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_folder_simple() -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_file(_title: &str) -> Option<PathBuf> {
+        None
+    }
+    pub fn save_file(_title: &str, _dir: &Path) -> Option<PathBuf> {
+        None
+    }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
@@ -1020,8 +1027,7 @@ impl QuickGitApp {
     }
 
     fn open_folder_dialog(&mut self) {
-        if let Some(path) = native_dialogs::pick_folder("Open Git repository")
-        {
+        if let Some(path) = native_dialogs::pick_folder("Open Git repository") {
             self.try_open_path(path);
         }
     }
@@ -1548,8 +1554,7 @@ impl QuickGitApp {
         let Some(dir) = self.fm_abs() else {
             return;
         };
-        if let Some(path) = native_dialogs::save_file("Create new file", &dir)
-        {
+        if let Some(path) = native_dialogs::save_file("Create new file", &dir) {
             if let Err(e) = fs::write(&path, b"") {
                 self.set_error(e.to_string());
                 return;
@@ -1819,8 +1824,9 @@ impl QuickGitApp {
         if targets.len() == 1 {
             let target = &targets[0];
             if target.is_dir() {
-                if let Some(src) = native_dialogs::pick_folder("Choose local folder to copy over the selected folder")
-                {
+                if let Some(src) = native_dialogs::pick_folder(
+                    "Choose local folder to copy over the selected folder",
+                ) {
                     match copy_dir_recursive(&src, target) {
                         Ok(()) => {
                             self.status_msg = format!(
@@ -1835,7 +1841,8 @@ impl QuickGitApp {
                         Err(e) => self.error_msg = e,
                     }
                 }
-            } else if let Some(src) = native_dialogs::pick_file("Choose local file to overwrite the selected file")
+            } else if let Some(src) =
+                native_dialogs::pick_file("Choose local file to overwrite the selected file")
             {
                 match fs::copy(&src, target) {
                     Ok(_) => {
@@ -1852,8 +1859,9 @@ impl QuickGitApp {
         }
 
         // Multi-select: pick a local directory; overwrite each selected item by basename.
-        if let Some(src_root) = native_dialogs::pick_folder("Choose local folder — matching names overwrite selected items")
-        {
+        if let Some(src_root) = native_dialogs::pick_folder(
+            "Choose local folder — matching names overwrite selected items",
+        ) {
             let mut ok = 0usize;
             let mut errors = Vec::new();
             for target in &targets {
@@ -1895,8 +1903,7 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = native_dialogs::pick_file("Import local file into this folder")
-        {
+        if let Some(src) = native_dialogs::pick_file("Import local file into this folder") {
             let name = src
                 .file_name()
                 .map(|s| s.to_os_string())
@@ -1918,8 +1925,7 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder")
-        {
+        if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder") {
             let name = src
                 .file_name()
                 .map(|s| s.to_os_string())
@@ -2893,8 +2899,7 @@ impl QuickGitApp {
                 self.open_folder_dialog();
             }
             if ui.button("Init new…").clicked() {
-                if let Some(path) = native_dialogs::pick_folder("Create new Git repository")
-                {
+                if let Some(path) = native_dialogs::pick_folder("Create new Git repository") {
                     match OpenRepo::init(&path) {
                         Ok(repo) => {
                             let p = repo.path.clone();
@@ -8809,7 +8814,6 @@ impl QuickGitApp {
 }
 
 pub fn run_gui() -> eframe::Result<()> {
-
     // app_id / WM_CLASS must match StartupWMClass in the .desktop file so the
     // panel (Cinnamon, GNOME, etc.) groups the window with the pinned launcher
     // instead of showing a second icon.

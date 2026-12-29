@@ -25,8 +25,10 @@ fn android_main(app: android_activity::AndroidApp) {
         "QuickGitNext",
         options,
         Box::new(|cc| {
-            Ok(Box::new(quickgit_desktop::ui::QuickGitApp::new_for_android(cc))
-                as Box<dyn eframe::App>)
+            Ok(
+                Box::new(quickgit_desktop::ui::QuickGitApp::new_for_android(cc))
+                    as Box<dyn eframe::App>,
+            )
         }),
     );
 }
