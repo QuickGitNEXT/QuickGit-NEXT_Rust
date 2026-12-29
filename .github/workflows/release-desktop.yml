@@ -249,7 +249,7 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Windows: binary zip + MSI (WiX)
+  # Windows: binary zip + Setup.exe (Inno Setup installer)
   # ---------------------------------------------------------------------------
   windows:
     name: "Windows packages (x86_64)"
@@ -300,210 +300,101 @@ jobs:
           (cd dist && powershell -Command "Compress-Archive -Path '${STAGE}' -DestinationPath '${STAGE}.zip'")
           ls -la dist/
 
-      - name: Install WiX toolset
+      - name: Install Inno Setup
         shell: bash
         run: |
           set -euo pipefail
-          # WiX v3 is available via chocolatey on windows-latest runners
-          choco install wixtoolset -y --no-progress || true
-          # Also try winget / direct path
-          echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
-          echo "C:\\Program Files (x86)\\WiX Toolset v3.11\\bin" >> "$GITHUB_PATH"
-          echo "C:\\Program Files\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+          choco install innosetup -y --no-progress
+          echo "C:\\Program Files (x86)\\Inno Setup 6" >> "$GITHUB_PATH"
+          echo "C:\\Program Files\\Inno Setup 6" >> "$GITHUB_PATH"
+          ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+            || ls "/c/Program Files/Inno Setup 6/ISCC.exe"
 
-      - name: Build MSI with WiX
+      - name: Build Windows Setup installer (Inno Setup)
         shell: bash
         run: |
           set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
-          SRC_BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
-          test -f "$SRC_BIN"
-          mkdir -p dist msi-payload
-          # Stage a simple relative path for WiX Source= (avoids Git-bash path issues)
-          cp -f "$SRC_BIN" "msi-payload/${APP_NAME}.exe"
-          test -f "msi-payload/${APP_NAME}.exe"
+          BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
+          test -f "$BIN"
+          mkdir -p dist installer
 
-          CANDLE=$(find "/c/Program Files (x86)" "/c/Program Files" -name candle.exe 2>/dev/null | head -1 || true)
-          LIGHT=$(find "/c/Program Files (x86)" "/c/Program Files" -name light.exe 2>/dev/null | head -1 || true)
-          WIX_BIN_DIR=$(dirname "$CANDLE")
-
-          if [ -z "$CANDLE" ] || [ -z "$LIGHT" ]; then
-            echo "WiX candle/light not found — MSI skipped (zip still uploaded)"
-            ls -la dist/
-            exit 0
-          fi
-
-          echo "Using WiX at $CANDLE"
-          # ProductVersion must be a.b.c (max 3 parts) for MSI
-          WIX_VER=$(echo "$VER" | awk -F. '{print $1+0"."($2+0)"."($3+0)}')
-
-          # Full installer:
-          #  - 64-bit Program Files install dir
-          #  - Start Menu + Desktop shortcuts (with RemoveFolder → ICE64 OK)
-          #  - WixUI_Minimal so the wizard actually shows (not silent open/close)
-          cat > product.wxs <<'WXSEOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-            <Product Id="*"
-                     Name="APP_DISPLAY_PLACEHOLDER"
-                     Language="1033"
-                     Version="WIX_VER_PLACEHOLDER"
-                     Manufacturer="QuickGitNEXT"
-                     UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
-              <Package InstallerVersion="200"
-                       Compressed="yes"
-                       InstallScope="perMachine"
-                       Platform="x64"
-                       Description="APP_DISPLAY_PLACEHOLDER VER_PLACEHOLDER"
-                       Comments="QuickGitNext desktop Git client"/>
-              <MajorUpgrade Schedule="afterInstallInitialize"
-                            DowngradeErrorMessage="A newer version of APP_DISPLAY_PLACEHOLDER is already installed."/>
-              <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
-
-              <Feature Id="MainFeature" Title="APP_DISPLAY_PLACEHOLDER" Level="1">
-                <ComponentGroupRef Id="ProductComponents"/>
-                <ComponentRef Id="StartMenuShortcuts"/>
-                <ComponentRef Id="DesktopShortcut"/>
-              </Feature>
-
-              <UIRef Id="WixUI_Minimal"/>
-              <WixVariable Id="WixUILicenseRtf" Value="license.rtf"/>
-              <Icon Id="AppIcon.ico" SourceFile="app.ico"/>
-              <Property Id="ARPPRODUCTICON" Value="AppIcon.ico"/>
-            </Product>
-
-            <Fragment>
-              <Directory Id="TARGETDIR" Name="SourceDir">
-                <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="APP_DISPLAY_PLACEHOLDER"/>
-                </Directory>
-                <Directory Id="ProgramMenuFolder">
-                  <Directory Id="ApplicationProgramsFolder" Name="APP_DISPLAY_PLACEHOLDER"/>
-                </Directory>
-                <Directory Id="DesktopFolder" Name="Desktop"/>
-              </Directory>
-            </Fragment>
-
-            <Fragment>
-              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-                <Component Id="MainExecutable" Guid="*">
-                  <File Id="QuickGitExe"
-                        Name="APP_NAME_PLACEHOLDER.exe"
-                        Source="msi-payload\APP_NAME_PLACEHOLDER.exe"
-                        KeyPath="yes"
-                        Checksum="yes"/>
-                </Component>
-              </ComponentGroup>
-
-              <DirectoryRef Id="ApplicationProgramsFolder">
-                <Component Id="StartMenuShortcuts" Guid="*">
-                  <Shortcut Id="StartMenuShortcut"
-                            Name="APP_DISPLAY_PLACEHOLDER"
-                            Description="QuickGitNext desktop Git client"
-                            Target="[INSTALLFOLDER]APP_NAME_PLACEHOLDER.exe"
-                            WorkingDirectory="INSTALLFOLDER"
-                            Icon="AppIcon.ico"/>
-                  <RemoveFolder Id="RemoveApplicationProgramsFolder"
-                                Directory="ApplicationProgramsFolder"
-                                On="uninstall"/>
-                  <RegistryValue Root="HKCU"
-                                 Key="Software\QuickGitNEXT\APP_NAME_PLACEHOLDER"
-                                 Name="StartMenuInstalled"
-                                 Type="integer"
-                                 Value="1"
-                                 KeyPath="yes"/>
-                </Component>
-              </DirectoryRef>
-
-              <DirectoryRef Id="DesktopFolder">
-                <Component Id="DesktopShortcut" Guid="*">
-                  <Shortcut Id="DesktopShortcutLink"
-                            Name="APP_DISPLAY_PLACEHOLDER"
-                            Description="QuickGitNext desktop Git client"
-                            Target="[INSTALLFOLDER]APP_NAME_PLACEHOLDER.exe"
-                            WorkingDirectory="INSTALLFOLDER"
-                            Icon="AppIcon.ico"/>
-                  <RemoveFolder Id="RemoveDesktopFolderRef" On="uninstall"/>
-                  <RegistryValue Root="HKCU"
-                                 Key="Software\QuickGitNEXT\APP_NAME_PLACEHOLDER"
-                                 Name="DesktopInstalled"
-                                 Type="integer"
-                                 Value="1"
-                                 KeyPath="yes"/>
-                </Component>
-              </DirectoryRef>
-            </Fragment>
-          </Wix>
-          WXSEOF
-
-          # Fill placeholders (avoid nested shell expansion in heredoc)
-          sed -i "s/APP_DISPLAY_PLACEHOLDER/${APP_DISPLAY}/g" product.wxs
-          sed -i "s/APP_NAME_PLACEHOLDER/${APP_NAME}/g" product.wxs
-          sed -i "s/WIX_VER_PLACEHOLDER/${WIX_VER}/g" product.wxs
-          sed -i "s/VER_PLACEHOLDER/${VER}/g" product.wxs
-          sed -i 's/^[[:space:]]*//' product.wxs
-
-          # Minimal RTF license for WixUI_Minimal (requires a license page file)
+          # Stage payload next to the script so paths stay simple
+          cp -f "$BIN" "installer/${APP_NAME}.exe"
           if [ -f LICENSE ]; then
-            # Very small valid RTF wrapping the MIT text
-            {
-              printf '%s' '{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\f0\fs18 '
-              tr -d '\r' < LICENSE | sed 's/\\/\\\\/g; s/{/\\{/g; s/}/\\}/g' | awk '{printf "%s\\par ", $0}'
-              printf '%s\n' '}'
-            } > license.rtf
+            cp -f LICENSE installer/LICENSE.txt
           else
-            printf '%s\n' '{\rtf1\ansi\deff0 MIT License\par }' > license.rtf
+            echo "MIT" > installer/LICENSE.txt
           fi
 
-          # Convert PNG icon to something WiX accepts, or generate a tiny .ico placeholder.
-          # Prefer shipping assets if present; otherwise skip Icon elements.
-          if command -v convert >/dev/null 2>&1 && [ -f crates/quickgit-desktop/assets/icon-rust.png ]; then
-            convert crates/quickgit-desktop/assets/icon-rust.png -define icon:auto-resize=256,128,64,48,32,16 app.ico || true
-          fi
-          if [ ! -f app.ico ]; then
-            # Drop Icon references if no ico available so the build still works
-            sed -i '/AppIcon\.ico/d' product.wxs
-            sed -i '/Icon="AppIcon.ico"/d' product.wxs
-            sed -i '/ARPPRODUCTICON/d' product.wxs
-          fi
+          # Inno Setup script: real wizard, Program Files install, shortcuts, uninstaller
+          cat > installer/setup.iss <<EOF
+          #define MyAppName "${APP_DISPLAY}"
+          #define MyAppVersion "${VER}"
+          #define MyAppPublisher "QuickGitNEXT"
+          #define MyAppURL "https://github.com/QuickGitNEXT/QuickGit-NEXT_Rust"
+          #define MyAppExeName "${APP_NAME}.exe"
 
-          echo "----- product.wxs -----"
-          cat product.wxs
-          echo "----- end product.wxs -----"
+          [Setup]
+          AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
+          AppName={#MyAppName}
+          AppVersion={#MyAppVersion}
+          AppPublisher={#MyAppPublisher}
+          AppPublisherURL={#MyAppURL}
+          AppSupportURL={#MyAppURL}
+          AppUpdatesURL={#MyAppURL}
+          DefaultDirName={autopf}\\{#MyAppName}
+          DefaultGroupName={#MyAppName}
+          DisableProgramGroupPage=yes
+          LicenseFile=LICENSE.txt
+          OutputDir=..\\dist
+          OutputBaseFilename=${APP_NAME}-${VER}-windows-x86_64-setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayName={#MyAppName}
+          VersionInfoVersion=${VER}.0
+          VersionInfoCompany={#MyAppPublisher}
+          VersionInfoProductName={#MyAppName}
+          SetupLogging=yes
 
-          set +e
-          "$CANDLE" -nologo -ext WixUIExtension product.wxs -out product.wixobj
-          CANDLE_RC=$?
-          if [ $CANDLE_RC -ne 0 ]; then
-            echo "candle failed rc=$CANDLE_RC — retry without UI extension"
-            # Fall back: strip UI so MSI is still installable via msiexec /i
-            sed -i '/WixUI_Minimal/d;/WixUILicenseRtf/d' product.wxs
-            "$CANDLE" -nologo product.wxs -out product.wixobj
-            CANDLE_RC=$?
-            UI_EXT=""
-          else
-            UI_EXT="-ext WixUIExtension"
-          fi
+          [Languages]
+          Name: "english"; MessagesFile: "compiler:Default.isl"
 
-          if [ $CANDLE_RC -eq 0 ]; then
-            # shellcheck disable=SC2086
-            "$LIGHT" -nologo $UI_EXT -sice:ICE61 product.wixobj -out "dist/${APP_NAME}-${VER}-x86_64.msi"
-            LIGHT_RC=$?
-          else
-            LIGHT_RC=$CANDLE_RC
-          fi
-          set -e
+          [Tasks]
+          Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
-          ls -la dist/ || true
-          if [ -f "dist/${APP_NAME}-${VER}-x86_64.msi" ]; then
-            echo "MSI ready: dist/${APP_NAME}-${VER}-x86_64.msi"
-            # Quick validation: MSI is a valid OLE storage (starts with D0 CF)
-            file "dist/${APP_NAME}-${VER}-x86_64.msi" || true
-            ls -lh "dist/${APP_NAME}-${VER}-x86_64.msi"
-          else
-            echo "WARNING: MSI not produced (rc=${LIGHT_RC}) — zip is still available"
+          [Files]
+          Source: "{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{group}\\{#MyAppName}"; Filename: "{app}\\{#MyAppExeName}"
+          Name: "{group}\\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+          Name: "{autodesktop}\\{#MyAppName}"; Filename: "{app}\\{#MyAppExeName}"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+          EOF
+
+          # Strip leading spaces from the ISS (heredoc indent)
+          sed -i 's/^[[:space:]]*//' installer/setup.iss
+
+          ISCC=$(find "/c/Program Files (x86)/Inno Setup 6" "/c/Program Files/Inno Setup 6" \
+            -name ISCC.exe 2>/dev/null | head -1)
+          if [ -z "$ISCC" ]; then
+            echo "ISCC.exe not found"
+            exit 1
           fi
-          exit 0
+          echo "Compiling with $ISCC"
+          # ISCC needs Windows paths; run from installer/ so relative Source works
+          (cd installer && "$ISCC" //O"..\\dist" setup.iss)
+
+          ls -lah dist/
+          test -f "dist/${APP_NAME}-${VER}-windows-x86_64-setup.exe"
+          echo "Windows Setup installer ready."
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -511,7 +402,7 @@ jobs:
           name: desktop-windows
           path: |
             dist/*.zip
-            dist/*.msi
+            dist/*-setup.exe
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -553,7 +444,8 @@ jobs:
           mkdir -p release-assets
           find artifacts -type f \( \
             -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o \
-            -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' \
+            -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o \
+            -name '*-setup.exe' \
           \) -exec cp -v {} release-assets/ \;
           echo "=== Release assets ==="
           ls -lah release-assets/
@@ -574,7 +466,10 @@ jobs:
             | Platform | Package |
             |----------|---------|
             | Linux | `.AppImage`, `.deb`, `.rpm`, `.tar.gz` |
-            | Windows | `.msi`, `.zip` |
+            | Windows | `*-setup.exe` (Inno Setup installer), `.zip` (portable) |
+
+            **Windows:** download `quickgitnext-VERSION-windows-x86_64-setup.exe`, run it, finish the wizard.
+            The app installs under Program Files with Start Menu shortcuts and an uninstaller.
 
             No macOS builds are included.
         env:
