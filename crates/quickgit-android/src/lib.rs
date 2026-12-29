@@ -73,8 +73,21 @@ impl eframe::App for AndroidShell {
             leave_app(&self.android);
         }
         self.inner.update(ctx, frame);
+
+        // winit ignores Android's content-rect changes, and egui only redraws on
+        // events, so the layout stayed short after the keyboard closed. Poll while
+        // the keyboard is, or may be about to be, on screen.
+        let covered = ctx.screen_rect().height()
+            - self.android.content_rect().bottom as f32 / ctx.pixels_per_point();
+        if ctx.wants_keyboard_input() || covered > KEYBOARD_MIN_HEIGHT {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 }
+
+/// Bottom inset, in points, above which it is a keyboard and not a navigation bar.
+#[cfg(all(target_os = "android", feature = "android"))]
+const KEYBOARD_MIN_HEIGHT: f32 = 120.0;
 
 /// Send the app to the background, as Back on a root screen normally does.
 ///

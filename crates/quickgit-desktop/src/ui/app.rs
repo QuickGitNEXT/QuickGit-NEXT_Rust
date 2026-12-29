@@ -2211,10 +2211,50 @@ impl QuickGitApp {
                         .show(ui, |ui| {
                             ui.set_width(w - 8.0_f32);
                             content(ui);
+                            Self::keep_focus_visible(ui);
                             // Keeps the last button clear of the scroll clip edge.
                             ui.add_space(6.0_f32);
                         });
                 });
+        });
+    }
+
+    /// Scroll the focused widget back into view when focus moves or the viewport
+    /// changes height, as it does when the on-screen keyboard opens. Call at the
+    /// end of a scroll area's content.
+    fn keep_focus_visible(ui: &mut egui::Ui) {
+        let focused = ui.memory(|m| m.focused());
+        let now = (focused, ui.clip_rect().height().round() as i32);
+        let key = ui.id().with("keep_focus_visible");
+        // Only on a change: doing this every frame would stop the user scrolling
+        // away from a focused field.
+        if ui.data_mut(|d| d.get_temp::<(Option<egui::Id>, i32)>(key)) == Some(now) {
+            return;
+        }
+        ui.data_mut(|d| d.insert_temp(key, now));
+        if let Some(response) = focused.and_then(|id| ui.ctx().read_response(id)) {
+            // Only widgets inside this area; `None` scrolls no further than needed.
+            if ui.min_rect().intersects(response.rect) {
+                ui.scroll_to_rect(response.rect.expand(8.0), None);
+            }
+        }
+    }
+
+    /// Keep the soft keyboard up for as long as a text field has focus.
+    ///
+    /// egui only asks for the keyboard while the focused field is on screen. The
+    /// keyboard shrinks the window, which can push the field out of view for a
+    /// frame or two, so the keyboard closed itself as soon as it opened.
+    fn hold_keyboard(ctx: &egui::Context) {
+        if !ctx.wants_keyboard_input() {
+            return;
+        }
+        let rect = ctx.screen_rect();
+        ctx.output_mut(|o| {
+            o.ime.get_or_insert(egui::output::IMEOutput {
+                rect,
+                cursor_rect: rect,
+            });
         });
     }
 
@@ -3037,25 +3077,28 @@ impl eframe::App for QuickGitApp {
                 egui::ScrollArea::vertical()
                     .id_salt("central_panel_scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.panel {
-                        Panel::Home => self.ui_home(ui),
-                        Panel::Clone => self.ui_clone(ui),
-                        Panel::Browse => self.ui_browse(ui),
-                        Panel::Search => self.ui_search(ui),
-                        Panel::Credentials => self.ui_credentials(ui),
-                        Panel::Profile => self.ui_profile(ui),
-                        Panel::Settings => self.ui_settings(ui),
-                        Panel::AppLog => self.ui_app_log(ui),
-                        Panel::Status => self.ui_status(ui),
-                        Panel::Branches => self.ui_branches(ui),
-                        Panel::History => self.ui_history(ui),
-                        Panel::Remotes => self.ui_remotes(ui),
-                        Panel::Files => self.ui_files(ui),
-                        Panel::Issues => self.ui_issues(ui),
-                        Panel::Pulls => self.ui_pulls(ui),
-                        Panel::Actions => self.ui_actions(ui),
-                        Panel::Releases => self.ui_releases(ui),
-                        Panel::Wiki => self.ui_wiki(ui),
+                    .show(ui, |ui| {
+                        match self.panel {
+                            Panel::Home => self.ui_home(ui),
+                            Panel::Clone => self.ui_clone(ui),
+                            Panel::Browse => self.ui_browse(ui),
+                            Panel::Search => self.ui_search(ui),
+                            Panel::Credentials => self.ui_credentials(ui),
+                            Panel::Profile => self.ui_profile(ui),
+                            Panel::Settings => self.ui_settings(ui),
+                            Panel::AppLog => self.ui_app_log(ui),
+                            Panel::Status => self.ui_status(ui),
+                            Panel::Branches => self.ui_branches(ui),
+                            Panel::History => self.ui_history(ui),
+                            Panel::Remotes => self.ui_remotes(ui),
+                            Panel::Files => self.ui_files(ui),
+                            Panel::Issues => self.ui_issues(ui),
+                            Panel::Pulls => self.ui_pulls(ui),
+                            Panel::Actions => self.ui_actions(ui),
+                            Panel::Releases => self.ui_releases(ui),
+                            Panel::Wiki => self.ui_wiki(ui),
+                        }
+                        Self::keep_focus_visible(ui);
                     });
 
                 // Git Actions modal (Pull / Push / Status / LFS) — Kotlin parity.
@@ -3067,6 +3110,9 @@ impl eframe::App for QuickGitApp {
         // Recorded once per frame rather than at each `self.panel = …` site, so
         // every way of changing panel (menu, buttons, tabs) is covered.
         self.track_navigation();
+        if self.phone {
+            Self::hold_keyboard(ctx);
+        }
     }
 }
 
