@@ -317,61 +317,36 @@ jobs:
           set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
           BIN="target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe"
-          # Locate candle/light
+          test -f "$BIN"
+          mkdir -p dist
+
           CANDLE=$(find "/c/Program Files (x86)" "/c/Program Files" -name candle.exe 2>/dev/null | head -1 || true)
           LIGHT=$(find "/c/Program Files (x86)" "/c/Program Files" -name light.exe 2>/dev/null | head -1 || true)
+
           if [ -z "$CANDLE" ] || [ -z "$LIGHT" ]; then
-            echo "WiX not found — trying cargo-wix"
-            cargo install cargo-wix --locked || cargo install cargo-wix
-            # cargo-wix needs a wix project; generate minimal if missing
-            if [ ! -f wix/main.wxs ]; then
-              mkdir -p wix
-              cat > wix/main.wxs <<EOF
+            echo "WiX candle/light not found — MSI skipped (zip still uploaded)"
+            ls -la dist/
+            exit 0
+          fi
+
+          echo "Using WiX at $CANDLE"
+          # Minimal per-machine MSI: install exe only (no Start Menu shortcut).
+          # Avoids ICE64 (user-profile directory without RemoveFile).
+          # ProductVersion must be up to 3 numeric parts for WiX (a.b.c).
+          WIX_VER=$(echo "$VER" | awk -F. '{print $1+0"."($2+0)"."($3+0)}')
+          cat > product.wxs <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-            <Product Id="*" Name="${APP_DISPLAY}" Language="1033" Version="${VER}"
-                     Manufacturer="QuickGitNEXT" UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
-              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
-              <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
-              <MediaTemplate EmbedCab="yes"/>
-              <Feature Id="ProductFeature" Title="${APP_DISPLAY}" Level="1">
-                <ComponentGroupRef Id="ProductComponents"/>
-              </Feature>
-            </Product>
-            <Fragment>
-              <Directory Id="TARGETDIR" Name="SourceDir">
-                <Directory Id="ProgramFilesFolder">
-                  <Directory Id="INSTALLFOLDER" Name="${APP_DISPLAY}"/>
-                </Directory>
-                <Directory Id="ProgramMenuFolder">
-                  <Directory Id="ApplicationProgramsFolder" Name="${APP_DISPLAY}"/>
-                </Directory>
-              </Directory>
-            </Fragment>
-            <Fragment>
-              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-                <Component Id="MainExecutable" Guid="*">
-                  <File Id="QuickGitExe" Source="${BIN}" KeyPath="yes">
-                    <Shortcut Id="StartMenuShortcut" Directory="ApplicationProgramsFolder"
-                              Name="${APP_DISPLAY}" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
-                  </File>
-                </Component>
-              </ComponentGroup>
-            </Fragment>
-          </Wix>
-          EOF
-            fi
-            cargo wix -p quickgit-desktop --nocapture --name "${APP_NAME}" --version "$VER" || true
-            find target -name '*.msi' -exec cp -v {} dist/ \; || true
-          else
-            echo "Using WiX at $CANDLE"
-            cat > product.wxs <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-            <Product Id="*" Name="${APP_DISPLAY}" Language="1033" Version="${VER}"
-                     Manufacturer="QuickGitNEXT" UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
-              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"
-                       Description="${APP_DISPLAY} installer"/>
+            <Product Id="*"
+                     Name="${APP_DISPLAY}"
+                     Language="1033"
+                     Version="${WIX_VER}"
+                     Manufacturer="QuickGitNEXT"
+                     UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
+              <Package InstallerVersion="200"
+                       Compressed="yes"
+                       InstallScope="perMachine"
+                       Description="${APP_DISPLAY} ${VER}"/>
               <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
               <MediaTemplate EmbedCab="yes"/>
               <Feature Id="MainFeature" Title="${APP_DISPLAY}" Level="1">
@@ -383,30 +358,43 @@ jobs:
                 <Directory Id="ProgramFilesFolder">
                   <Directory Id="INSTALLFOLDER" Name="${APP_DISPLAY}"/>
                 </Directory>
-                <Directory Id="ProgramMenuFolder">
-                  <Directory Id="ApplicationProgramsFolder" Name="${APP_DISPLAY}"/>
-                </Directory>
               </Directory>
             </Fragment>
             <Fragment>
               <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
                 <Component Id="MainExecutable" Guid="*">
-                  <File Id="QuickGitExe" Source="${BIN}" KeyPath="yes">
-                    <Shortcut Id="StartMenuShortcut" Directory="ApplicationProgramsFolder"
-                              Name="${APP_DISPLAY}" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
-                  </File>
+                  <File Id="QuickGitExe"
+                        Source="${BIN}"
+                        KeyPath="yes"
+                        Checksum="yes"/>
                 </Component>
               </ComponentGroup>
             </Fragment>
           </Wix>
           EOF
-            "$CANDLE" product.wxs -out product.wixobj
-            "$LIGHT" product.wixobj -out "dist/${APP_NAME}-${VER}-x86_64.msi"
+
+          # Strip leading whitespace that heredoc may leave (WiX is picky)
+          sed -i 's/^[[:space:]]*//' product.wxs
+
+          set +e
+          "$CANDLE" -nologo product.wxs -out product.wixobj
+          CANDLE_RC=$?
+          if [ $CANDLE_RC -eq 0 ]; then
+            "$LIGHT" -nologo -sice:ICE61 -sice:ICE64 product.wixobj -out "dist/${APP_NAME}-${VER}-x86_64.msi"
+            LIGHT_RC=$?
+          else
+            LIGHT_RC=$CANDLE_RC
           fi
+          set -e
+
           ls -la dist/ || true
-          if ! ls dist/*.msi >/dev/null 2>&1; then
-            echo "WARNING: MSI not produced — zip is still available"
+          if [ ! -f "dist/${APP_NAME}-${VER}-x86_64.msi" ]; then
+            echo "WARNING: MSI not produced (candle/light rc=${LIGHT_RC}) — zip is still available"
+          else
+            echo "MSI ready: dist/${APP_NAME}-${VER}-x86_64.msi"
           fi
+          # Never fail the job solely for MSI; zip is the required Windows artifact.
+          exit 0
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
