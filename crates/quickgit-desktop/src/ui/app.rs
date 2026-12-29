@@ -197,6 +197,9 @@ struct GitNetJob {
     rx: Receiver<Result<String, String>>,
 }
 
+/// Returns the clipboard's text, or `None` if it holds none.
+pub type ClipboardReader = Box<dyn Fn() -> Option<String>>;
+
 pub struct QuickGitApp {
     /// Git LFS work running on a worker thread; at most one at a time.
     lfs_job: Option<LfsJob>,
@@ -359,6 +362,9 @@ pub struct QuickGitApp {
     theme_search: String,
     /// Touch-first narrow layout: no window controls, stacked columns.
     phone: bool,
+    /// Reads the system clipboard where egui cannot (Android). `None` elsewhere,
+    /// which also hides the Paste buttons.
+    clipboard: Option<ClipboardReader>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
     nav_history: Vec<Panel>,
     /// Panel shown at the end of the previous frame.
@@ -371,6 +377,7 @@ impl Default for QuickGitApp {
         let mut app = Self {
             prefs,
             phone: false,
+            clipboard: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
             panel: Panel::Home,
@@ -2528,6 +2535,33 @@ impl QuickGitApp {
 const NAV_HISTORY_LIMIT: usize = 32;
 
 impl QuickGitApp {
+    /// Let the platform shell supply the system clipboard.
+    pub fn set_clipboard_reader(&mut self, reader: ClipboardReader) {
+        self.clipboard = Some(reader);
+    }
+
+    /// A button that replaces `target` with the clipboard text. Takes single
+    /// fields rather than `&self` so it can sit beside borrows of other fields.
+    fn paste_button(
+        ui: &mut egui::Ui,
+        label: &str,
+        clipboard: &Option<ClipboardReader>,
+        target: &mut String,
+        status: &mut String,
+    ) {
+        let Some(read) = clipboard else {
+            return;
+        };
+        ui.add_space(6.0);
+        if Self::outline_button(ui, label).clicked() {
+            // Tokens and URLs copied from a web page often carry whitespace.
+            match read().map(|text| text.trim().to_string()) {
+                Some(text) if !text.is_empty() => *target = text,
+                _ => *status = "Clipboard has no text.".into(),
+            }
+        }
+    }
+
     fn track_navigation(&mut self) {
         if self.panel == self.nav_current {
             return;
@@ -4166,6 +4200,13 @@ impl QuickGitApp {
                         .desired_width(f32::INFINITY)
                         .hint_text("Personal access token")
                         .margin(egui::vec2(12.0, 10.0)),
+                );
+                Self::paste_button(
+                    ui,
+                    "Paste token",
+                    &self.clipboard,
+                    &mut self.cred_token_input,
+                    &mut self.status_msg,
                 );
                 ui.add_space(10.0);
                 let can_add = !self.cred_username_input.trim().is_empty()
@@ -6245,6 +6286,13 @@ impl QuickGitApp {
                         .desired_width(f32::INFINITY)
                         .hint_text("Repository URL")
                         .margin(egui::vec2(12.0, 10.0)),
+                );
+                Self::paste_button(
+                    ui,
+                    "Paste URL",
+                    &self.clipboard,
+                    &mut self.clone_url,
+                    &mut self.status_msg,
                 );
                 ui.add_space(10.0);
                 ui.label(

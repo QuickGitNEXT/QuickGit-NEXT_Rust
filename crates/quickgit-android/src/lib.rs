@@ -32,9 +32,17 @@ fn android_main(app: android_activity::AndroidApp) {
         "QuickGitNext",
         options,
         Box::new(move |cc| {
+            let mut inner = quickgit_desktop::ui::QuickGitApp::new_for_android(cc);
+            let clipboard_app = insets_app.clone();
+            inner.set_clipboard_reader(Box::new(move || {
+                clipboard_text(&clipboard_app).unwrap_or_else(|e| {
+                    tracing::warn!("reading the clipboard failed: {e}");
+                    None
+                })
+            }));
             Ok(Box::new(AndroidShell {
                 android: insets_app,
-                inner: quickgit_desktop::ui::QuickGitApp::new_for_android(cc),
+                inner,
             }) as Box<dyn eframe::App>)
         }),
     );
@@ -152,4 +160,75 @@ pub fn pad_system_bars(ctx: &egui::Context, inset: egui::Margin) {
                 .show(ctx, |_| {});
         }
     }
+}
+
+/// The primary clip as plain text, via `ClipboardManager`.
+///
+/// Needed because a `NativeActivity` has no input connection: the keyboard's own
+/// paste action delivers nothing, and egui has no Android clipboard backend.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn clipboard_text(app: &android_activity::AndroidApp) -> jni::errors::Result<Option<String>> {
+    use jni::objects::{JObject, JString, JValue};
+
+    // SAFETY: as in `move_task_to_back`.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    // The local frame frees every Java reference made below.
+    let result = env.with_local_frame(8, |env| -> jni::errors::Result<Option<String>> {
+        // Value of `Context.CLIPBOARD_SERVICE`.
+        let name = env.new_string("clipboard")?;
+        let manager = env
+            .call_method(
+                &activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        let clip = env
+            .call_method(
+                &manager,
+                "getPrimaryClip",
+                "()Landroid/content/ClipData;",
+                &[],
+            )?
+            .l()?;
+        // Null when the clipboard is empty.
+        if clip.is_null() {
+            return Ok(None);
+        }
+        let item = env
+            .call_method(
+                &clip,
+                "getItemAt",
+                "(I)Landroid/content/ClipData$Item;",
+                &[JValue::Int(0)],
+            )?
+            .l()?;
+        // Also handles clips that are a URI or styled text rather than a string.
+        let chars = env
+            .call_method(
+                &item,
+                "coerceToText",
+                "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+                &[JValue::Object(&activity)],
+            )?
+            .l()?;
+        if chars.is_null() {
+            return Ok(None);
+        }
+        let string = env
+            .call_method(&chars, "toString", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let text = env.get_string(&JString::from(string))?.into();
+        Ok(Some(text))
+    });
+
+    // A pending Java exception would abort the next JNI call.
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
 }
