@@ -2837,44 +2837,6 @@ impl QuickGitApp {
         self.device_picker = Some(picker);
     }
 
-    /// Copy/overwrite helper: resolve source path for a target basename.
-    /// Prefer an explicitly selected device path with the same name; else src_root/name.
-    fn resolve_overwrite_source(
-        src_root: &Path,
-        selected: &HashSet<PathBuf>,
-        target: &Path,
-    ) -> PathBuf {
-        let name = target
-            .file_name()
-            .map(|s| s.to_os_string())
-            .unwrap_or_default();
-        if let Some(src) = selected
-            .iter()
-            .find(|p| p.file_name() == Some(name.as_os_str()))
-        {
-            return src.clone();
-        }
-        src_root.join(name)
-    }
-
-    fn apply_overwrite_pair(target: &Path, src: &Path) -> Result<(), String> {
-        if !src.exists() {
-            return Err(format!(
-                "missing source for '{}': {}",
-                target
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                src.display()
-            ));
-        }
-        if target.is_dir() || src.is_dir() {
-            copy_dir_recursive(src, target)
-        } else {
-            fs::copy(src, target).map(|_| ()).map_err(|e| e.to_string())
-        }
-    }
-
     fn device_picker_load_entries(picker: &mut DevicePicker) {
         picker.entries.clear();
         picker.error.clear();
