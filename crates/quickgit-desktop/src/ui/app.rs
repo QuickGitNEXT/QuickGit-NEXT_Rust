@@ -4948,22 +4948,19 @@ impl QuickGitApp {
                             pending = Pending::LfsInstall;
                         }
                         ui.add_space(12.0);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Close").color(pal.accent),
-                                        )
-                                        .fill(egui::Color32::TRANSPARENT),
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Close").color(pal.accent),
                                     )
-                                    .clicked()
-                                {
-                                    pending = Pending::Close;
-                                }
-                            },
-                        );
+                                    .fill(egui::Color32::TRANSPARENT),
+                                )
+                                .clicked()
+                            {
+                                pending = Pending::Close;
+                            }
+                        });
                     });
             });
 

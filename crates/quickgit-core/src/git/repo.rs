@@ -637,16 +637,18 @@ impl OpenRepo {
             // Prefer HTTPS token auth when remote is https; ignore for SSH.
             let _ = t;
         }
-        let out = cmd.output().map_err(|e| {
-            RepoError::Msg(format!("failed to run git push: {e}"))
-        })?;
+        let out = cmd
+            .output()
+            .map_err(|e| RepoError::Msg(format!("failed to run git push: {e}")))?;
         if out.status.success() {
             Ok(())
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
             let stdout = String::from_utf8_lossy(&out.stdout);
             Err(RepoError::Msg(
-                format!("git push failed: {} {}", err.trim(), stdout.trim()).trim().into(),
+                format!("git push failed: {} {}", err.trim(), stdout.trim())
+                    .trim()
+                    .into(),
             ))
         }
     }
@@ -666,9 +668,9 @@ impl OpenRepo {
         if let Some(t) = token {
             let _ = t;
         }
-        let out = cmd.output().map_err(|e| {
-            RepoError::Msg(format!("failed to run git pull: {e}"))
-        })?;
+        let out = cmd
+            .output()
+            .map_err(|e| RepoError::Msg(format!("failed to run git pull: {e}")))?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if out.status.success() {
