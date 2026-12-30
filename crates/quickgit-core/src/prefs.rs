@@ -20,6 +20,24 @@ pub struct Prefs {
     /// Cached GitHub username from last successful auth.
     #[serde(default)]
     pub github_username: Option<String>,
+    /// GitLab personal access token.
+    #[serde(default)]
+    pub gitlab_token: Option<String>,
+    /// GitLab host origin (default https://gitlab.com).
+    #[serde(default)]
+    pub gitlab_host: Option<String>,
+    /// Cached GitLab username.
+    #[serde(default)]
+    pub gitlab_username: Option<String>,
+    /// Gerrit server origin, e.g. https://gerrit.example.com
+    #[serde(default)]
+    pub gerrit_host: Option<String>,
+    /// Gerrit account username.
+    #[serde(default)]
+    pub gerrit_username: Option<String>,
+    /// Gerrit HTTP password (not the account password).
+    #[serde(default)]
+    pub gerrit_password: Option<String>,
     /// Git author name used when committing (overrides missing git config).
     #[serde(default)]
     pub git_user_name: Option<String>,
@@ -56,6 +74,12 @@ impl Default for Prefs {
             default_clone_dir: None,
             github_token: None,
             github_username: None,
+            gitlab_token: None,
+            gitlab_host: None,
+            gitlab_username: None,
+            gerrit_host: None,
+            gerrit_username: None,
+            gerrit_password: None,
             git_user_name: None,
             git_user_email: None,
         }
@@ -187,6 +211,54 @@ impl Prefs {
     pub fn clear_github(&mut self) {
         self.github_token = None;
         self.github_username = None;
+        let _ = self.save();
+    }
+
+    pub fn is_gitlab_logged_in(&self) -> bool {
+        self.gitlab_token
+            .as_ref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn clear_gitlab(&mut self) {
+        self.gitlab_token = None;
+        self.gitlab_username = None;
+        let _ = self.save();
+    }
+
+    pub fn gitlab_host_effective(&self) -> String {
+        self.gitlab_host
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://gitlab.com")
+            .to_string()
+    }
+
+    pub fn is_gerrit_logged_in(&self) -> bool {
+        let user = self
+            .gerrit_username
+            .as_ref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let pass = self
+            .gerrit_password
+            .as_ref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let host = self
+            .gerrit_host
+            .as_ref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        user && pass && host
+    }
+
+    pub fn clear_gerrit(&mut self) {
+        self.gerrit_host = None;
+        self.gerrit_username = None;
+        self.gerrit_password = None;
         let _ = self.save();
     }
 

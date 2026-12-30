@@ -15,6 +15,8 @@ use crate::github::{
     GitHubOrg, GitHubOwner, GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow,
     GitHubWorkflowRun,
 };
+use crate::gitlab::{GitLabClient, GitLabGroup, GitLabProject, GitLabUser};
+use crate::gerrit::{GerritClient, GerritProject};
 use crate::prefs::Prefs;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -303,6 +305,14 @@ pub struct QuickGitApp {
     cred_token_input: String,
     cred_git_name_input: String,
     cred_git_email_input: String,
+    /// GitLab host / token / username inputs on Credentials.
+    cred_gitlab_host_input: String,
+    cred_gitlab_token_input: String,
+    cred_gitlab_username_input: String,
+    /// Gerrit host / user / HTTP password inputs.
+    cred_gerrit_host_input: String,
+    cred_gerrit_username_input: String,
+    cred_gerrit_password_input: String,
     // Browse GitHub
     browse_source: BrowseSource,
     browse_orgs: Vec<GitHubOrg>,
@@ -312,6 +322,19 @@ pub struct QuickGitApp {
     browse_loading: bool,
     browse_filter: String,
     browse_clone_dest: String,
+    /// GitLab projects when browsing GitLab / GitLabGroup.
+    browse_gl_projects: Vec<GitLabProject>,
+    browse_gl_groups: Vec<GitLabGroup>,
+    browse_selected_gl_group: Option<String>,
+    /// Gerrit projects list.
+    browse_gerrit_projects: Vec<GerritProject>,
+    /// Search provider: 0 GitHub, 1 GitLab.
+    search_provider: usize,
+    search_gl_users: Vec<GitLabUser>,
+    search_gl_projects: Vec<GitLabProject>,
+    /// GitLab profile (Profiles page).
+    profile_gl_user: Option<GitLabUser>,
+    profile_gl_projects: Vec<GitLabProject>,
     // In-repo file manager
     fm_rel: PathBuf,
     fm_entries: Vec<FmEntry>,
@@ -473,6 +496,12 @@ impl Default for QuickGitApp {
             cred_token_input: String::new(),
             cred_git_name_input: String::new(),
             cred_git_email_input: String::new(),
+            cred_gitlab_host_input: String::new(),
+            cred_gitlab_token_input: String::new(),
+            cred_gitlab_username_input: String::new(),
+            cred_gerrit_host_input: String::new(),
+            cred_gerrit_username_input: String::new(),
+            cred_gerrit_password_input: String::new(),
             browse_source: BrowseSource::Personal,
             browse_orgs: Vec::new(),
             browse_selected_org: None,
@@ -481,6 +510,15 @@ impl Default for QuickGitApp {
             browse_loading: false,
             browse_filter: String::new(),
             browse_clone_dest: String::new(),
+            browse_gl_projects: Vec::new(),
+            browse_gl_groups: Vec::new(),
+            browse_selected_gl_group: None,
+            browse_gerrit_projects: Vec::new(),
+            search_provider: 0,
+            search_gl_users: Vec::new(),
+            search_gl_projects: Vec::new(),
+            profile_gl_user: None,
+            profile_gl_projects: Vec::new(),
             fm_rel: PathBuf::new(),
             fm_entries: Vec::new(),
             fm_selected: HashSet::new(),
@@ -568,6 +606,16 @@ impl Default for QuickGitApp {
         }
         if let Some(u) = app.prefs.github_username.clone() {
             app.cred_username_input = u;
+        }
+        app.cred_gitlab_host_input = app.prefs.gitlab_host_effective();
+        if let Some(u) = app.prefs.gitlab_username.clone() {
+            app.cred_gitlab_username_input = u;
+        }
+        if let Some(h) = app.prefs.gerrit_host.clone() {
+            app.cred_gerrit_host_input = h;
+        }
+        if let Some(u) = app.prefs.gerrit_username.clone() {
+            app.cred_gerrit_username_input = u;
         }
         if let Some(n) = app.prefs.git_user_name.clone() {
             app.cred_git_name_input = n;
@@ -1080,14 +1128,22 @@ impl QuickGitApp {
                     self.refresh_tags();
                 }
             }
-            Panel::Browse if self.prefs.is_github_logged_in() && !self.browse_loaded => {
-                if self.browse_orgs.is_empty() {
+            Panel::Browse
+                if !self.browse_loaded
+                    && (self.prefs.is_github_logged_in()
+                        || self.prefs.is_gitlab_logged_in()
+                        || self.prefs.is_gerrit_logged_in()) =>
+            {
+                if self.prefs.is_github_logged_in() && self.browse_orgs.is_empty() {
                     self.load_orgs();
                 }
                 self.load_browse_repos();
                 self.browse_loaded = true;
             }
-            Panel::Profile if self.prefs.is_github_logged_in() && !self.profile_loaded => {
+            Panel::Profile
+                if !self.profile_loaded
+                    && (self.prefs.is_github_logged_in() || self.prefs.is_gitlab_logged_in()) =>
+            {
                 self.load_profile();
                 self.profile_loaded = true;
             }
@@ -1127,37 +1183,125 @@ impl QuickGitApp {
         Some(client)
     }
 
+    fn gitlab_client(&self) -> Option<GitLabClient> {
+        let token = self.prefs.gitlab_token.as_ref()?.trim();
+        if token.is_empty() {
+            return None;
+        }
+        Some(GitLabClient::new(self.prefs.gitlab_host_effective(), token))
+    }
+
+    fn gerrit_client(&self) -> Option<GerritClient> {
+        if !self.prefs.is_gerrit_logged_in() {
+            return None;
+        }
+        Some(GerritClient::new(
+            self.prefs.gerrit_host.as_deref().unwrap_or(""),
+            self.prefs.gerrit_username.as_deref().unwrap_or(""),
+            self.prefs.gerrit_password.as_deref().unwrap_or(""),
+        ))
+    }
+
     fn load_browse_repos(&mut self) {
-        let Some(client) = self.github_client() else {
-            self.error_msg = "Not logged in to GitHub. Open Credentials and enter a token.".into();
-            return;
-        };
         self.browse_loading = true;
         self.error_msg.clear();
-        let result = match self.browse_source {
-            BrowseSource::Personal => client.list_user_repos(self.browse_page),
-            BrowseSource::Org => {
-                if let Some(org) = &self.browse_selected_org {
-                    client.list_org_repos(org, self.browse_page)
-                } else {
+        match self.browse_source {
+            BrowseSource::Personal | BrowseSource::Org => {
+                let Some(client) = self.github_client() else {
                     self.browse_loading = false;
-                    self.error_msg = "Select an organization first.".into();
+                    self.error_msg =
+                        "Not logged in to GitHub. Open Credentials and enter a token.".into();
                     return;
+                };
+                let result = match self.browse_source {
+                    BrowseSource::Personal => client.list_user_repos(self.browse_page),
+                    BrowseSource::Org => {
+                        if let Some(org) = &self.browse_selected_org {
+                            client.list_org_repos(org, self.browse_page)
+                        } else {
+                            self.browse_loading = false;
+                            self.error_msg = "Select an organization first.".into();
+                            return;
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(repos) => {
+                        self.browse_repos = repos;
+                        self.status_msg = format!(
+                            "Loaded {} GitHub repo(s) (page {}).",
+                            self.browse_repos.len(),
+                            self.browse_page
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("GitHub: {e}");
+                        self.browse_repos.clear();
+                    }
                 }
             }
-        };
-        match result {
-            Ok(repos) => {
-                self.browse_repos = repos;
-                self.status_msg = format!(
-                    "Loaded {} repo(s) (page {}).",
-                    self.browse_repos.len(),
-                    self.browse_page
-                );
+            BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                let Some(client) = self.gitlab_client() else {
+                    self.browse_loading = false;
+                    self.error_msg =
+                        "Not logged in to GitLab. Open Credentials and add a token.".into();
+                    return;
+                };
+                if self.browse_gl_groups.is_empty() {
+                    match client.list_groups() {
+                        Ok(g) => self.browse_gl_groups = g,
+                        Err(e) => tracing::warn!("GitLab groups: {e}"),
+                    }
+                }
+                let result = match self.browse_source {
+                    BrowseSource::GitLab => client.list_projects(self.browse_page),
+                    BrowseSource::GitLabGroup => {
+                        if let Some(g) = &self.browse_selected_gl_group {
+                            client.list_group_projects(g, self.browse_page)
+                        } else {
+                            self.browse_loading = false;
+                            self.error_msg = "Select a GitLab group first.".into();
+                            return;
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(projects) => {
+                        self.browse_gl_projects = projects;
+                        self.status_msg = format!(
+                            "Loaded {} GitLab project(s) (page {}).",
+                            self.browse_gl_projects.len(),
+                            self.browse_page
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("GitLab: {e}");
+                        self.browse_gl_projects.clear();
+                    }
+                }
             }
-            Err(e) => {
-                self.error_msg = format!("GitHub: {e}");
-                self.browse_repos.clear();
+            BrowseSource::Gerrit => {
+                let Some(client) = self.gerrit_client() else {
+                    self.browse_loading = false;
+                    self.error_msg =
+                        "Not signed in to Gerrit. Open Credentials and set host, user, HTTP password.".into();
+                    return;
+                };
+                match client.list_projects() {
+                    Ok(projects) => {
+                        self.browse_gerrit_projects = projects;
+                        self.status_msg = format!(
+                            "Loaded {} Gerrit project(s).",
+                            self.browse_gerrit_projects.len()
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("Gerrit: {e}");
+                        self.browse_gerrit_projects.clear();
+                    }
+                }
             }
         }
         self.browse_loading = false;
@@ -1230,31 +1374,61 @@ impl QuickGitApp {
     }
 
     fn load_profile(&mut self) {
-        let Some(client) = self.github_client() else {
-            self.error_msg = "Not logged in to GitHub.".into();
-            return;
-        };
-        match client.whoami() {
-            Ok(u) => {
-                let login = u.login.clone();
-                self.profile_user = Some(u);
-                self.prefs.github_username = Some(login.clone());
-                let _ = self.prefs.save();
-                match client.list_user_repos(self.profile_page) {
-                    Ok(r) => self.profile_repos = r,
-                    Err(e) => self.error_msg = format!("repos: {e}"),
+        // Prefer explicitly selected GitLab profile from Search; else load signed-in accounts.
+        if self.profile_gl_user.is_some() && self.profile_user.is_none() {
+            if let Some(client) = self.gitlab_client() {
+                match client.list_projects(1) {
+                    Ok(p) => self.profile_gl_projects = p,
+                    Err(e) => self.error_msg = format!("GitLab projects: {e}"),
                 }
-                match client.list_followers(&login, self.profile_page) {
-                    Ok(f) => self.profile_followers = f,
-                    Err(e) => self.error_msg = format!("followers: {e}"),
-                }
-                match client.list_following(&login, self.profile_page) {
-                    Ok(f) => self.profile_following = f,
-                    Err(e) => self.error_msg = format!("following: {e}"),
-                }
-                self.status_msg = format!("Loaded profile for {login}");
             }
-            Err(e) => self.error_msg = format!("profile: {e}"),
+            return;
+        }
+        if let Some(client) = self.github_client() {
+            match client.whoami() {
+                Ok(u) => {
+                    let login = u.login.clone();
+                    self.profile_user = Some(u);
+                    self.prefs.github_username = Some(login.clone());
+                    let _ = self.prefs.save();
+                    match client.list_user_repos(self.profile_page) {
+                        Ok(r) => self.profile_repos = r,
+                        Err(e) => self.error_msg = format!("repos: {e}"),
+                    }
+                    match client.list_followers(&login, self.profile_page) {
+                        Ok(f) => self.profile_followers = f,
+                        Err(e) => self.error_msg = format!("followers: {e}"),
+                    }
+                    match client.list_following(&login, self.profile_page) {
+                        Ok(f) => self.profile_following = f,
+                        Err(e) => self.error_msg = format!("following: {e}"),
+                    }
+                    self.status_msg = format!("Loaded GitHub profile for {login}");
+                }
+                Err(e) => self.error_msg = format!("GitHub profile: {e}"),
+            }
+        }
+        if let Some(client) = self.gitlab_client() {
+            match client.whoami() {
+                Ok(u) => {
+                    self.profile_gl_user = Some(u.clone());
+                    self.prefs.gitlab_username = Some(u.username.clone());
+                    let _ = self.prefs.save();
+                    match client.list_projects(1) {
+                        Ok(p) => self.profile_gl_projects = p,
+                        Err(e) => tracing::warn!("GitLab projects: {e}"),
+                    }
+                    self.status_msg = format!("Loaded GitLab profile for @{}", u.username);
+                }
+                Err(e) => {
+                    if self.profile_user.is_none() {
+                        self.error_msg = format!("GitLab profile: {e}");
+                    }
+                }
+            }
+        }
+        if self.profile_user.is_none() && self.profile_gl_user.is_none() {
+            self.error_msg = "Sign in to GitHub or GitLab under Credentials.".into();
         }
     }
 
@@ -4558,17 +4732,35 @@ impl QuickGitApp {
     fn ui_search(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
         ui.label(
-            egui::RichText::new("Search GitHub")
+            egui::RichText::new("Search")
                 .size(18.0)
                 .strong()
                 .color(pal.text),
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, label) in ["Users", "Repositories", "Organizations"]
-                .iter()
-                .enumerate()
-            {
+            for (i, label) in ["GitHub", "GitLab"].iter().enumerate() {
+                let sel = self.search_provider == i;
+                let resp = if sel {
+                    Self::chip_selected(ui, label)
+                } else {
+                    Self::chip_outline(ui, label)
+                };
+                if resp.clicked() {
+                    self.search_provider = i;
+                    self.search_gl_users.clear();
+                    self.search_gl_projects.clear();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let modes: &[&str] = if self.search_provider == 0 {
+                &["Users", "Repositories", "Organizations"]
+            } else {
+                &["Users", "Projects"]
+            };
+            for (i, label) in modes.iter().enumerate() {
                 let sel = self.search_mode == i;
                 let resp = if sel {
                     Self::chip_selected(ui, label)
@@ -4581,9 +4773,10 @@ impl QuickGitApp {
             }
         });
         ui.add_space(10.0);
-        let hint = match self.search_mode {
-            1 => "Repository name or keywords",
-            2 => "Organization name",
+        let hint = match (self.search_provider, self.search_mode) {
+            (0, 1) => "Repository name or keywords",
+            (0, 2) => "Organization name",
+            (1, 1) => "Project name or keywords",
             _ => "Username or name",
         };
         ui.horizontal(|ui| {
@@ -4595,36 +4788,81 @@ impl QuickGitApp {
             );
             let q = self.search_query.trim().to_string();
             if Self::primary_button(ui, "Search").clicked() && !q.is_empty() {
-                match self.search_mode {
-                    0 | 2 => {
-                        // Exact username / org: open via get_user and show on Profiles.
-                        if let Some(client) = self.github_client() {
-                            match client.get_user(&q) {
-                                Ok(user) => {
-                                    self.profile_user = Some(user);
-                                    self.panel = Panel::Profile;
-                                    self.set_status(format!("Opened @{q}"));
+                if self.search_provider == 0 {
+                    match self.search_mode {
+                        0 | 2 => {
+                            if let Some(client) = self.github_client() {
+                                match client.get_user(&q) {
+                                    Ok(user) => {
+                                        self.profile_user = Some(user);
+                                        self.profile_gl_user = None;
+                                        self.panel = Panel::Profile;
+                                        self.set_status(format!("Opened GitHub @{q}"));
+                                    }
+                                    Err(e) => self.set_error(e.to_string()),
                                 }
-                                Err(e) => self.set_error(e.to_string()),
+                            } else {
+                                self.set_error("Sign in to GitHub under Credentials first.");
                             }
-                        } else {
-                            self.set_error("Sign in under Credentials first.");
+                        }
+                        _ => {
+                            self.browse_filter = q.clone();
+                            self.browse_source = BrowseSource::Personal;
+                            self.panel = Panel::Browse;
+                            self.set_status("Filtered GitHub Browse by search query.");
                         }
                     }
-                    _ => {
-                        // Repo keyword: fall through to Browse with filter.
-                        self.browse_filter = q.clone();
-                        self.panel = Panel::Browse;
-                        self.set_status("Filtered Browse by search query.");
+                } else {
+                    // GitLab
+                    let Some(client) = self.gitlab_client() else {
+                        self.set_error("Sign in to GitLab under Credentials first.");
+                        return;
+                    };
+                    match self.search_mode {
+                        0 => match client.search_users(&q) {
+                            Ok(users) => {
+                                self.search_gl_users = users;
+                                self.search_gl_projects.clear();
+                                self.set_status(format!(
+                                    "Found {} GitLab user(s).",
+                                    self.search_gl_users.len()
+                                ));
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        },
+                        _ => match client.search_projects(&q) {
+                            Ok(projects) => {
+                                self.search_gl_projects = projects;
+                                self.search_gl_users.clear();
+                                self.set_status(format!(
+                                    "Found {} GitLab project(s).",
+                                    self.search_gl_projects.len()
+                                ));
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        },
                     }
                 }
             }
             if Self::outline_button(ui, "Open").clicked() && !q.is_empty() {
-                if let Some(client) = self.github_client() {
+                if self.search_provider == 0 {
+                    if let Some(client) = self.github_client() {
+                        match client.get_user(&q) {
+                            Ok(user) => {
+                                self.profile_user = Some(user);
+                                self.profile_gl_user = None;
+                                self.panel = Panel::Profile;
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                } else if let Some(client) = self.gitlab_client() {
                     match client.get_user(&q) {
                         Ok(user) => {
-                            self.profile_user = Some(user);
+                            self.profile_gl_user = Some(user);
+                            self.profile_user = None;
                             self.panel = Panel::Profile;
+                            self.profile_loaded = false;
                         }
                         Err(e) => self.set_error(e.to_string()),
                     }
@@ -4633,10 +4871,56 @@ impl QuickGitApp {
         });
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new("Search for a user, or type an exact username and press Open.")
-                .size(12.0)
-                .color(pal.muted),
+            egui::RichText::new(
+                "GitHub: exact user/org open on Profiles, or filter Browse. GitLab: search users and projects.",
+            )
+            .size(12.0)
+            .color(pal.muted),
         );
+        if self.search_provider == 1 {
+            ui.add_space(10.0);
+            if !self.search_gl_users.is_empty() {
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for u in self.search_gl_users.clone() {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("@{}", u.username));
+                            if let Some(n) = &u.name {
+                                ui.label(n);
+                            }
+                            if ui.small_button("Profile").clicked() {
+                                self.profile_gl_user = Some(u.clone());
+                                self.profile_user = None;
+                                self.panel = Panel::Profile;
+                                self.profile_loaded = false;
+                            }
+                        });
+                    }
+                });
+            }
+            if !self.search_gl_projects.is_empty() {
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for r in self.search_gl_projects.clone() {
+                        ui.group(|ui| {
+                            ui.strong(&r.path_with_namespace);
+                            if let Some(d) = &r.description {
+                                ui.label(d);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    if let Some(url) = r.http_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.small_button("Open on GitLab").clicked() {
+                                    let _ = open::that(&r.web_url);
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+        }
     }
 
     fn ui_files(&mut self, ui: &mut egui::Ui) {
@@ -5098,6 +5382,7 @@ impl QuickGitApp {
                 {
                     self.save_credentials_from_inputs();
                 }
+                self.ui_provider_account_forms(ui);
             });
             return;
         }
@@ -5209,12 +5494,14 @@ impl QuickGitApp {
             }
         });
 
+        self.ui_provider_account_forms(ui);
+
         ui.add_space(16.0);
         ui.separator();
         ui.label(format!("Config file: {}", Prefs::path().display()));
         ui.colored_label(
             egui::Color32::from_rgb(180, 140, 80),
-            "Username, token, and git identity are stored in prefs.json. Keep that directory private.",
+            "Tokens and git identity are stored in prefs.json. Keep that directory private.",
         );
         if ui.link("Open token settings on GitHub").clicked() {
             let _ = open::that("https://github.com/settings/tokens");
@@ -5272,40 +5559,244 @@ impl QuickGitApp {
         }
     }
 
+    fn try_gitlab_login(&mut self) {
+        let host = self.cred_gitlab_host_input.trim().to_string();
+        let token = self.cred_gitlab_token_input.trim().to_string();
+        if token.is_empty() {
+            self.error_msg = "Enter a GitLab personal access token.".into();
+            return;
+        }
+        let client = GitLabClient::new(&host, &token);
+        match client.whoami() {
+            Ok(user) => {
+                self.prefs.gitlab_host = Some(if host.is_empty() {
+                    "https://gitlab.com".into()
+                } else {
+                    host
+                });
+                self.prefs.gitlab_token = Some(token);
+                self.prefs.gitlab_username = Some(user.username.clone());
+                let _ = self.prefs.save();
+                self.cred_gitlab_username_input = user.username.clone();
+                self.cred_gitlab_token_input.clear();
+                self.profile_gl_user = Some(user.clone());
+                self.status_msg = format!("GitLab signed in as @{}", user.username);
+                self.error_msg.clear();
+                self.browse_loaded = false;
+            }
+            Err(e) => self.error_msg = format!("GitLab sign-in failed: {e}"),
+        }
+    }
+
+    fn try_gerrit_login(&mut self) {
+        let host = self.cred_gerrit_host_input.trim().to_string();
+        let user = self.cred_gerrit_username_input.trim().to_string();
+        let pass = self.cred_gerrit_password_input.trim().to_string();
+        if host.is_empty() || user.is_empty() || pass.is_empty() {
+            self.error_msg = "Enter Gerrit host, username, and HTTP password.".into();
+            return;
+        }
+        let client = GerritClient::new(&host, &user, &pass);
+        match client.whoami() {
+            Ok(acct) => {
+                self.prefs.gerrit_host = Some(host);
+                self.prefs.gerrit_username = Some(user.clone());
+                self.prefs.gerrit_password = Some(pass);
+                let _ = self.prefs.save();
+                self.cred_gerrit_password_input.clear();
+                let label = acct
+                    .username
+                    .or(acct.name)
+                    .unwrap_or(user);
+                self.status_msg = format!("Gerrit signed in as {label}");
+                self.error_msg.clear();
+                self.browse_loaded = false;
+            }
+            Err(e) => self.error_msg = format!("Gerrit sign-in failed: {e}"),
+        }
+    }
+
+    fn ui_provider_account_forms(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::theme::current();
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new("GitLab")
+                .size(15.0)
+                .strong()
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Personal access token (api scope). Host defaults to https://gitlab.com for gitlab.com; set your self-hosted origin otherwise.",
+            )
+            .size(12.0)
+            .color(pal.muted),
+        );
+        if self.prefs.is_gitlab_logged_in() {
+            let u = self
+                .prefs
+                .gitlab_username
+                .clone()
+                .unwrap_or_else(|| "(token)".into());
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Signed in as @{u} · {}",
+                    self.prefs.gitlab_host_effective()
+                ));
+                if ui.button("Remove").clicked() {
+                    self.prefs.clear_gitlab();
+                    self.profile_gl_user = None;
+                    self.profile_gl_projects.clear();
+                    self.browse_gl_projects.clear();
+                    self.status_msg = "GitLab credentials cleared.".into();
+                }
+                if ui.button("View profile").clicked() {
+                    self.panel = Panel::Profile;
+                    self.profile_loaded = false;
+                    self.profile_user = None;
+                }
+            });
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_gitlab_host_input)
+                .desired_width(f32::INFINITY)
+                .hint_text("Host (https://gitlab.com)"),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_gitlab_token_input)
+                .desired_width(f32::INFINITY)
+                .password(true)
+                .hint_text("Personal access token"),
+        );
+        if Self::primary_button(ui, "Add GitLab account").clicked() {
+            self.try_gitlab_login();
+        }
+
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new("Gerrit")
+                .size(15.0)
+                .strong()
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new(
+                "HTTP password from Gerrit Settings → HTTP Credentials (not your account password).",
+            )
+            .size(12.0)
+            .color(pal.muted),
+        );
+        if self.prefs.is_gerrit_logged_in() {
+            let u = self
+                .prefs
+                .gerrit_username
+                .clone()
+                .unwrap_or_else(|| "(user)".into());
+            let h = self.prefs.gerrit_host.clone().unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(format!("Signed in as {u} · {h}"));
+                if ui.button("Remove").clicked() {
+                    self.prefs.clear_gerrit();
+                    self.browse_gerrit_projects.clear();
+                    self.status_msg = "Gerrit credentials cleared.".into();
+                }
+            });
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_gerrit_host_input)
+                .desired_width(f32::INFINITY)
+                .hint_text("Host (https://gerrit.example.com)"),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_gerrit_username_input)
+                .desired_width(f32::INFINITY)
+                .hint_text("Username"),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.cred_gerrit_password_input)
+                .desired_width(f32::INFINITY)
+                .password(true)
+                .hint_text("HTTP password"),
+        );
+        if Self::primary_button(ui, "Add Gerrit account").clicked() {
+            self.try_gerrit_login();
+        }
+    }
+
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
         if self.prefs.chromebook_mode {
             self.ui_browse_chromebook(ui);
             return;
         }
 
-        Self::page_title(ui, "Browse GitHub", self.prefs.dark);
-        if !self.prefs.is_github_logged_in() {
-            ui.label("You are not logged in.");
+        Self::page_title(ui, "Browse", self.prefs.dark);
+        if !(self.prefs.is_github_logged_in()
+            || self.prefs.is_gitlab_logged_in()
+            || self.prefs.is_gerrit_logged_in())
+        {
+            ui.label("Sign in under Credentials (GitHub, GitLab, or Gerrit).");
             if ui.button("Go to Credentials").clicked() {
                 self.panel = Panel::Credentials;
             }
             return;
         }
 
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(
-                    self.browse_source == BrowseSource::Personal,
-                    "Personal / all",
-                )
-                .clicked()
-            {
-                self.browse_source = BrowseSource::Personal;
-                self.browse_page = 1;
-                self.load_browse_repos();
+        ui.horizontal_wrapped(|ui| {
+            if self.prefs.is_github_logged_in() {
+                if ui
+                    .selectable_label(
+                        self.browse_source == BrowseSource::Personal,
+                        "GitHub · personal",
+                    )
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::Personal;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
+                }
+                if ui
+                    .selectable_label(self.browse_source == BrowseSource::Org, "GitHub · org")
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::Org;
+                    self.browse_page = 1;
+                    if self.browse_orgs.is_empty() {
+                        self.load_orgs();
+                    }
+                }
             }
-            if ui
-                .selectable_label(self.browse_source == BrowseSource::Org, "Organization")
-                .clicked()
-            {
-                self.browse_source = BrowseSource::Org;
-                if self.browse_orgs.is_empty() {
-                    self.load_orgs();
+            if self.prefs.is_gitlab_logged_in() {
+                if ui
+                    .selectable_label(self.browse_source == BrowseSource::GitLab, "GitLab")
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::GitLab;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
+                }
+                if ui
+                    .selectable_label(
+                        self.browse_source == BrowseSource::GitLabGroup,
+                        "GitLab · group",
+                    )
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::GitLabGroup;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
+                }
+            }
+            if self.prefs.is_gerrit_logged_in() {
+                if ui
+                    .selectable_label(self.browse_source == BrowseSource::Gerrit, "Gerrit")
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::Gerrit;
+                    self.load_browse_repos();
                 }
             }
             if ui.button("↻ Reload").clicked() {
@@ -5370,62 +5861,206 @@ impl QuickGitApp {
         }
 
         let filter = self.browse_filter.to_lowercase();
-        let repos: Vec<_> = self
-            .browse_repos
-            .iter()
-            .filter(|r| {
-                filter.is_empty()
-                    || r.full_name.to_lowercase().contains(&filter)
-                    || r.description
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&filter)
-            })
-            .cloned()
-            .collect();
 
-        if repos.is_empty() {
-            ui.label("(no repositories — try another page or org, or check token scopes)");
-            return;
+        // GitLab group picker
+        if self.browse_source == BrowseSource::GitLabGroup {
+            ui.horizontal(|ui| {
+                ui.label("Group");
+                egui::ComboBox::from_id_salt("browse_gl_group")
+                    .selected_text(
+                        self.browse_selected_gl_group
+                            .clone()
+                            .unwrap_or_else(|| "(select)".into()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for g in self.browse_gl_groups.clone() {
+                            let path = g.full_path.clone().unwrap_or(g.path.clone());
+                            if ui
+                                .selectable_label(
+                                    self.browse_selected_gl_group.as_deref() == Some(path.as_str()),
+                                    &path,
+                                )
+                                .clicked()
+                            {
+                                self.browse_selected_gl_group = Some(path);
+                                self.browse_page = 1;
+                                self.load_browse_repos();
+                            }
+                        }
+                    });
+            });
         }
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for r in repos {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(&r.full_name);
-                        if r.private {
-                            ui.colored_label(egui::Color32::from_rgb(200, 160, 80), "private");
-                        }
-                        if r.fork {
-                            ui.label("fork");
-                        }
-                        if let Some(lang) = &r.language {
-                            ui.label(lang);
-                        }
-                        if let Some(stars) = r.stargazers_count {
-                            ui.label(format!("★ {stars}"));
-                        }
-                    });
-                    if let Some(desc) = &r.description {
-                        ui.label(desc);
+        match self.browse_source {
+            BrowseSource::Personal | BrowseSource::Org => {
+                let repos: Vec<_> = self
+                    .browse_repos
+                    .iter()
+                    .filter(|r| {
+                        filter.is_empty()
+                            || r.full_name.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if repos.is_empty() {
+                    ui.label("(no repositories — try another page or org, or check token scopes)");
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in repos {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&r.full_name);
+                                if r.private {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(200, 160, 80),
+                                        "private",
+                                    );
+                                }
+                                if r.fork {
+                                    ui.label("fork");
+                                }
+                                if let Some(lang) = &r.language {
+                                    ui.label(lang);
+                                }
+                                if let Some(stars) = r.stargazers_count {
+                                    ui.label(format!("★ {stars}"));
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    self.clone_github_repo(&r, false);
+                                }
+                                if ui.button("Clone (SSH)").clicked() {
+                                    self.clone_github_repo(&r, true);
+                                }
+                                if ui.small_button("Open on GitHub").clicked() {
+                                    let _ = open::that(&r.html_url);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Clone (HTTPS)").clicked() {
-                            self.clone_github_repo(&r, false);
-                        }
-                        if ui.button("Clone (SSH)").clicked() {
-                            self.clone_github_repo(&r, true);
-                        }
-                        if ui.small_button("Open on GitHub").clicked() {
-                            let _ = open::that(&r.html_url);
-                        }
-                    });
                 });
-                ui.add_space(4.0);
             }
-        });
+            BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                let projects: Vec<_> = self
+                    .browse_gl_projects
+                    .iter()
+                    .filter(|r| {
+                        filter.is_empty()
+                            || r.path_with_namespace.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if projects.is_empty() {
+                    ui.label("(no GitLab projects — check token scopes or group selection)");
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in projects {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&r.path_with_namespace);
+                                if let Some(v) = &r.visibility {
+                                    ui.label(v);
+                                }
+                                if let Some(stars) = r.star_count {
+                                    ui.label(format!("★ {stars}"));
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    if let Some(url) = r.http_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.button("Clone (SSH)").clicked() {
+                                    if let Some(url) = r.ssh_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.small_button("Open on GitLab").clicked() {
+                                    let _ = open::that(&r.web_url);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+            BrowseSource::Gerrit => {
+                let projects: Vec<_> = self
+                    .browse_gerrit_projects
+                    .iter()
+                    .filter(|r| {
+                        let name = r.name.as_deref().unwrap_or("");
+                        filter.is_empty()
+                            || name.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if projects.is_empty() {
+                    ui.label("(no Gerrit projects — check host credentials)");
+                    return;
+                }
+                let host = self.prefs.gerrit_host.clone().unwrap_or_default();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in projects {
+                        let name = r.name.clone().unwrap_or_else(|| "(project)".into());
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&name);
+                                if let Some(s) = &r.state {
+                                    ui.label(s);
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    let url = if host.is_empty() {
+                                        name.clone()
+                                    } else {
+                                        format!(
+                                            "{}/{name}",
+                                            host.trim_end_matches('/')
+                                        )
+                                    };
+                                    self.clone_url = url;
+                                    self.panel = Panel::Clone;
+                                }
+                                if ui.small_button("Copy name").clicked() {
+                                    ui.ctx().copy_text(name.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+        }
     }
 
     /// Resolve clone destination: absolute path as-is; relative folder name under
@@ -5483,22 +6118,56 @@ impl QuickGitApp {
         );
         ui.add_space(10.0);
 
-        // Provider tabs (GitHub active; GitLab/Gerrit shown as off until supported)
+        // Provider tabs
         ui.horizontal(|ui| {
-            let _ = Self::chip_selected(ui, "GitHub");
-            let _ = Self::chip_outline(ui, "GitLab · off");
-            let _ = Self::chip_outline(ui, "Gerrit · off");
+            let gh = matches!(
+                self.browse_source,
+                BrowseSource::Personal | BrowseSource::Org
+            );
+            let gl = matches!(
+                self.browse_source,
+                BrowseSource::GitLab | BrowseSource::GitLabGroup
+            );
+            let gr = self.browse_source == BrowseSource::Gerrit;
+            let resp = if gh {
+                Self::chip_selected(ui, "GitHub")
+            } else {
+                Self::chip_outline(ui, "GitHub")
+            };
+            if resp.clicked() && self.prefs.is_github_logged_in() {
+                self.browse_source = BrowseSource::Personal;
+                self.load_browse_repos();
+            }
+            let resp = if gl {
+                Self::chip_selected(ui, "GitLab")
+            } else {
+                Self::chip_outline(ui, "GitLab")
+            };
+            if resp.clicked() && self.prefs.is_gitlab_logged_in() {
+                self.browse_source = BrowseSource::GitLab;
+                self.load_browse_repos();
+            }
+            let resp = if gr {
+                Self::chip_selected(ui, "Gerrit")
+            } else {
+                Self::chip_outline(ui, "Gerrit")
+            };
+            if resp.clicked() && self.prefs.is_gerrit_logged_in() {
+                self.browse_source = BrowseSource::Gerrit;
+                self.load_browse_repos();
+            }
         });
-        // Underline accent under GitHub
-        ui.add_space(2.0);
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(72.0, 2.0), egui::Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, pal.accent);
         ui.add_space(10.0);
 
-        if !gh_ok {
+        let any_ok = gh_ok
+            || self.prefs.is_gitlab_logged_in()
+            || self.prefs.is_gerrit_logged_in();
+        if !any_ok {
             ui.label(
-                egui::RichText::new("Add a GitHub token under Credentials to browse repositories.")
-                    .color(pal.muted),
+                egui::RichText::new(
+                    "Add GitHub, GitLab, or Gerrit under Credentials to browse repositories.",
+                )
+                .color(pal.muted),
             );
             if Self::primary_button(ui, "Open Credentials").clicked() {
                 self.panel = Panel::Credentials;
@@ -5572,6 +6241,72 @@ impl QuickGitApp {
 
         if self.browse_repos.is_empty() {
             self.load_browse_repos();
+        }
+
+        // Non-GitHub providers: compact list (shared with desktop semantics).
+        if matches!(
+            self.browse_source,
+            BrowseSource::GitLab | BrowseSource::GitLabGroup | BrowseSource::Gerrit
+        ) {
+            let filter = self.browse_filter.to_lowercase();
+            match self.browse_source {
+                BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                    for r in self.browse_gl_projects.clone() {
+                        if !filter.is_empty()
+                            && !r.path_with_namespace.to_lowercase().contains(&filter)
+                        {
+                            continue;
+                        }
+                        Self::chrome_card(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&r.path_with_namespace)
+                                    .strong()
+                                    .size(15.0),
+                            );
+                            if let Some(d) = &r.description {
+                                ui.label(egui::RichText::new(d).size(12.5).color(pal.muted));
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone").clicked() {
+                                    if let Some(url) = r.http_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.small_button("Open").clicked() {
+                                    let _ = open::that(&r.web_url);
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                    }
+                }
+                BrowseSource::Gerrit => {
+                    let host = self.prefs.gerrit_host.clone().unwrap_or_default();
+                    for r in self.browse_gerrit_projects.clone() {
+                        let name = r.name.clone().unwrap_or_default();
+                        if !filter.is_empty() && !name.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        Self::chrome_card(ui, |ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(15.0));
+                            if let Some(d) = &r.description {
+                                ui.label(egui::RichText::new(d).size(12.5).color(pal.muted));
+                            }
+                            if ui.button("Clone").clicked() {
+                                self.clone_url = format!(
+                                    "{}/{name}",
+                                    host.trim_end_matches('/')
+                                );
+                                self.panel = Panel::Clone;
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                }
+                _ => {}
+            }
+            return;
         }
 
         let filter = self.browse_filter.to_lowercase();
@@ -7767,12 +8502,69 @@ impl QuickGitApp {
     }
 
     fn ui_profile(&mut self, ui: &mut egui::Ui) {
-        if !self.prefs.is_github_logged_in() {
-            ui.label("Sign in on the Credentials page first.");
+        if !self.prefs.is_github_logged_in() && !self.prefs.is_gitlab_logged_in() {
+            ui.label("Sign in on the Credentials page first (GitHub or GitLab).");
             if Self::primary_button(ui, "Go to Credentials").clicked() {
                 self.panel = Panel::Credentials;
             }
             return;
+        }
+
+        // GitLab account card (Profiles supports GitLab in addition to GitHub).
+        if let Some(u) = self.profile_gl_user.clone() {
+            let pal = crate::ui::theme::current();
+            ui.label(
+                egui::RichText::new("GitLab")
+                    .size(16.0)
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "@{}{}",
+                    u.username,
+                    u.name
+                        .as_ref()
+                        .map(|n| format!(" · {n}"))
+                        .unwrap_or_default()
+                ))
+                .size(15.0)
+                .strong(),
+            );
+            if let Some(bio) = &u.bio {
+                ui.label(bio);
+            }
+            ui.horizontal(|ui| {
+                if let Some(url) = &u.web_url {
+                    if ui.small_button("Open on GitLab").clicked() {
+                        let _ = open::that(url);
+                    }
+                }
+                ui.label(self.prefs.gitlab_host_effective());
+            });
+            if !self.profile_gl_projects.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Projects")
+                        .size(14.0)
+                        .strong()
+                        .color(pal.muted),
+                );
+                for r in self.profile_gl_projects.iter().take(12) {
+                    ui.horizontal(|ui| {
+                        ui.label(&r.path_with_namespace);
+                        if ui.small_button("Clone").clicked() {
+                            if let Some(url) = r.http_url_to_repo.clone() {
+                                self.clone_url = url;
+                                self.panel = Panel::Clone;
+                            }
+                        }
+                    });
+                }
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
         }
 
         if self.prefs.chromebook_mode {
