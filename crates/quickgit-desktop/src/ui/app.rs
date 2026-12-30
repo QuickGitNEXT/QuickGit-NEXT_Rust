@@ -11970,9 +11970,10 @@ fn format_size(n: u64) -> String {
 }
 
 impl QuickGitApp {
-    /// Android entry: same full UI as desktop, locked to Chromebook mode.
+    /// Android entry: Chromebook shell. Phone vs desktop chrome is chosen from
+    /// the physical screen size (see `apply_android_screen_class`).
     pub fn new_for_android(cc: &eframe::CreationContext<'_>) -> Self {
-        // The default sizes read small on a handset.
+        // Handset default; tablets drop toward 1.0 in apply_android_screen_class.
         cc.egui_ctx.set_zoom_factor(1.15);
         let mut app = Self::default();
         app.prefs.chromebook_mode = true;
@@ -11981,6 +11982,35 @@ impl QuickGitApp {
         app.clone_dest.clear();
         app
     }
+
+    /// Pick phone vs desktop Chromebook chrome from approximate diagonal inches.
+    /// 8" and larger (typical tablets) use the desktop Chromebook layout; smaller
+    /// devices keep the compact phone chrome. Safe to call every frame so rotation
+    /// between portrait and landscape is reflected immediately.
+    pub fn apply_android_screen_class(&mut self, ctx: &egui::Context) {
+        let large = android_screen_at_least_inches(ctx, 8.0);
+        let want_phone = !large;
+        if self.phone != want_phone {
+            self.phone = want_phone;
+            // Force theme / spacing refresh for the new class.
+            self.theme_applied = None;
+            ctx.set_zoom_factor(if want_phone { 1.15 } else { 1.0 });
+            // Desktop Chromebook on large screens; still Chromebook mode either way.
+            self.prefs.chromebook_mode = true;
+        }
+    }
+}
+
+/// Approximate physical diagonal in inches from egui's screen rect + pixels_per_point.
+/// On Android, `pixels_per_point` tracks density, so `dpi ≈ ppp * 160`.
+fn android_screen_at_least_inches(ctx: &egui::Context, min_inches: f32) -> bool {
+    let rect = ctx.screen_rect();
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let w_px = rect.width() * ppp;
+    let h_px = rect.height() * ppp;
+    let dpi = (ppp * 160.0).max(120.0);
+    let diag = (w_px * w_px + h_px * h_px).sqrt() / dpi;
+    diag + f32::EPSILON >= min_inches
 }
 
 pub fn run_gui() -> eframe::Result<()> {

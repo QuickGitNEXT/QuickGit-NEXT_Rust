@@ -95,6 +95,10 @@ struct AndroidShell {
 #[cfg(all(target_os = "android", feature = "android"))]
 impl eframe::App for AndroidShell {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // 8" and larger → desktop Chromebook layout; smaller → phone chrome.
+        // Re-evaluated every frame so rotation between landscape/portrait is live.
+        self.inner.apply_android_screen_class(ctx);
+
         // The window spans the whole display; the content rect is the uncovered part.
         let rect = self.android.content_rect();
         if rect.right > rect.left && rect.bottom > rect.top {

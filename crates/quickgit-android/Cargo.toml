@@ -47,6 +47,12 @@ label = "QuickGitNext"
 # Android 15+ no edge-to-edge (see res/values-v35).
 theme = "@style/AppTheme"
 
+
+[package.metadata.android.activity]
+# Allow portrait and landscape; recreate is handled by NativeActivity + egui.
+orientation = "fullUser"
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+
 [package.metadata.android.sdk]
 min_sdk_version = 26
 # Play Protect blocks installs when this is more than 2 levels below the device's
