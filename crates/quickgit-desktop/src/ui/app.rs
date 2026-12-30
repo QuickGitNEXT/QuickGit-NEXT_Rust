@@ -4648,18 +4648,6 @@ impl eframe::App for QuickGitApp {
                             {
                                 self.panel = Panel::History;
                             }
-                            if !watching
-                                && Self::phone_primary_action(
-                                    ui,
-                                    self.phone,
-                                    crate::ui::chrome_icons::ChromeIcon::Commit,
-                                    "Git",
-                                )
-                                .clicked()
-                            {
-                                self.git_actions_step = Some("root".into());
-                                self.modal_suppress_outside = true;
-                            }
                         });
                     });
                     ui.add_space(8.0);
@@ -4837,8 +4825,8 @@ impl QuickGitApp {
         }
     }
 
-    /// Git Actions sheet (phone/Chromebook): status, pull, force-push variants,
-    /// push-rebase, and LFS — no nested push/pull submenus.
+    /// Advanced git sheet (phone/Chromebook): force-push, push-rebase, LFS.
+    /// Opened only from the hamburger next to Push on the status bar.
     /// Rendered as a centered foreground Area so it sits in the middle of the
     /// window (not in the residual space below the central panel content).
     fn ui_git_actions_sheet(&mut self, ui: &mut egui::Ui) {
@@ -4856,9 +4844,6 @@ impl QuickGitApp {
         enum Pending {
             None,
             Close,
-            Status,
-            Pull,
-            PullRebase,
             LfsPull,
             ForcePush,
             ForcePushLease,
@@ -4868,7 +4853,7 @@ impl QuickGitApp {
             LfsInstall,
         }
         let mut pending = Pending::None;
-        let title = "Git Actions";
+        let title = "Advanced git";
         let card_w = 420.0_f32.min(ui.ctx().screen_rect().width() - 64.0);
 
         // Centered card on a Middle-layer dim so outside clicks cannot leave
@@ -4906,19 +4891,7 @@ impl QuickGitApp {
                             .clicked()
                         };
 
-                        // Flat menu — no nested Pull / Push option pages.
-                        if row(ui, "Status") {
-                            pending = Pending::Status;
-                        }
-                        ui.add_space(8.0);
-                        if row(ui, "Pull") {
-                            pending = Pending::Pull;
-                        }
-                        ui.add_space(8.0);
-                        if row(ui, "Pull with rebase") {
-                            pending = Pending::PullRebase;
-                        }
-                        ui.add_space(8.0);
+                        // Advanced options only (Push lives on the status bar).
                         if row(ui, "Push with rebase") {
                             pending = Pending::PushRebase;
                         }
@@ -4975,25 +4948,6 @@ impl QuickGitApp {
         match pending {
             Pending::None => {}
             Pending::Close => self.git_actions_step = None,
-            Pending::Status => {
-                self.panel = Panel::Status;
-                self.git_actions_step = None;
-            }
-            Pending::Pull => {
-                self.start_git_net_job(&ctx, "Pulling…", true, move || {
-                    RemoteService::pull(&repo, "origin", token.as_deref())
-                        .map_err(|e| e.to_string())
-                        .map(|_| "Pull OK".into())
-                });
-                self.git_actions_step = None;
-            }
-            Pending::PullRebase => {
-                self.start_git_net_job(&ctx, "Pull --rebase…", true, move || {
-                    RemoteService::pull_rebase(&repo, "origin", token.as_deref())
-                        .map_err(|e| e.to_string())
-                });
-                self.git_actions_step = None;
-            }
             Pending::LfsPull => {
                 self.start_lfs_job(&ctx, "LFS pull…", true, move || {
                     Some(lfs_pull(&repo).map(|s| {
