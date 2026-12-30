@@ -272,6 +272,8 @@ pub struct QuickGitApp {
     status_msg: String,
     error_msg: String,
     commit_message: String,
+    /// Co-author trailers (Name <email>), comma or newline separated.
+    co_authors_input: String,
     new_branch_name: String,
     /// Chromebook "New repository" dialog fields.
     show_new_repo: bool,
@@ -477,6 +479,7 @@ impl Default for QuickGitApp {
             status_msg: "Select a repository from Home, or open one.".into(),
             error_msg: String::new(),
             commit_message: String::new(),
+            co_authors_input: String::new(),
             new_branch_name: String::new(),
             show_new_repo: false,
             show_add_remote: false,
@@ -2366,6 +2369,11 @@ impl QuickGitApp {
     /// Filled primary button matching Kotlin Chromebook chrome (light accent pill).
     fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
+        let min_w = if ui.available_width() < 420.0 {
+            ui.available_width().max(0.0)
+        } else {
+            0.0
+        };
         ui.add(
             egui::Button::new(
                 egui::RichText::new(label)
@@ -2374,7 +2382,7 @@ impl QuickGitApp {
             )
             .fill(pal.accent)
             .rounding(egui::Rounding::same(18.0_f32))
-            .min_size(egui::vec2(0.0_f32, 32.0_f32)),
+            .min_size(egui::vec2(min_w, 32.0_f32)),
         )
     }
 
@@ -2534,7 +2542,14 @@ impl QuickGitApp {
                         .max_height(body_h)
                         .show(ui, |ui| {
                             ui.set_width(w - 8.0_f32);
-                            content(ui);
+                            // Left-align form content (outer vertical_centered centers short labels).
+                            ui.with_layout(
+                                egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
+                                |ui| {
+                                    ui.set_min_width(w - 8.0_f32);
+                                    content(ui);
+                                },
+                            );
                             Self::keep_focus_visible(ui);
                             // Keeps the last button clear of the scroll clip edge.
                             ui.add_space(6.0_f32);
@@ -3283,277 +3298,290 @@ impl QuickGitApp {
         let mut refresh = false;
         let mut jump_root: Option<PathBuf> = None;
 
+        // Stay inside AndroidShell system-bar padding — not under status / nav bars.
+        let safe = ctx.available_rect();
         egui::Area::new(egui::Id::new("device_file_manager"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(0.0, 0.0))
+            .fixed_pos(safe.min)
+            .constrain_to(safe)
             .show(ctx, |ui| {
-                let screen = ctx.screen_rect();
-                ui.set_min_size(screen.size());
+                ui.set_min_size(safe.size());
+                ui.set_max_size(safe.size());
                 let pal = crate::ui::theme::current();
-                let narrow = screen.width() < 600.0;
+                let narrow = safe.width() < 600.0;
                 egui::Frame::none()
                     .fill(pal.bg)
-                    .inner_margin(egui::Margin::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                     .show(ui, |ui| {
                         let Some(picker) = self.device_picker.as_ref() else {
                             return;
                         };
-                        // Title row
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(&picker.title)
-                                    .size(18.0)
-                                    .strong()
-                                    .color(pal.text),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if Self::outline_button(ui, "Cancel").clicked() {
-                                    close = true;
+                        ui.set_min_width((safe.width() - 24.0).max(0.0));
+                        ui.with_layout(
+                            egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&picker.title)
+                                            .size(17.0)
+                                            .strong()
+                                            .color(pal.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if Self::outline_button(ui, "Cancel").clicked() {
+                                                close = true;
+                                            }
+                                        },
+                                    );
+                                });
+                                if !picker.hint.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&picker.hint)
+                                            .size(12.0)
+                                            .color(pal.accent),
+                                    );
                                 }
-                            });
-                        });
-                        if !picker.hint.is_empty() {
-                            ui.label(
-                                egui::RichText::new(&picker.hint)
-                                    .size(12.0)
-                                    .color(pal.accent),
-                            );
-                        }
 
-                        // Permission help (Kotlin parity)
-                        if !self.has_all_files_access() {
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "On phones and tablets, Android hides files under /storage/emulated/0 from apps. Grant All files access to see and import files (not only folders).",
-                                )
-                                .size(12.0)
-                                .color(pal.muted),
-                            );
-                            ui.add_space(4.0);
-                            if Self::primary_button(ui, "All files access").clicked() {
-                                request_perm = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.separator();
-                        }
-
-                        ui.label(
-                            egui::RichText::new(
-                                "Check files and folders. Scroll to see files. Tap a folder name to open it.",
-                            )
-                            .size(12.0)
-                            .color(pal.muted),
-                        );
-                        ui.add_space(4.0);
-
-                        // Storage root chips
-                        let roots = Self::device_storage_roots();
-                        if roots.len() > 1 {
-                            ui.horizontal_wrapped(|ui| {
-                                for root in roots.iter().take(4) {
-                                    let label = root
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().into_owned())
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| "storage".into());
-                                    let selected = picker.cwd.starts_with(root);
-                                    if ui
-                                        .selectable_label(selected, format!("📁 {label}"))
-                                        .clicked()
-                                    {
-                                        jump_root = Some(root.clone());
+                                if !self.has_all_files_access() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "On phones and tablets, Android hides files under shared storage from apps. Grant All files access to see and import files (not only folders).",
+                                        )
+                                        .size(12.0)
+                                        .color(pal.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    if Self::primary_button(ui, "All files access").clicked() {
+                                        request_perm = true;
                                     }
+                                    ui.add_space(4.0);
+                                    ui.separator();
                                 }
-                            });
-                            ui.add_space(4.0);
-                        }
 
-                        // Up + path + select all
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    picker.cwd.parent().is_some(),
-                                    egui::Button::new("↑"),
-                                )
-                                .on_hover_text("Up")
-                                .clicked()
-                            {
-                                go_up = true;
-                            }
-                            ui.label(
-                                egui::RichText::new(picker.cwd.display().to_string())
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Check files and folders. Scroll to see files. Tap a folder name to open it.",
+                                    )
                                     .size(12.0)
                                     .color(pal.muted),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if !picker.entries.is_empty()
-                                    && ui
-                                        .button("Select all")
-                                        .on_hover_text("Select every item in this folder")
-                                        .clicked()
-                                {
-                                    select_all = true;
-                                }
-                                if ui.button("↻").on_hover_text("Refresh").clicked() {
-                                    refresh = true;
-                                }
-                            });
-                        });
+                                );
+                                ui.add_space(4.0);
 
-                        let folder_count = picker.entries.iter().filter(|e| e.is_dir).count();
-                        let file_count = picker.entries.len().saturating_sub(folder_count);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{folder_count} folder{} · {file_count} file{}",
-                                if folder_count == 1 { "" } else { "s" },
-                                if file_count == 1 { "" } else { "s" },
-                            ))
-                            .size(11.0)
-                            .color(pal.muted),
-                        );
-
-                        if !picker.error.is_empty() {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(220, 80, 80),
-                                &picker.error,
-                            );
-                        }
-
-                        ui.separator();
-
-                        let allow_multi = matches!(
-                            picker.kind,
-                            DevicePickerKind::ImportFile
-                                | DevicePickerKind::ImportFolder
-                                | DevicePickerKind::OverwriteMulti
-                        );
-                        let list_h = (screen.height() - 280.0).max(160.0);
-
-                        egui::ScrollArea::vertical()
-                            .max_height(list_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                for ent in &picker.entries {
-                                    let is_sel = picker.selected.contains(&ent.path);
-                                    ui.horizontal(|ui| {
-                                        if allow_multi {
-                                            let mut checked = is_sel;
-                                            if ui.checkbox(&mut checked, "").changed() {
-                                                toggle = Some(ent.path.clone());
-                                            }
-                                        }
-                                        let icon = if ent.is_dir { "📁" } else { "📄" };
-                                        let label = format!("{icon}  {}", ent.name);
-                                        let resp = ui.selectable_label(is_sel, label);
-                                        if resp.clicked() {
-                                            if allow_multi {
-                                                toggle = Some(ent.path.clone());
+                                let roots = Self::device_storage_roots();
+                                if roots.len() > 1 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for root in roots.iter().take(4) {
+                                            let raw = root
+                                                .file_name()
+                                                .map(|s| s.to_string_lossy().into_owned())
+                                                .unwrap_or_default();
+                                            let label = if raw.is_empty() || raw == "0" {
+                                                if root.as_os_str().to_string_lossy().contains("emulated")
+                                                {
+                                                    "Internal".to_string()
+                                                } else {
+                                                    "storage".to_string()
+                                                }
                                             } else {
-                                                toggle = Some(ent.path.clone());
-                                            }
-                                            if ent.is_dir && resp.double_clicked() {
-                                                enter = Some(ent.path.clone());
+                                                raw
+                                            };
+                                            let selected = picker.cwd.starts_with(root);
+                                            if ui.selectable_label(selected, &label).clicked() {
+                                                jump_root = Some(root.clone());
                                             }
                                         }
-                                        if ent.is_dir {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .small_button("›")
-                                                        .on_hover_text("Open folder")
-                                                        .clicked()
-                                                    {
+                                    });
+                                    ui.add_space(4.0);
+                                }
+
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            picker.cwd.parent().is_some(),
+                                            egui::Button::new("Up"),
+                                        )
+                                        .clicked()
+                                    {
+                                        go_up = true;
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(picker.cwd.display().to_string())
+                                                .size(12.0)
+                                                .color(pal.muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if !picker.entries.is_empty()
+                                                && ui.button("Select all").clicked()
+                                            {
+                                                select_all = true;
+                                            }
+                                            if ui.button("Refresh").clicked() {
+                                                refresh = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let folder_count =
+                                    picker.entries.iter().filter(|e| e.is_dir).count();
+                                let file_count =
+                                    picker.entries.len().saturating_sub(folder_count);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{folder_count} folder{} · {file_count} file{}",
+                                        if folder_count == 1 { "" } else { "s" },
+                                        if file_count == 1 { "" } else { "s" },
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.muted),
+                                );
+
+                                if !picker.error.is_empty() {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(220, 80, 80),
+                                        &picker.error,
+                                    );
+                                }
+
+                                ui.separator();
+
+                                let allow_multi = matches!(
+                                    picker.kind,
+                                    DevicePickerKind::ImportFile
+                                        | DevicePickerKind::ImportFolder
+                                        | DevicePickerKind::OverwriteMulti
+                                );
+                                let list_h = (safe.height() - 260.0).max(140.0);
+
+                                egui::ScrollArea::vertical()
+                                    .max_height(list_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for ent in &picker.entries {
+                                            let is_sel = picker.selected.contains(&ent.path);
+                                            ui.horizontal(|ui| {
+                                                if allow_multi {
+                                                    let mut checked = is_sel;
+                                                    if ui.checkbox(&mut checked, "").changed() {
+                                                        toggle = Some(ent.path.clone());
+                                                    }
+                                                }
+                                                let kind =
+                                                    if ent.is_dir { "[dir]" } else { "[file]" };
+                                                let label = format!("{kind}  {}", ent.name);
+                                                let resp = ui.selectable_label(is_sel, label);
+                                                if resp.clicked() {
+                                                    toggle = Some(ent.path.clone());
+                                                    if ent.is_dir && resp.double_clicked() {
                                                         enter = Some(ent.path.clone());
                                                     }
-                                                },
+                                                }
+                                                if ent.is_dir {
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui.small_button("Open").clicked() {
+                                                                enter = Some(ent.path.clone());
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                        }
+                                        if picker.entries.is_empty() && picker.error.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("Empty folder")
+                                                    .color(pal.muted)
+                                                    .italics(),
                                             );
                                         }
                                     });
-                                }
-                                if picker.entries.is_empty() && picker.error.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new("Empty folder")
-                                            .color(pal.muted)
-                                            .italics(),
-                                    );
-                                }
-                            });
 
-                        ui.separator();
-                        let n = picker.selected.len();
-                        let n_files = picker
-                            .selected
-                            .iter()
-                            .filter(|p| p.is_file())
-                            .count();
-                        let n_dirs = n.saturating_sub(n_files);
-                        let action_label = if n == 0 {
-                            "Add selected".to_string()
-                        } else if n_files > 0 && n_dirs > 0 {
-                            format!("Add {n}")
-                        } else if n_files > 0 {
-                            if n_files == 1 {
-                                "Add 1 file".into()
-                            } else {
-                                format!("Add {n_files} files")
-                            }
-                        } else if n_dirs == 1 {
-                            "Add 1 folder".into()
-                        } else {
-                            format!("Add {n_dirs} folders")
-                        };
+                                ui.separator();
+                                let n = picker.selected.len();
+                                let n_files =
+                                    picker.selected.iter().filter(|p| p.is_file()).count();
+                                let n_dirs = n.saturating_sub(n_files);
+                                let action_label = if n == 0 {
+                                    "Add selected".to_string()
+                                } else if n_files > 0 && n_dirs > 0 {
+                                    format!("Add {n}")
+                                } else if n_files > 0 {
+                                    if n_files == 1 {
+                                        "Add 1 file".into()
+                                    } else {
+                                        format!("Add {n_files} files")
+                                    }
+                                } else if n_dirs == 1 {
+                                    "Add 1 folder".into()
+                                } else {
+                                    format!("Add {n_dirs} folders")
+                                };
 
-                        let show_folder_btn = matches!(
-                            picker.kind,
-                            DevicePickerKind::OpenRepo
-                                | DevicePickerKind::ImportFolder
-                                | DevicePickerKind::OverwriteFolder
-                                | DevicePickerKind::OverwriteMulti
+                                let show_folder_btn = matches!(
+                                    picker.kind,
+                                    DevicePickerKind::OpenRepo
+                                        | DevicePickerKind::ImportFolder
+                                        | DevicePickerKind::OverwriteFolder
+                                        | DevicePickerKind::OverwriteMulti
+                                );
+
+                                if narrow {
+                                    if Self::primary_button(ui, &action_label).clicked() && n > 0
+                                    {
+                                        confirm = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if show_folder_btn {
+                                        if Self::outline_button(ui, "Add this folder").clicked()
+                                        {
+                                            use_cwd = true;
+                                            confirm = true;
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                    if Self::outline_button(ui, "Cancel").clicked() {
+                                        close = true;
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if show_folder_btn
+                                            && Self::outline_button(ui, "Add this folder")
+                                                .clicked()
+                                        {
+                                            use_cwd = true;
+                                            confirm = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                n > 0
+                                                    || matches!(
+                                                        picker.kind,
+                                                        DevicePickerKind::OpenRepo
+                                                            | DevicePickerKind::OverwriteFile
+                                                            | DevicePickerKind::OverwriteFolder
+                                                    ),
+                                                egui::Button::new(&action_label)
+                                                    .min_size(egui::vec2(140.0, 36.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            confirm = true;
+                                        }
+                                    });
+                                }
+                            },
                         );
-
-                        if narrow {
-                            if Self::primary_button(ui, &action_label).clicked() && n > 0 {
-                                confirm = true;
-                            }
-                            ui.add_space(6.0);
-                            if show_folder_btn {
-                                if Self::outline_button(ui, "Add this folder").clicked() {
-                                    use_cwd = true;
-                                    confirm = true;
-                                }
-                                ui.add_space(6.0);
-                            }
-                            if Self::outline_button(ui, "Cancel").clicked() {
-                                close = true;
-                            }
-                        } else {
-                            ui.horizontal(|ui| {
-                                if show_folder_btn
-                                    && Self::outline_button(ui, "Add this folder").clicked()
-                                {
-                                    use_cwd = true;
-                                    confirm = true;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        n > 0
-                                            || matches!(
-                                                picker.kind,
-                                                DevicePickerKind::OpenRepo
-                                                    | DevicePickerKind::OverwriteFile
-                                                    | DevicePickerKind::OverwriteFolder
-                                            ),
-                                        egui::Button::new(&action_label)
-                                            .min_size(egui::vec2(140.0, 36.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    confirm = true;
-                                }
-                            });
-                        }
                     });
             });
 
@@ -3603,7 +3631,6 @@ impl QuickGitApp {
             if use_cwd {
                 if let Some(picker) = self.device_picker.as_mut() {
                     picker.cursor = Some(picker.cwd.clone());
-                    // Prefer cwd for folder actions
                     if picker.selected.is_empty() {
                         picker.selected.insert(picker.cwd.clone());
                     }
@@ -6982,15 +7009,33 @@ impl QuickGitApp {
                             .as_ref()
                             .map(|u| format!("{u}@users.noreply.github.com"))
                     });
+                    let mut msg = self.commit_message.clone();
+                    let cos = self.co_authors_input.trim();
+                    if !cos.is_empty() {
+                        if !msg.is_empty() && !msg.ends_with('\n') {
+                            msg.push('\n');
+                        }
+                        msg.push('\n');
+                        for part in cos.split(&[',', '\n'][..]) {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            msg.push_str("Co-authored-by: ");
+                            msg.push_str(p);
+                            msg.push('\n');
+                        }
+                    }
                     match CommitService::commit(
                         &repo,
-                        &self.commit_message,
+                        &msg,
                         name_owned.as_deref(),
                         email_owned.as_deref(),
                     ) {
                         Ok(id) => {
                             self.status_msg = format!("Committed {id}");
                             self.commit_message.clear();
+                            self.co_authors_input.clear();
                             self.error_msg.clear();
                             self.refresh_after_worktree_change();
                             self.refresh_stash();
@@ -7016,11 +7061,33 @@ impl QuickGitApp {
                     self.refresh_stash();
                 }
             });
-            ui.add(
-                egui::TextEdit::multiline(&mut self.commit_message)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.co_authors_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Co-authors: Name <email>"),
+                );
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.co_authors_input,
+                    &mut self.status_msg,
+                );
+            });
+            ui.label("Co-authors");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.commit_message)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.commit_message,
+                    &mut self.status_msg,
+                );
+            });
             ui.label("Commit message");
             ui.horizontal(|ui| {
                 if ui.button("Stage all").clicked() {
@@ -7275,26 +7342,39 @@ impl QuickGitApp {
             );
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Message").size(12.0).color(pal.muted));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.commit_message)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Message"),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.commit_message)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Message"),
+                );
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.commit_message,
+                    &mut self.status_msg,
+                );
+            });
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("Co-authors")
                     .size(12.0)
                     .color(pal.muted),
             );
-            // Layout parity with Kotlin; trailer can be typed into the message body.
-            let mut co_authors = String::new();
-            ui.add(
-                egui::TextEdit::singleline(&mut co_authors)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Co-authors"),
-            );
-            let _ = co_authors;
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.co_authors_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Name <email>, …"),
+                );
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.co_authors_input,
+                    &mut self.status_msg,
+                );
+            });
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -7308,15 +7388,33 @@ impl QuickGitApp {
                 {
                     let name = self.prefs.git_user_name.clone();
                     let email = self.prefs.git_user_email.clone();
+                    let mut msg = self.commit_message.clone();
+                    let cos = self.co_authors_input.trim();
+                    if !cos.is_empty() {
+                        if !msg.is_empty() && !msg.ends_with('\n') {
+                            msg.push('\n');
+                        }
+                        msg.push('\n');
+                        for part in cos.split(&[',', '\n'][..]) {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            msg.push_str("Co-authored-by: ");
+                            msg.push_str(p);
+                            msg.push('\n');
+                        }
+                    }
                     match CommitService::commit(
                         repo,
-                        &self.commit_message,
+                        &msg,
                         name.as_deref(),
                         email.as_deref(),
                     ) {
                         Ok(id) => {
                             self.status_msg = format!("Committed {id}");
                             self.commit_message.clear();
+                            self.co_authors_input.clear();
                             self.error_msg.clear();
                             self.refresh_after_worktree_change();
                             self.refresh_stash();
