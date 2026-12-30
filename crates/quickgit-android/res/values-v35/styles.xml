@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Targeting API 35 turns edge-to-edge on, which would put the app under
+         the system bars. NativeActivity reports no insets to pad with, so opt out.
+         Android ignores this once targetSdk is 36. -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
