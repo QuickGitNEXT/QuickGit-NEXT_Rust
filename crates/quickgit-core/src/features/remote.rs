@@ -35,8 +35,32 @@ impl RemoteService {
         repo.push_force(name, token)
     }
 
+    pub fn push_force_with_lease(
+        repo: &OpenRepo,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<(), RepoError> {
+        repo.push_force_with_lease(name, token)
+    }
+
+    pub fn push_rebase(
+        repo: &OpenRepo,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<String, RepoError> {
+        repo.push_rebase(name, token)
+    }
+
     pub fn pull(repo: &OpenRepo, name: &str, token: Option<&str>) -> Result<String, RepoError> {
         repo.pull(name, token)
+    }
+
+    pub fn pull_rebase(
+        repo: &OpenRepo,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<String, RepoError> {
+        repo.pull_rebase(name, token)
     }
 
     pub fn pull_force(

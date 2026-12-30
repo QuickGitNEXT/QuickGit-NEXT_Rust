@@ -4837,12 +4837,13 @@ impl QuickGitApp {
         }
     }
 
-    /// Kotlin-style Git Actions sheet: Pull / Push / Status / LFS.
+    /// Git Actions sheet (phone/Chromebook): status, pull, force-push variants,
+    /// push-rebase, and LFS — no nested push/pull submenus.
     /// Rendered as a centered foreground Area so it sits in the middle of the
     /// window (not in the residual space below the central panel content).
     fn ui_git_actions_sheet(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
-        let step = self
+        let _step = self
             .git_actions_step
             .clone()
             .unwrap_or_else(|| "root".into());
@@ -4854,10 +4855,6 @@ impl QuickGitApp {
         #[derive(Clone, Copy)]
         enum Pending {
             None,
-            NavRoot,
-            NavPull,
-            NavPush,
-            NavLfs,
             Close,
             Status,
             Pull,
@@ -4865,16 +4862,14 @@ impl QuickGitApp {
             LfsPull,
             Push,
             ForcePush,
+            ForcePushLease,
+            ForcePushNoLease,
+            PushRebase,
             LfsPush,
             LfsInstall,
         }
         let mut pending = Pending::None;
-        let title = match step.as_str() {
-            "pull" => "Pull",
-            "push" => "Push",
-            "lfs" => "LFS",
-            _ => "Git Actions",
-        };
+        let title = "Git Actions";
         let card_w = 420.0_f32.min(ui.ctx().screen_rect().width() - 64.0);
 
         // Centered card on a Middle-layer dim so outside clicks cannot leave
@@ -4912,97 +4907,63 @@ impl QuickGitApp {
                             .clicked()
                         };
 
-                        match step.as_str() {
-                            "pull" => {
-                                if row(ui, "Pull") {
-                                    pending = Pending::Pull;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Pull with rebase") {
-                                    pending = Pending::PullRebase;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "LFS pull only") {
-                                    pending = Pending::LfsPull;
-                                }
-                                ui.add_space(12.0);
-                                if Self::outline_button(ui, "Back").clicked() {
-                                    pending = Pending::NavRoot;
-                                }
-                            }
-                            "push" => {
-                                if row(ui, "Push") {
-                                    pending = Pending::Push;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Force push") {
-                                    pending = Pending::ForcePush;
-                                }
-                                ui.add_space(12.0);
-                                if Self::outline_button(ui, "Back").clicked() {
-                                    pending = Pending::NavRoot;
-                                }
-                            }
-                            "lfs" => {
-                                if row(ui, "LFS pull") {
-                                    pending = Pending::LfsPull;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "LFS push") {
-                                    pending = Pending::LfsPush;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Install LFS in repo") {
-                                    pending = Pending::LfsInstall;
-                                }
-                                ui.add_space(12.0);
-                                if Self::outline_button(ui, "Back").clicked() {
-                                    pending = Pending::NavRoot;
-                                }
-                            }
-                            _ => {
-                                if row(ui, "Pull") {
-                                    pending = Pending::NavPull;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Push") {
-                                    pending = Pending::Push;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Force push") {
-                                    pending = Pending::ForcePush;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "More push options…") {
-                                    pending = Pending::NavPush;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "Status") {
-                                    pending = Pending::Status;
-                                }
-                                ui.add_space(8.0);
-                                if row(ui, "LFS") {
-                                    pending = Pending::NavLfs;
-                                }
-                                ui.add_space(12.0);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("Close").color(pal.accent),
-                                                )
-                                                .fill(egui::Color32::TRANSPARENT),
-                                            )
-                                            .clicked()
-                                        {
-                                            pending = Pending::Close;
-                                        }
-                                    },
-                                );
-                            }
+                        // Flat menu — no nested Pull / Push option pages.
+                        if row(ui, "Status") {
+                            pending = Pending::Status;
                         }
+                        ui.add_space(8.0);
+                        if row(ui, "Pull") {
+                            pending = Pending::Pull;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Pull with rebase") {
+                            pending = Pending::PullRebase;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Push with rebase") {
+                            pending = Pending::PushRebase;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Force push") {
+                            pending = Pending::ForcePush;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Force push with lease") {
+                            pending = Pending::ForcePushLease;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Force push (no lease)") {
+                            pending = Pending::ForcePushNoLease;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "LFS pull") {
+                            pending = Pending::LfsPull;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "LFS push") {
+                            pending = Pending::LfsPush;
+                        }
+                        ui.add_space(8.0);
+                        if row(ui, "Install LFS in repo") {
+                            pending = Pending::LfsInstall;
+                        }
+                        ui.add_space(12.0);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Close").color(pal.accent),
+                                        )
+                                        .fill(egui::Color32::TRANSPARENT),
+                                    )
+                                    .clicked()
+                                {
+                                    pending = Pending::Close;
+                                }
+                            },
+                        );
                     });
             });
 
@@ -5017,10 +4978,6 @@ impl QuickGitApp {
 
         match pending {
             Pending::None => {}
-            Pending::NavRoot => self.git_actions_step = Some("root".into()),
-            Pending::NavPull => self.git_actions_step = Some("pull".into()),
-            Pending::NavPush => self.git_actions_step = Some("push".into()),
-            Pending::NavLfs => self.git_actions_step = Some("lfs".into()),
             Pending::Close => self.git_actions_step = None,
             Pending::Status => {
                 self.panel = Panel::Status;
@@ -5036,9 +4993,8 @@ impl QuickGitApp {
             }
             Pending::PullRebase => {
                 self.start_git_net_job(&ctx, "Pull --rebase…", true, move || {
-                    RemoteService::pull(&repo, "origin", token.as_deref())
+                    RemoteService::pull_rebase(&repo, "origin", token.as_deref())
                         .map_err(|e| e.to_string())
-                        .map(|_| "Pull --rebase OK".into())
                 });
                 self.git_actions_step = None;
             }
@@ -5062,11 +5018,26 @@ impl QuickGitApp {
                 });
                 self.git_actions_step = None;
             }
-            Pending::ForcePush => {
+            Pending::ForcePush | Pending::ForcePushNoLease => {
                 self.start_git_net_job(&ctx, "Force pushing…", true, move || {
                     RemoteService::push_force(&repo, "origin", token.as_deref())
                         .map_err(|e| e.to_string())
                         .map(|_| "Force push OK".into())
+                });
+                self.git_actions_step = None;
+            }
+            Pending::ForcePushLease => {
+                self.start_git_net_job(&ctx, "Force push with lease…", true, move || {
+                    RemoteService::push_force_with_lease(&repo, "origin", token.as_deref())
+                        .map_err(|e| e.to_string())
+                        .map(|_| "Force push with lease OK".into())
+                });
+                self.git_actions_step = None;
+            }
+            Pending::PushRebase => {
+                self.start_git_net_job(&ctx, "Push with rebase…", true, move || {
+                    RemoteService::push_rebase(&repo, "origin", token.as_deref())
+                        .map_err(|e| e.to_string())
                 });
                 self.git_actions_step = None;
             }
@@ -7783,22 +7754,17 @@ impl QuickGitApp {
                         Ok("Push OK".into())
                     });
                 }
+                // Git Actions menu (force push variants, pull, status, LFS).
                 if Self::phone_outline_action(
                     ui,
                     self.phone,
-                    crate::ui::chrome_icons::ChromeIcon::Upload,
-                    "Force push",
+                    crate::ui::chrome_icons::ChromeIcon::Menu,
+                    "Git actions",
                 )
                 .clicked()
                 {
-                    let repo = repo.clone();
-                    let token = self.prefs.github_token.clone();
-                    let ctx = ui.ctx().clone();
-                    self.start_git_net_job(&ctx, "Force pushing…", true, move || {
-                        RemoteService::push_force(&repo, "origin", token.as_deref())
-                            .map_err(|e| e.to_string())?;
-                        Ok("Force push OK".into())
-                    });
+                    self.git_actions_step = Some("root".into());
+                    self.modal_suppress_outside = true;
                 }
             });
         });

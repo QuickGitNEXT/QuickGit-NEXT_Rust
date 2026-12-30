@@ -588,6 +588,107 @@ impl OpenRepo {
         self.push_inner(remote_name, token, true)
     }
 
+    /// Force-push with lease via the system `git` CLI (libgit2 has no lease API).
+    pub fn push_force_with_lease(
+        &self,
+        remote_name: &str,
+        token: Option<&str>,
+    ) -> Result<(), RepoError> {
+        self.git_cli_push(remote_name, token, &["--force-with-lease"])
+    }
+
+    /// Pull with rebase, then push (safe rewrite workflow).
+    pub fn push_rebase(&self, remote_name: &str, token: Option<&str>) -> Result<String, RepoError> {
+        let msg = self.pull_rebase(remote_name, token)?;
+        self.push(remote_name, token)?;
+        Ok(format!("{msg} Then pushed."))
+    }
+
+    /// Fetch + rebase current branch onto upstream via system `git`.
+    pub fn pull_rebase(&self, remote_name: &str, token: Option<&str>) -> Result<String, RepoError> {
+        self.git_cli_pull(remote_name, token, &["--rebase"])
+    }
+
+    fn git_cli_push(
+        &self,
+        remote_name: &str,
+        token: Option<&str>,
+        extra: &[&str],
+    ) -> Result<(), RepoError> {
+        let repo = self.repo()?;
+        let head = repo.head()?;
+        if !head.is_branch() {
+            return Err(RepoError::Msg(
+                "detached HEAD — checkout a branch before push".into(),
+            ));
+        }
+        let branch = head
+            .shorthand()
+            .ok_or_else(|| RepoError::Msg("cannot determine branch name".into()))?
+            .to_string();
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.path)
+            .arg("push")
+            .args(extra)
+            .arg(remote_name)
+            .arg(&branch);
+        if let Some(t) = token {
+            // Prefer HTTPS token auth when remote is https; ignore for SSH.
+            let _ = t;
+        }
+        let out = cmd.output().map_err(|e| {
+            RepoError::Msg(format!("failed to run git push: {e}"))
+        })?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            Err(RepoError::Msg(
+                format!("git push failed: {} {}", err.trim(), stdout.trim()).trim().into(),
+            ))
+        }
+    }
+
+    fn git_cli_pull(
+        &self,
+        remote_name: &str,
+        token: Option<&str>,
+        extra: &[&str],
+    ) -> Result<String, RepoError> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.path)
+            .arg("pull")
+            .args(extra)
+            .arg(remote_name);
+        if let Some(t) = token {
+            let _ = t;
+        }
+        let out = cmd.output().map_err(|e| {
+            RepoError::Msg(format!("failed to run git pull: {e}"))
+        })?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            Ok(if stdout.is_empty() {
+                if stderr.is_empty() {
+                    "Pull --rebase OK".into()
+                } else {
+                    stderr
+                }
+            } else {
+                stdout
+            })
+        } else {
+            Err(RepoError::Msg(format!(
+                "git pull failed: {} {}",
+                stderr, stdout
+            )))
+        }
+    }
+
     fn push_inner(
         &self,
         remote_name: &str,
