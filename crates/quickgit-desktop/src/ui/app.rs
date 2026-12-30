@@ -449,6 +449,9 @@ pub struct QuickGitApp {
     storage_access_checker: Option<Box<dyn Fn() -> bool + Send>>,
     /// Opens system Settings for all-files access.
     storage_access_requester: Option<Box<dyn Fn() + Send>>,
+    /// Optional Android MediaStore supplement: lists (path, name, is_dir) under a folder
+    /// when plain readdir hides files.
+    device_dir_supplement: Option<Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>>,
     /// In-app device filesystem browser (Android / no-native-dialog platforms).
     device_picker: Option<DevicePicker>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
@@ -467,6 +470,7 @@ impl Default for QuickGitApp {
             clipboard_writer: None,
             storage_access_checker: None,
             storage_access_requester: None,
+            device_dir_supplement: None,
             device_picker: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
@@ -2923,6 +2927,14 @@ impl QuickGitApp {
         self.storage_access_requester = Some(requester);
     }
 
+    /// Platform MediaStore / SAF-style directory listing to find files readdir misses.
+    pub fn set_device_dir_supplement(
+        &mut self,
+        lister: Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>,
+    ) {
+        self.device_dir_supplement = Some(lister);
+    }
+
     fn has_all_files_access(&self) -> bool {
         self.storage_access_checker
             .as_ref()
@@ -2986,7 +2998,21 @@ impl QuickGitApp {
     }
 
     fn open_device_picker_with_hint(&mut self, kind: DevicePickerKind, title: &str, hint: &str) {
-        let cwd = Self::device_storage_root();
+        // Prefer the public Download folder for uploads so files are easier to find.
+        let cwd = match kind {
+            DevicePickerKind::ImportFile | DevicePickerKind::ImportFolder => {
+                Self::device_download_dir().unwrap_or_else(Self::device_storage_root)
+            }
+            DevicePickerKind::OpenRepo => Self::device_storage_root(),
+        };
+        // Without All files access, Android often only exposes folders via readdir.
+        if matches!(
+            kind,
+            DevicePickerKind::ImportFile | DevicePickerKind::ImportFolder
+        ) && !self.has_all_files_access()
+        {
+            self.request_all_files_access();
+        }
         let mut picker = DevicePicker {
             kind,
             title: title.to_string(),
@@ -2997,11 +3023,43 @@ impl QuickGitApp {
             cursor: None,
             error: String::new(),
         };
-        Self::device_picker_load_entries(&mut picker);
+        let extras = self.device_dir_extras(&picker.cwd);
+        Self::device_picker_load_entries(&mut picker, &extras);
         self.device_picker = Some(picker);
     }
 
-    fn device_picker_load_entries(picker: &mut DevicePicker) {
+    /// Public Download folder when it exists on the device.
+    fn device_download_dir() -> Option<PathBuf> {
+        for c in [
+            "/storage/emulated/0/Download",
+            "/sdcard/Download",
+            "/storage/emulated/0/Downloads",
+            "/sdcard/Downloads",
+        ] {
+            let p = PathBuf::from(c);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn device_dir_extras(&self, dir: &Path) -> Vec<(PathBuf, String, bool)> {
+        self.device_dir_supplement
+            .as_ref()
+            .map(|f| f(dir))
+            .unwrap_or_default()
+    }
+
+    fn device_picker_reload(&self, picker: &mut DevicePicker) {
+        let extras = self.device_dir_extras(&picker.cwd);
+        Self::device_picker_load_entries(picker, &extras);
+    }
+
+    fn device_picker_load_entries(
+        picker: &mut DevicePicker,
+        extras: &[(PathBuf, String, bool)],
+    ) {
         picker.entries.clear();
         picker.error.clear();
         let rd = match fs::read_dir(&picker.cwd) {
@@ -3015,25 +3073,63 @@ impl QuickGitApp {
             }
         };
         let mut entries = Vec::new();
+        let mut seen = HashSet::new();
         for ent in rd.flatten() {
             let path = ent.path();
             let name = ent.file_name().to_string_lossy().into_owned();
             // Hidden files can be uploaded. Git metadata never can.
-            if name == ".git" {
+            if name == ".git" || name == "." || name == ".." {
                 continue;
             }
-            let is_dir = path.is_dir();
+            // Prefer DirEntry file_type — more reliable than path.is_dir() on Android
+            // when some metadata paths are restricted.
+            let is_dir = ent
+                .file_type()
+                .map(|ft| ft.is_dir())
+                .unwrap_or_else(|_| path.is_dir());
+            seen.insert(path.clone());
             entries.push(DeviceFmEntry { path, name, is_dir });
         }
-        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
+
+        // MediaStore / platform supplement can surface files that readdir hid.
+        for (path, name, is_dir) in extras {
+            if name == ".git" || name == "." || name == ".." {
+                continue;
+            }
+            if seen.insert(path.clone()) {
+                entries.push(DeviceFmEntry {
+                    path: path.clone(),
+                    name: name.clone(),
+                    is_dir: *is_dir,
+                });
+            }
+        }
+
+        // ImportFile: show files first so they are not buried under many folders.
+        // Other modes: folders first (navigation).
+        let files_first = matches!(picker.kind, DevicePickerKind::ImportFile);
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir, files_first) {
+            (false, true, true) => std::cmp::Ordering::Less,
+            (true, false, true) => std::cmp::Ordering::Greater,
+            (true, false, false) => std::cmp::Ordering::Less,
+            (false, true, false) => std::cmp::Ordering::Greater,
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         });
         picker.entries = entries;
+
+        let file_count = picker.entries.iter().filter(|e| !e.is_dir).count();
+        if file_count == 0
+            && matches!(picker.kind, DevicePickerKind::ImportFile)
+            && picker.error.is_empty()
+        {
+            picker.error = format!(
+                "No files visible in {}. Grant All files access (button above), then tap Refresh. Android hides shared-storage files from apps without that permission.",
+                picker.cwd.display()
+            );
+        }
     }
 
-    fn device_picker_go_up(picker: &mut DevicePicker) {
+    fn device_picker_go_up(&self, picker: &mut DevicePicker) {
         if let Some(parent) = picker.cwd.parent() {
             if parent.as_os_str().is_empty() {
                 return;
@@ -3041,16 +3137,16 @@ impl QuickGitApp {
             picker.cwd = parent.to_path_buf();
             picker.selected.clear();
             picker.cursor = None;
-            Self::device_picker_load_entries(picker);
+            self.device_picker_reload(picker);
         }
     }
 
-    fn device_picker_enter(picker: &mut DevicePicker, path: PathBuf) {
+    fn device_picker_enter(&self, picker: &mut DevicePicker, path: PathBuf) {
         if path.is_dir() {
             picker.cwd = path;
             picker.selected.clear();
             picker.cursor = None;
-            Self::device_picker_load_entries(picker);
+            self.device_picker_reload(picker);
         }
     }
 
@@ -3226,7 +3322,7 @@ impl QuickGitApp {
 
                                 ui.label(
                                     egui::RichText::new(
-                                        "Check files and folders. Scroll to see files. Tap a folder name to open it.",
+                                        "Files are listed first when uploading. Check items to multi-select, then Upload. Tap Open on a folder to browse into it. Scroll if the list is long.",
                                     )
                                     .size(12.0)
                                     .color(pal.muted),
@@ -3499,19 +3595,27 @@ impl QuickGitApp {
                 picker.cwd = root;
                 picker.selected.clear();
                 picker.cursor = None;
-                Self::device_picker_load_entries(picker);
+            }
+            if let Some(picker) = self.device_picker.as_mut() {
+                self.device_picker_reload(picker);
+            }
+        }
+        if go_up {
+            if let Some(picker) = self.device_picker.as_mut() {
+                self.device_picker_go_up(picker);
+            }
+        }
+        if refresh {
+            if let Some(picker) = self.device_picker.as_mut() {
+                self.device_picker_reload(picker);
+            }
+        }
+        if let Some(path) = enter {
+            if let Some(picker) = self.device_picker.as_mut() {
+                self.device_picker_enter(picker, path);
             }
         }
         if let Some(picker) = self.device_picker.as_mut() {
-            if go_up {
-                Self::device_picker_go_up(picker);
-            }
-            if refresh {
-                Self::device_picker_load_entries(picker);
-            }
-            if let Some(path) = enter {
-                Self::device_picker_enter(picker, path);
-            }
             if select_all {
                 for ent in &picker.entries {
                     picker.selected.insert(ent.path.clone());

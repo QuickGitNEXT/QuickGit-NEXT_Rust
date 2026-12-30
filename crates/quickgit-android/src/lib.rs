@@ -59,6 +59,14 @@ fn android_main(app: android_activity::AndroidApp) {
                     tracing::warn!("requesting all-files access failed: {e}");
                 }
             }));
+            // MediaStore can list files that plain readdir hides without all-files access.
+            let list_app = insets_app.clone();
+            inner.set_device_dir_supplement(Box::new(move |dir: &std::path::Path| {
+                media_store_list_dir(&list_app, dir).unwrap_or_else(|e| {
+                    tracing::debug!("MediaStore list failed: {e}");
+                    Vec::new()
+                })
+            }));
             Ok(Box::new(AndroidShell {
                 android: insets_app,
                 inner,
@@ -297,6 +305,156 @@ fn clipboard_text(app: &android_activity::AndroidApp) -> jni::errors::Result<Opt
     });
 
     // A pending Java exception would abort the next JNI call.
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
+}
+
+/// List immediate children of `dir` via MediaStore (surfaces files readdir may hide).
+#[cfg(all(target_os = "android", feature = "android"))]
+fn media_store_list_dir(
+    app: &android_activity::AndroidApp,
+    dir: &std::path::Path,
+) -> jni::errors::Result<Vec<(std::path::PathBuf, String, bool)>> {
+    use jni::objects::{JObject, JString, JValue};
+    use std::path::PathBuf;
+
+    let dir_str = dir.to_string_lossy();
+    // Normalize without trailing slash for LIKE prefix matching.
+    let base = dir_str.trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(32, |env| -> jni::errors::Result<Vec<(PathBuf, String, bool)>> {
+        let resolver = env
+            .call_method(
+                &activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+
+        // MediaStore.Files.getContentUri("external")
+        let files_class = env.find_class("android/provider/MediaStore$Files")?;
+        let volume = env.new_string("external")?;
+        let uri = env
+            .call_static_method(
+                files_class,
+                "getContentUri",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&volume)],
+            )?
+            .l()?;
+
+        // _data, _display_name, media_type
+        let col_data = env.new_string("_data")?;
+        let col_name = env.new_string("_display_name")?;
+        let col_type = env.new_string("media_type")?;
+        let projection = env.new_object_array(3, "java/lang/String", &col_data)?;
+        env.set_object_array_element(&projection, 0, &col_data)?;
+        env.set_object_array_element(&projection, 1, &col_name)?;
+        env.set_object_array_element(&projection, 2, &col_type)?;
+
+        // Direct children only: _data LIKE 'base/%' AND _data NOT LIKE 'base/%/%'
+        let like = format!("{base}/%");
+        let not_like = format!("{base}/%/%");
+        let selection = env.new_string("_data LIKE ? AND _data NOT LIKE ?")?;
+        let arg0 = env.new_string(&like)?;
+        let arg1 = env.new_string(&not_like)?;
+        let args = env.new_object_array(2, "java/lang/String", &arg0)?;
+        env.set_object_array_element(&args, 0, &arg0)?;
+        env.set_object_array_element(&args, 1, &arg1)?;
+
+        let cursor = env
+            .call_method(
+                &resolver,
+                "query",
+                "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+                &[
+                    JValue::Object(&uri),
+                    JValue::Object(&JObject::from(projection)),
+                    JValue::Object(&selection),
+                    JValue::Object(&JObject::from(args)),
+                    JValue::Object(&JObject::null()),
+                ],
+            )?
+            .l()?;
+
+        if cursor.is_null() {
+            return Ok(Vec::new());
+        }
+
+        let mut out = Vec::new();
+        loop {
+            let moved = env
+                .call_method(&cursor, "moveToNext", "()Z", &[])?
+                .z()?;
+            if !moved {
+                break;
+            }
+            let data_idx = env
+                .call_method(
+                    &cursor,
+                    "getColumnIndex",
+                    "(Ljava/lang/String;)I",
+                    &[JValue::Object(&col_data)],
+                )?
+                .i()?;
+            let name_idx = env
+                .call_method(
+                    &cursor,
+                    "getColumnIndex",
+                    "(Ljava/lang/String;)I",
+                    &[JValue::Object(&col_name)],
+                )?
+                .i()?;
+            if data_idx < 0 {
+                continue;
+            }
+            let data_j = env
+                .call_method(&cursor, "getString", "(I)Ljava/lang/String;", &[JValue::Int(data_idx)])?
+                .l()?;
+            if data_j.is_null() {
+                continue;
+            }
+            let data: String = env.get_string(&JString::from(data_j))?.into();
+            let path = PathBuf::from(&data);
+            let name = if name_idx >= 0 {
+                let nj = env
+                    .call_method(
+                        &cursor,
+                        "getString",
+                        "(I)Ljava/lang/String;",
+                        &[JValue::Int(name_idx)],
+                    )?
+                    .l()?;
+                if nj.is_null() {
+                    path.file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| data.clone())
+                } else {
+                    env.get_string(&JString::from(nj))?.into()
+                }
+            } else {
+                path.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| data.clone())
+            };
+            // media_type 0 / missing often means non-media file; directories rarely appear.
+            let is_dir = path.is_dir();
+            out.push((path, name, is_dir));
+        }
+        let _ = env.call_method(&cursor, "close", "()V", &[]);
+        Ok(out)
+    });
+
     if result.is_err() {
         env.exception_clear()?;
     }
