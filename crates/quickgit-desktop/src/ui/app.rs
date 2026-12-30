@@ -199,6 +199,8 @@ struct GitNetJob {
 
 /// Returns the clipboard's text, or `None` if it holds none.
 pub type ClipboardReader = Box<dyn Fn() -> Option<String>>;
+/// Writes text to the system clipboard (Android NativeActivity has no egui backend).
+pub type ClipboardWriter = Box<dyn Fn(&str)>;
 
 pub struct QuickGitApp {
     /// Git LFS work running on a worker thread; at most one at a time.
@@ -365,6 +367,8 @@ pub struct QuickGitApp {
     /// Reads the system clipboard where egui cannot (Android). `None` elsewhere,
     /// which also hides the Paste buttons.
     clipboard: Option<ClipboardReader>,
+    /// Writes to the system clipboard on Android so Copy/selection reach Gboard.
+    clipboard_writer: Option<ClipboardWriter>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
     nav_history: Vec<Panel>,
     /// Panel shown at the end of the previous frame.
@@ -378,6 +382,7 @@ impl Default for QuickGitApp {
             prefs,
             phone: false,
             clipboard: None,
+            clipboard_writer: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
             panel: Panel::Home,
@@ -2576,6 +2581,25 @@ impl QuickGitApp {
         self.clipboard = Some(reader);
     }
 
+    /// Let the platform shell receive text the UI wants to copy.
+    pub fn set_clipboard_writer(&mut self, writer: ClipboardWriter) {
+        self.clipboard_writer = Some(writer);
+    }
+
+    /// Push egui's `copied_text` to the system clipboard (Android).
+    ///
+    /// Call after the UI has been built for the frame so selection Copy /
+    /// `ctx.copy_text` have filled the output.
+    pub fn flush_clipboard_copy(&self, ctx: &egui::Context) {
+        let Some(ref write) = self.clipboard_writer else {
+            return;
+        };
+        let text = ctx.output(|o| o.copied_text.clone());
+        if !text.is_empty() {
+            write(&text);
+        }
+    }
+
     /// A button that replaces `target` with the clipboard text. Takes single
     /// fields rather than `&self` so it can sit beside borrows of other fields.
     fn paste_button(
@@ -2735,27 +2759,30 @@ impl eframe::App for QuickGitApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        // Android NativeActivity has no IME paste path: the soft-keyboard Paste
-        // key often delivers an empty Paste event (or Ctrl/Cmd+V with no payload).
-        // When we have a platform clipboard reader, replace empty pastes with the
-        // real clipboard text so the focused TextEdit gets content.
+        // Android NativeActivity has no InputConnection: Gboard paste often
+        // arrives as an empty Paste event, Ctrl/Cmd+V with no payload, or not
+        // at all as a key. Fill from the system clipboard so the focused
+        // TextEdit receives real text without an in-app Paste button.
         if let Some(ref read) = self.clipboard {
             let needs_fill = ctx.input(|i| {
-                i.events
+                let paste_event = i
+                    .events
                     .iter()
-                    .any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
+                    .any(|e| matches!(e, egui::Event::Paste(_)));
+                paste_event
                     || (i.modifiers.command && i.key_pressed(egui::Key::V))
                     || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
+                    || (i.modifiers.shift && i.key_pressed(egui::Key::Insert))
             });
             if needs_fill {
                 if let Some(text) = read()
-                    .map(|t| t.trim().to_string())
+                    .map(|t| t.to_string())
                     .filter(|t| !t.is_empty())
                 {
                     ctx.input_mut(|i| {
+                        // Drop empty Paste events; keep non-empty ones.
                         i.events
                             .retain(|e| !matches!(e, egui::Event::Paste(s) if s.is_empty()));
-                        // Avoid double-insert if a non-empty Paste is already present.
                         let has_payload = i
                             .events
                             .iter()
@@ -2768,6 +2795,10 @@ impl eframe::App for QuickGitApp {
             }
         }
 
+        // Mirror egui's copy buffer to the system clipboard (Android has none).
+        // Must run after widgets so Output.copied_text is filled this frame —
+        // handled at end of update via drain_copied_text().
+
         let dark = self.prefs.dark;
         let chromebook = self.prefs.chromebook_mode;
         let wanted = (self.prefs.color_style.clone(), dark, chromebook);
@@ -2777,18 +2808,15 @@ impl eframe::App for QuickGitApp {
             // Chromebook mode draws its own title bar.
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!chromebook));
             if self.phone {
-                // Finger-sized controls; longer press delay makes text-cursor
-                // placement (tap to move caret) more reliable than a short
-                // accidental drag.
+                // Finger-sized controls. Tap places the caret; drag selects
+                // text so Copy can send the selection to the system clipboard.
                 ctx.style_mut(|style| {
                     style.spacing.interact_size.y = 40.0;
                     style.spacing.button_padding = egui::vec2(12.0, 10.0);
                     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
                     style.spacing.icon_width = 22.0;
-                    style.interaction.interact_radius = 8.0;
-                    // Let a brief hold count as a click so the caret moves to
-                    // the tap point instead of starting a selection drag.
-                    style.interaction.tooltip_delay = 0.6;
+                    style.interaction.interact_radius = 10.0;
+                    style.interaction.tooltip_delay = 0.5;
                 });
             }
             self.theme_applied = Some(wanted);

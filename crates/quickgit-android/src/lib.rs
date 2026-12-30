@@ -43,6 +43,12 @@ fn android_main(app: android_activity::AndroidApp) {
                     None
                 })
             }));
+            let clipboard_write_app = insets_app.clone();
+            inner.set_clipboard_writer(Box::new(move |text: &str| {
+                if let Err(e) = clipboard_set_text(&clipboard_write_app, text) {
+                    tracing::warn!("writing the clipboard failed: {e}");
+                }
+            }));
             Ok(Box::new(AndroidShell {
                 android: insets_app,
                 inner,
@@ -84,6 +90,8 @@ impl eframe::App for AndroidShell {
             leave_app(&self.android);
         }
         self.inner.update(ctx, frame);
+        // After widgets run: selection Copy / ctx.copy_text → system clipboard.
+        self.inner.flush_clipboard_copy(ctx);
 
         // winit ignores Android's content-rect changes, and egui only redraws on
         // events, so the layout stayed short after the keyboard closed. Poll while
@@ -163,6 +171,55 @@ pub fn pad_system_bars(ctx: &egui::Context, inset: egui::Margin) {
                 .show(ctx, |_| {});
         }
     }
+}
+
+/// Write plain text to the primary clip via `ClipboardManager`.
+///
+/// NativeActivity has no egui/arboard clipboard backend, so Copy from a
+/// TextEdit selection would otherwise stay inside egui only.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn clipboard_set_text(app: &android_activity::AndroidApp, text: &str) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(12, |env| -> jni::errors::Result<()> {
+        let name = env.new_string("clipboard")?;
+        let manager = env
+            .call_method(
+                &activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        let label = env.new_string("QuickGitNext")?;
+        let body = env.new_string(text)?;
+        // ClipData.newPlainText(CharSequence, CharSequence)
+        let clip_class = env.find_class("android/content/ClipData")?;
+        let clip = env
+            .call_static_method(
+                clip_class,
+                "newPlainText",
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+                &[JValue::Object(&label), JValue::Object(&body)],
+            )?
+            .l()?;
+        env.call_method(
+            &manager,
+            "setPrimaryClip",
+            "(Landroid/content/ClipData;)V",
+            &[JValue::Object(&clip)],
+        )?;
+        Ok(())
+    });
+
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
 }
 
 /// The primary clip as plain text, via `ClipboardManager`.
