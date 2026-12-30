@@ -3076,11 +3076,7 @@ impl QuickGitApp {
             DevicePickerKind::ImportFile => {
                 // Multi-select on device only: copy into the current repo folder.
                 // Same basename replaces existing files/folders automatically.
-                let mut items: Vec<PathBuf> = picker
-                    .selected
-                    .iter()
-                    .cloned()
-                    .collect();
+                let mut items: Vec<PathBuf> = picker.selected.iter().cloned().collect();
                 if items.is_empty() {
                     if let Some(c) = picker.cursor.clone() {
                         items.push(c);
@@ -3649,7 +3645,6 @@ impl QuickGitApp {
             self.device_picker_confirm();
         }
     }
-
 
     pub fn flush_clipboard_copy(&self, ctx: &egui::Context) {
         let Some(ref write) = self.clipboard_writer else {
@@ -5601,7 +5596,6 @@ impl QuickGitApp {
                 ui.add_space(18.0);
                 ui.separator();
                 ui.add_space(12.0);
-
             });
             return;
         }
@@ -6065,7 +6059,6 @@ impl QuickGitApp {
         }
         ui.add_space(8.0);
     }
-
 
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
         if self.prefs.chromebook_mode {
