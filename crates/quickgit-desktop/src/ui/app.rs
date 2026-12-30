@@ -1,6 +1,7 @@
 //! QuickGitNext graphical application — main windows and feature panels.
 
 use super::app_version;
+use crate::features::upload::copy_merge;
 use crate::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,
     StashService, StatusService, TagService,
@@ -2077,20 +2078,7 @@ impl QuickGitApp {
             return;
         };
         if let Some(src) = native_dialogs::pick_file("Import local file into this folder") {
-            let name = src
-                .file_name()
-                .map(|s| s.to_os_string())
-                .unwrap_or_else(|| "imported".into());
-            let dest = dest_dir.join(name);
-            match fs::copy(&src, &dest) {
-                Ok(_) => {
-                    self.status_msg = format!("Imported {}", dest.display());
-                    self.error_msg.clear();
-                    self.refresh_fm();
-                    self.refresh_after_worktree_change();
-                }
-                Err(e) => self.error_msg = e.to_string(),
-            }
+            self.upload_into(&dest_dir, &[src]);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
@@ -2105,20 +2093,7 @@ impl QuickGitApp {
             return;
         };
         if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder") {
-            let name = src
-                .file_name()
-                .map(|s| s.to_os_string())
-                .unwrap_or_else(|| "imported".into());
-            let dest = dest_dir.join(name);
-            match copy_dir_recursive(&src, &dest) {
-                Ok(()) => {
-                    self.status_msg = format!("Imported folder {}", dest.display());
-                    self.error_msg.clear();
-                    self.refresh_fm();
-                    self.refresh_after_worktree_change();
-                }
-                Err(e) => self.error_msg = e,
-            }
+            self.upload_into(&dest_dir, &[src]);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
@@ -2193,27 +2168,6 @@ fn repo_name_from_url(url: &str) -> Option<String> {
     } else {
         Some(name.to_string())
     }
-}
-
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    if !src.is_dir() {
-        return Err(format!("source is not a directory: {}", src.display()));
-    }
-    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 impl QuickGitApp {
@@ -2862,7 +2816,8 @@ impl QuickGitApp {
         for ent in rd.flatten() {
             let path = ent.path();
             let name = ent.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            // Hidden files can be uploaded. Git metadata never can.
+            if name == ".git" {
                 continue;
             }
             let is_dir = path.is_dir();
@@ -2931,48 +2886,7 @@ impl QuickGitApp {
                 let Some(dest_dir) = self.fm_abs() else {
                     return;
                 };
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for src in items {
-                    let name = src
-                        .file_name()
-                        .map(|s| s.to_os_string())
-                        .unwrap_or_else(|| "imported".into());
-                    let dest = dest_dir.join(&name);
-                    let result = if src.is_dir() {
-                        // Replace existing directory of the same name.
-                        if dest.exists() {
-                            let _ = fs::remove_dir_all(&dest);
-                        }
-                        copy_dir_recursive(&src, &dest)
-                    } else if src.is_file() {
-                        if let Some(parent) = dest.parent() {
-                            let _ = fs::create_dir_all(parent);
-                        }
-                        fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string())
-                    } else {
-                        Err(format!("not a file or folder: {}", src.display()))
-                    };
-                    match result {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", src.display())),
-                    }
-                }
-                self.status_msg = format!(
-                    "Uploaded {ok} item(s) into {} (same names overwritten).",
-                    if self.fm_rel.as_os_str().is_empty() {
-                        "/".into()
-                    } else {
-                        format!("/{}", self.fm_rel.display())
-                    }
-                );
-                if errors.is_empty() {
-                    self.error_msg.clear();
-                } else {
-                    self.error_msg = errors.join("; ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
+                self.upload_into(&dest_dir, &items);
             }
             DevicePickerKind::ImportFolder => {
                 let folders: Vec<PathBuf> = if !picker.selected.is_empty() {
@@ -2991,32 +2905,37 @@ impl QuickGitApp {
                 let Some(dest_dir) = self.fm_abs() else {
                     return;
                 };
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for src in folders {
-                    let name = src
-                        .file_name()
-                        .map(|s| s.to_os_string())
-                        .unwrap_or_else(|| "imported".into());
-                    let dest = dest_dir.join(name);
-                    if dest.exists() {
-                        let _ = fs::remove_dir_all(&dest);
-                    }
-                    match copy_dir_recursive(&src, &dest) {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", src.display())),
-                    }
-                }
-                self.status_msg = format!("Imported {ok} folder(s).");
-                if errors.is_empty() {
-                    self.error_msg.clear();
-                } else {
-                    self.error_msg = errors.join("; ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
+                self.upload_into(&dest_dir, &folders);
             }
         }
+    }
+
+    /// Merge `sources` into `dest_dir`, then stage every file that was written.
+    fn upload_into(&mut self, dest_dir: &Path, sources: &[PathBuf]) {
+        let mut written = Vec::new();
+        let mut errors = Vec::new();
+        for src in sources {
+            let dest = dest_dir.join(src.file_name().unwrap_or("imported".as_ref()));
+            match copy_merge(src, &dest) {
+                Ok(upload) => {
+                    written.extend(upload.written);
+                    errors.extend(upload.failed);
+                }
+                Err(e) => errors.push(format!("{}: {e}", src.display())),
+            }
+        }
+        let mut msg = format!("Uploaded {} file(s).", written.len());
+        if let Some(repo) = self.repo.as_ref() {
+            match CommitService::stage_uploaded(repo, &written) {
+                Ok(0) => msg.push_str(" Staged."),
+                Ok(n) => msg.push_str(&format!(" Staged all but {n} ignored by .gitignore.")),
+                Err(e) => errors.push(format!("staging: {e}")),
+            }
+        }
+        self.status_msg = msg;
+        self.error_msg = errors.join("; ");
+        self.refresh_fm();
+        self.refresh_after_worktree_change();
     }
 
     /// Draw the full-screen device file manager overlay when open.

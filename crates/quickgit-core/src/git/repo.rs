@@ -405,6 +405,32 @@ impl OpenRepo {
         Ok(())
     }
 
+    /// Stage files that were just copied into the work tree.
+    ///
+    /// Ignored files that Git does not already track stay unstaged, so that
+    /// uploading hidden files cannot silently commit something like `.env`.
+    /// Returns how many were left out for that reason.
+    pub fn stage_uploaded(&self, files: &[std::path::PathBuf]) -> Result<usize, RepoError> {
+        let repo = self.repo()?;
+        let mut index = repo.index()?;
+        // The last commit counts as tracked too: a staged deletion has already
+        // left the index, and re-uploading that file must bring it back.
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let mut ignored = 0;
+        for file in files {
+            let rel = file.strip_prefix(&self.path).unwrap_or(file);
+            let tracked = index.get_path(rel, 0).is_some()
+                || head.as_ref().is_some_and(|t| t.get_path(rel).is_ok());
+            if !tracked && repo.is_path_ignored(rel)? {
+                ignored += 1;
+                continue;
+            }
+            index.add_path(rel)?;
+        }
+        index.write()?;
+        Ok(ignored)
+    }
+
     pub fn unstage_paths(&self, paths: &[&str]) -> Result<(), RepoError> {
         let repo = self.repo()?;
         match repo.revparse_single("HEAD") {
