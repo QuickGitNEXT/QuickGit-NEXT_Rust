@@ -58,6 +58,15 @@ name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
 
+# Public Download folder access on older Android (API ≤28).
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
+max_sdk_version = 28
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+max_sdk_version = 32
+
 # Stable signing key (checked into the repo) so sideloaded APKs update
 # in place without uninstalling. Not for Play Store distribution.
 [package.metadata.android.signing.release]

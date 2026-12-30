@@ -80,7 +80,18 @@ jobs:
           cargo install cargo-generate-rpm --locked || cargo install cargo-generate-rpm
 
       - name: Build release binary
-        run: cargo build -p quickgit-desktop --release --target x86_64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          awk -v ver="$VER" '
+            /^\[workspace\.package\]/ { inpkg=1 }
+            /^\[/ && $0 !~ /^\[workspace\.package\]/ { inpkg=0 }
+            inpkg && /^version = / { print "version = \"" ver "\""; next }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+          grep -n 'version' Cargo.toml | head -5
+          export QUICKGIT_RELEASE_VERSION="${VER}"
+          cargo build -p quickgit-desktop --release --target x86_64-unknown-linux-gnu
 
       - name: Stage dist directory
         run: |
@@ -283,7 +294,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build -p quickgit-desktop --release --target x86_64-pc-windows-msvc
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          awk -v ver="$VER" '
+            /^\[workspace\.package\]/ { inpkg=1 }
+            /^\[/ && $0 !~ /^\[workspace\.package\]/ { inpkg=0 }
+            inpkg && /^version = / { print "version = \"" ver "\""; next }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+          grep -n 'version' Cargo.toml | head -5
+          export QUICKGIT_RELEASE_VERSION="${VER}"
+          cargo build -p quickgit-desktop --release --target x86_64-pc-windows-msvc
 
       - name: Package zip
         shell: bash

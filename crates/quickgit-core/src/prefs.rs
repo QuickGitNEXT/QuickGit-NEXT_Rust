@@ -105,7 +105,35 @@ impl Prefs {
     /// Platform Downloads folder / QuickGitNext (created on demand).
     /// Windows: %USERPROFILE%\Downloads\QuickGitNext
     /// Linux:   ~/Downloads/QuickGitNext
+    /// Android: public Download/QuickGitNext when writable, else app files.
     pub fn downloads_dir() -> PathBuf {
+        #[cfg(target_os = "android")]
+        {
+            // Prefer the shared public Downloads directory so files show up in
+            // the system Files / Downloads app.
+            for base in [
+                PathBuf::from("/storage/emulated/0/Download"),
+                PathBuf::from("/sdcard/Download"),
+                PathBuf::from("/storage/emulated/0/Downloads"),
+            ] {
+                let dir = base.join("QuickGitNext");
+                if fs::create_dir_all(&dir).is_ok() {
+                    // Confirm we can actually write (scoped storage may block).
+                    let probe = dir.join(".quickgit_write_probe");
+                    if fs::write(&probe, b"ok").is_ok() {
+                        let _ = fs::remove_file(&probe);
+                        return dir;
+                    }
+                }
+            }
+            // Fallback: app-specific external files (still under Downloads-like path).
+            if let Some(home) = dirs::home_dir() {
+                let dir = home.join("Download").join("QuickGitNext");
+                let _ = fs::create_dir_all(&dir);
+                return dir;
+            }
+        }
+
         let base = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));

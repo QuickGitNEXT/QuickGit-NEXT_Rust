@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use super::app_version;
 use std::time::{Duration, Instant};
 
 /// Native file dialogs — unavailable on Android (rfd has no backend there).
@@ -3217,12 +3218,51 @@ impl eframe::App for QuickGitApp {
                     )),
             )
             .show(ctx, |ui| {
-                // Kotlin Chromebook: Git + History chips on the right for repo pages.
+                // Top bar: when watching a live workflow, back + name on the left
+                // and History on the right (same row). Otherwise Git + History chips.
                 if self.prefs.chromebook_mode
                     && self.repo.is_some()
                     && Self::is_repo_panel(self.panel)
                 {
+                    let watching = self.panel == Panel::Actions && self.watched_run_id.is_some();
                     ui.horizontal(|ui| {
+                        if watching {
+                            let pal = crate::ui::theme::current();
+                            let title = self
+                                .watched_run
+                                .as_ref()
+                                .and_then(|r| {
+                                    r.name
+                                        .as_deref()
+                                        .or(r.display_title.as_deref())
+                                        .map(|s| s.to_string())
+                                })
+                                .unwrap_or_else(|| "Workflow run".into());
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Back,
+                                32.0,
+                                "Back",
+                                false,
+                                true,
+                                pal.accent,
+                            )
+                            .clicked()
+                            {
+                                self.watched_run_id = None;
+                                self.watched_run = None;
+                                self.watched_jobs.clear();
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title)
+                                        .size(if self.phone { 14.0 } else { 15.0 })
+                                        .strong()
+                                        .color(pal.text),
+                                )
+                                .truncate(),
+                            );
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if Self::phone_outline_action(
                                 ui,
@@ -3234,13 +3274,14 @@ impl eframe::App for QuickGitApp {
                             {
                                 self.panel = Panel::History;
                             }
-                            if Self::phone_primary_action(
-                                ui,
-                                self.phone,
-                                crate::ui::chrome_icons::ChromeIcon::Commit,
-                                "Git",
-                            )
-                            .clicked()
+                            if !watching
+                                && Self::phone_primary_action(
+                                    ui,
+                                    self.phone,
+                                    crate::ui::chrome_icons::ChromeIcon::Commit,
+                                    "Git",
+                                )
+                                .clicked()
                             {
                                 self.git_actions_step = Some("root".into());
                             }
@@ -6522,13 +6563,7 @@ impl QuickGitApp {
 
         if self.prefs.chromebook_mode {
             Self::chrome_dialog(ui, "Clone repository", 520.0, |ui| {
-                ui.label(
-                    egui::RichText::new("Clone a repository")
-                        .size(16.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.add_space(14.0);
+                // Title is already shown by chrome_dialog — do not repeat it here.
                 ui.label(
                     egui::RichText::new("Repository URL")
                         .size(12.0)
@@ -6799,7 +6834,7 @@ impl QuickGitApp {
                         .color(pal.text),
                 );
                 ui.label(
-                    egui::RichText::new(format!("Current version: {}", env!("CARGO_PKG_VERSION")))
+                    egui::RichText::new(format!("Current version: {}", app_version()))
                         .size(13.0)
                         .color(pal.text),
                 );
@@ -6998,7 +7033,7 @@ impl QuickGitApp {
         ui.label("Application activity: App → App log (downloadable).");
         ui.add_space(12.0);
         ui.label(format!("Config: {}", Prefs::path().display()));
-        ui.label(format!("Version: {}", env!("CARGO_PKG_VERSION")));
+        ui.label(format!("Version: {}", app_version()));
         ui.label("QuickGitNext — graphical rewrite foundation of QuickGit-NEXT.");
     }
 
@@ -8105,35 +8140,38 @@ impl QuickGitApp {
         let event = run.event.clone().unwrap_or_else(|| "—".into());
         let finished = status == "completed";
 
-        // Header: back + title on first row; actions wrap below on phone.
-        ui.horizontal(|ui| {
-            if crate::ui::chrome_icons::chrome_icon_button(
-                ui,
-                crate::ui::chrome_icons::ChromeIcon::Back,
-                32.0,
-                "Back",
-                false,
-                true,
-                pal.accent,
-            )
-            .clicked()
-            {
-                self.watched_run_id = None;
-                self.watched_run = None;
-                self.watched_jobs.clear();
-                return;
-            }
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(title)
-                        .size(if self.phone { 15.0 } else { 16.0 })
-                        .strong()
-                        .color(pal.text),
+        // On Chromebook/phone the back arrow + workflow name live on the top bar
+        // next to History; only repeat them here on desktop / non-chrome layouts.
+        if !(self.prefs.chromebook_mode && self.phone) {
+            ui.horizontal(|ui| {
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Back,
+                    32.0,
+                    "Back",
+                    false,
+                    true,
+                    pal.accent,
                 )
-                .wrap(),
-            );
-        });
-        ui.add_space(6.0);
+                .clicked()
+                {
+                    self.watched_run_id = None;
+                    self.watched_run = None;
+                    self.watched_jobs.clear();
+                    return;
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .size(16.0)
+                            .strong()
+                            .color(pal.text),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(6.0);
+        }
         ui.horizontal_wrapped(|ui| {
             if Self::phone_outline_action(
                 ui,
