@@ -454,8 +454,10 @@ pub struct QuickGitApp {
     #[allow(clippy::type_complexity)]
     device_dir_supplement: Option<Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>>,
     /// Platform opens a URL in an in-app browser (Chrome Custom Tabs on Android).
+    #[allow(clippy::type_complexity)]
     url_opener: Option<Box<dyn Fn(&str) + Send>>,
     /// Platform saves bytes to the public Downloads folder (MediaStore on Android).
+    #[allow(clippy::type_complexity)]
     download_saver: Option<Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>>,
     /// In-app device filesystem browser (Android / no-native-dialog platforms).
     device_picker: Option<DevicePicker>,
@@ -3040,6 +3042,7 @@ impl QuickGitApp {
     }
 
     /// Save a file into the public Downloads folder (MediaStore on Android).
+    #[allow(clippy::type_complexity)]
     pub fn set_download_saver(
         &mut self,
         saver: Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>,
