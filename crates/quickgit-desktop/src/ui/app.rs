@@ -197,6 +197,14 @@ struct RepoSession {
     watched_run_id: Option<u64>,
     watched_run: Option<GitHubWorkflowRun>,
     watched_jobs: Vec<GitHubJob>,
+    /// In-app job log viewer (Kotlin JobLogContent parity).
+    job_log_id: Option<u64>,
+    job_log_name: String,
+    job_log_status: String,
+    job_log_text: Option<String>,
+    job_log_loading: bool,
+    job_log_watching: bool,
+    job_log_last_fetch: Option<Instant>,
     workflow_inputs: Vec<(String, String)>,
     status_loaded: bool,
     branches_loaded: bool,
@@ -576,6 +584,13 @@ impl Default for QuickGitApp {
             watched_run: None,
             watch_last_poll: None,
             watched_jobs: Vec::new(),
+            job_log_id: None,
+            job_log_name: String::new(),
+            job_log_status: String::new(),
+            job_log_text: None,
+            job_log_loading: false,
+            job_log_watching: false,
+            job_log_last_fetch: None,
             bg_rx: None,
             bg_watch_busy: false,
             workflow_inputs: Vec::new(),
@@ -1493,6 +1508,111 @@ impl QuickGitApp {
                 self.status_msg = format!("Loaded {} workflow run(s).", self.actions.len());
             }
             Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    fn close_job_log(&mut self) {
+        self.job_log_id = None;
+        self.job_log_name.clear();
+        self.job_log_status.clear();
+        self.job_log_text = None;
+        self.job_log_loading = false;
+        self.job_log_watching = false;
+        self.job_log_last_fetch = None;
+    }
+
+    /// Open the in-app job log viewer and fetch logs (Kotlin getJobLog parity).
+    fn open_job_log(&mut self, job_id: u64, job_name: &str, job_status: Option<&str>) {
+        self.job_log_id = Some(job_id);
+        self.job_log_name = job_name.to_string();
+        self.job_log_status = job_status.unwrap_or("").to_string();
+        self.job_log_text = None;
+        let live = matches!(
+            job_status.map(|s| s.to_lowercase()).as_deref(),
+            Some("in_progress" | "queued" | "waiting" | "requested" | "pending")
+        );
+        self.job_log_watching = live;
+        self.refresh_job_log();
+    }
+
+    fn refresh_job_log(&mut self) {
+        let Some(job_id) = self.job_log_id else {
+            return;
+        };
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            self.job_log_loading = false;
+            return;
+        };
+        self.job_log_loading = true;
+        self.job_log_last_fetch = Some(Instant::now());
+        match client.get_job_logs(&o, &n, job_id) {
+            Ok(Some(text)) => {
+                self.job_log_text = Some(text);
+                self.job_log_loading = false;
+                // Stop live watching once we have text and the job is finished.
+                if !self.job_log_watching {
+                    // keep
+                }
+            }
+            Ok(None) => {
+                // Not ready yet — keep empty; live watch will retry.
+                self.job_log_text = None;
+                self.job_log_loading = false;
+                self.status_msg =
+                    "Waiting for log output… GitHub only publishes logs after the runner starts writing them."
+                        .into();
+            }
+            Err(e) => {
+                self.job_log_loading = false;
+                self.error_msg = format!("Job log: {e}");
+            }
+        }
+    }
+
+    /// Save the current job log under Downloads/QuickGitNEXT (or a save dialog on desktop).
+    fn save_job_log(&mut self) {
+        let Some(text) = self.job_log_text.clone() else {
+            self.error_msg = "No log text to save yet.".into();
+            return;
+        };
+        let safe_name: String = self
+            .job_log_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let file_name = format!(
+            "job-log-{}-{}.txt",
+            self.job_log_id.unwrap_or(0),
+            if safe_name.is_empty() { "job" } else { &safe_name }
+        );
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+            if let Some(path) = native_dialogs::save_file("Save job log", &dir) {
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => self.set_status(format!("Saved log to {}", path.display())),
+                    Err(e) => self.error_msg = format!("Could not save log: {e}"),
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let base = PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT");
+            if let Err(e) = std::fs::create_dir_all(&base) {
+                self.error_msg = format!("Could not create Downloads/QuickGitNEXT: {e}");
+                return;
+            }
+            let path = base.join(&file_name);
+            match std::fs::write(&path, text.as_bytes()) {
+                Ok(()) => self.set_status(format!("Saved log to {}", path.display())),
+                Err(e) => self.error_msg = format!("Could not save log: {e}"),
+            }
         }
     }
 
@@ -3499,6 +3619,10 @@ impl QuickGitApp {
             self.show_run_workflow = false;
             return true;
         }
+        if self.panel == Panel::Actions && self.job_log_id.is_some() {
+            self.close_job_log();
+            return true;
+        }
 
         if self.close_sub_view() {
             return true;
@@ -3524,10 +3648,14 @@ impl QuickGitApp {
     /// Close the innermost drill-down view of the current panel, if one is open.
     fn close_sub_view(&mut self) -> bool {
         match self.panel {
+            Panel::Actions if self.job_log_id.is_some() => {
+                self.close_job_log();
+            }
             Panel::Actions if self.watched_run.is_some() || self.watched_run_id.is_some() => {
                 self.watched_run_id = None;
                 self.watched_run = None;
                 self.watched_jobs.clear();
+                self.close_job_log();
             }
             Panel::Releases if self.release_detail_id.is_some() => {
                 self.release_detail_id = None;
@@ -9696,7 +9824,157 @@ impl QuickGitApp {
     }
 
     /// Kotlin-style workflow run detail: jobs + steps, Open live run / Re-run.
+
+    /// Full job log viewer with copy / download / refresh (Kotlin JobLogContent).
+    fn ui_job_log_viewer(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::theme::current();
+        let title = if self.job_log_name.is_empty() {
+            "Job log".to_string()
+        } else {
+            self.job_log_name.clone()
+        };
+        let subtitle = if self.job_log_watching {
+            "Live log · updating…".to_string()
+        } else if !self.job_log_status.is_empty() {
+            format!("Full workflow log · {}", self.job_log_status)
+        } else {
+            "Full workflow log".to_string()
+        };
+
+        ui.horizontal(|ui| {
+            if crate::ui::chrome_icons::chrome_icon_button(
+                ui,
+                crate::ui::chrome_icons::ChromeIcon::Back,
+                32.0,
+                "Back",
+                false,
+                true,
+                pal.accent,
+            )
+            .clicked()
+            {
+                self.close_job_log();
+                return;
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new(subtitle)
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("↻ Refresh").clicked() {
+                self.refresh_job_log();
+            }
+            if ui
+                .add_enabled(
+                    self.job_log_text.as_ref().map(|s| !s.is_empty()).unwrap_or(false),
+                    egui::Button::new("Copy log"),
+                )
+                .clicked()
+            {
+                if let Some(text) = &self.job_log_text {
+                    ui.ctx().copy_text(text.clone());
+                    self.set_status("Log copied to clipboard.");
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.job_log_text.as_ref().map(|s| !s.is_empty()).unwrap_or(false),
+                    egui::Button::new("Download"),
+                )
+                .on_hover_text("Save log to Downloads/QuickGitNEXT or a file you choose")
+                .clicked()
+            {
+                self.save_job_log();
+            }
+        });
+        ui.add_space(8.0);
+        if self.job_log_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading log…");
+            });
+        }
+        match &self.job_log_text {
+            Some(text) if !text.is_empty() => {
+                let mono = egui::TextStyle::Monospace;
+                egui::ScrollArea::both()
+                    .id_salt("job_log_scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(self.job_log_watching)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text.as_str())
+                                    .text_style(mono)
+                                    .size(12.0)
+                                    .color(pal.text),
+                            )
+                            .selectable(true),
+                        );
+                    });
+            }
+            _ if !self.job_log_loading => {
+                let msg = if self.job_log_watching {
+                    "Waiting for log output… GitHub only publishes logs after the runner starts writing them. Pull to refresh or wait — this will update when you refresh."
+                } else {
+                    "No log text available for this job. Logs may still be uploading, may have expired, or the job never produced output."
+                };
+                ui.label(
+                    egui::RichText::new(msg)
+                        .size(13.0)
+                        .color(pal.muted),
+                );
+            }
+            _ => {}
+        }
+
+        // While the run is live, gently refresh the log so new output appears.
+        if self.job_log_watching {
+            let still_live = self.watched_jobs.iter().any(|j| {
+                Some(j.id) == self.job_log_id
+                    && matches!(
+                        j.status.as_deref().map(|s| s.to_lowercase()).as_deref(),
+                        Some("in_progress" | "queued" | "waiting" | "pending" | "requested")
+                    )
+            });
+            if !still_live {
+                // Job finished — one last fetch, then stop auto-refresh.
+                if self.job_log_watching {
+                    self.job_log_watching = false;
+                    if !self.job_log_loading {
+                        self.refresh_job_log();
+                    }
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(4));
+                let due = self
+                    .job_log_last_fetch
+                    .map(|t| t.elapsed() >= std::time::Duration::from_secs(4))
+                    .unwrap_or(true);
+                if due && !self.job_log_loading {
+                    self.refresh_job_log();
+                }
+            }
+        }
+    }
+
     fn ui_actions_run_detail_chromebook(&mut self, ui: &mut egui::Ui) {
+        if self.job_log_id.is_some() {
+            self.ui_job_log_viewer(ui);
+            return;
+        }
+
         let pal = crate::ui::theme::current();
         let success_c = egui::Color32::from_rgb(0x2E, 0xA0, 0x43);
         let fail_c = egui::Color32::from_rgb(0xDA, 0x36, 0x33);
@@ -9736,6 +10014,7 @@ impl QuickGitApp {
                     self.watched_run_id = None;
                     self.watched_run = None;
                     self.watched_jobs.clear();
+                    self.close_job_log();
                     return;
                 }
                 ui.add(
@@ -9876,13 +10155,22 @@ impl QuickGitApp {
                                     ui,
                                     self.phone,
                                     crate::ui::chrome_icons::ChromeIcon::Files,
-                                    "View log",
+                                    if matches!(
+                                        job.status.as_deref().map(|s| s.to_lowercase()).as_deref(),
+                                        Some("in_progress" | "queued" | "waiting" | "pending")
+                                    ) {
+                                        "Log (when ready)"
+                                    } else {
+                                        "View full log"
+                                    },
                                 )
                                 .clicked()
                                 {
-                                    if let Some(url) = &job.html_url {
-                                        let _ = open::that(url);
-                                    }
+                                    self.open_job_log(
+                                        job.id,
+                                        &job.name,
+                                        job.status.as_deref(),
+                                    );
                                 }
                                 if crate::ui::chrome_icons::chrome_icon_button(
                                     ui,
@@ -10265,6 +10553,12 @@ impl QuickGitApp {
 
                 ui.add_space(8.0);
 
+                // ---- Job log viewer (in-app, Kotlin parity) ----
+                if self.job_log_id.is_some() {
+                    self.ui_job_log_viewer(ui);
+                    return;
+                }
+
                 // ---- Live progress ----
                 if self.watched_run.is_some() {
                     egui::Frame::group(ui.style())
@@ -10401,6 +10695,7 @@ impl QuickGitApp {
                                 .iter()
                                 .map(|j| {
                                     (
+                                        j.id,
                                         j.name.clone(),
                                         j.status.clone(),
                                         j.conclusion.clone(),
@@ -10408,7 +10703,7 @@ impl QuickGitApp {
                                     )
                                 })
                                 .collect();
-                            for (name, status, conclusion, steps) in job_rows {
+                            for (job_id, name, status, conclusion, steps) in job_rows {
                                 let job_bg = crate::ui::theme::current().card;
                                 egui::Frame::none()
                                     .fill(job_bg)
@@ -10430,6 +10725,35 @@ impl QuickGitApp {
                                                 ui,
                                                 status.as_deref(),
                                                 conclusion.as_deref(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let live = matches!(
+                                                        status
+                                                            .as_deref()
+                                                            .map(|s| s.to_lowercase())
+                                                            .as_deref(),
+                                                        Some(
+                                                            "in_progress"
+                                                                | "queued"
+                                                                | "waiting"
+                                                                | "pending",
+                                                        )
+                                                    );
+                                                    let label = if live {
+                                                        "Log (when ready)"
+                                                    } else {
+                                                        "View full log"
+                                                    };
+                                                    if ui.button(label).clicked() {
+                                                        self.open_job_log(
+                                                            job_id,
+                                                            &name,
+                                                            status.as_deref(),
+                                                        );
+                                                    }
+                                                },
                                             );
                                         });
                                         ui.add_space(6.0);

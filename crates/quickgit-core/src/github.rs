@@ -578,6 +578,69 @@ impl GitHubClient {
         Ok(resp.jobs)
     }
 
+    /// Download the raw log text for a workflow job.
+    ///
+    /// GitHub returns HTTP 404 until the runner has produced output (queued /
+    /// just started). That is mapped to `Ok(None)` so live watch can keep
+    /// polling without treating it as a hard failure — same as the Kotlin app.
+    pub fn get_job_logs(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: u64,
+    ) -> Result<Option<String>, GitHubError> {
+        if self.token.is_empty() {
+            return Err(GitHubError::NotAuthenticated);
+        }
+        // Job logs can be large; allow a longer read timeout than JSON calls.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_read(Duration::from_secs(120))
+            .timeout_write(Duration::from_secs(15))
+            .user_agent("QuickGitNext/3.0 (GitHub client)")
+            .build();
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/actions/jobs/{job_id}/logs");
+        let resp = match agent
+            .get(&url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/vnd.github+json")
+            .set("X-GitHub-Api-Version", "2022-11-28")
+            .call()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(ureq::Error::Status(status, resp)) => {
+                let body = resp.into_string().unwrap_or_default();
+                return Err(GitHubError::Api {
+                    status: status as u16,
+                    message: body,
+                });
+            }
+            Err(e) => return Err(GitHubError::Http(e.to_string())),
+        };
+        let status = resp.status();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status == 401 || status == 403 {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        if !(200..300).contains(&status) {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(GitHubError::Api {
+                status,
+                message: body,
+            });
+        }
+        let text = resp
+            .into_string()
+            .map_err(|e| GitHubError::Msg(e.to_string()))?;
+        Ok(Some(text))
+    }
+
     /// Cancel a workflow run (in_progress / queued).
     pub fn cancel_workflow_run(
         &self,
