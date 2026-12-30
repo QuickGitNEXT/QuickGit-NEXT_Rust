@@ -78,6 +78,8 @@ enum DevicePickerKind {
 struct DevicePicker {
     kind: DevicePickerKind,
     title: String,
+    /// Shown under the title (e.g. expected basenames for multi-overwrite).
+    hint: String,
     cwd: PathBuf,
     entries: Vec<DeviceFmEntry>,
     /// Absolute paths currently checked.
@@ -1978,20 +1980,37 @@ impl QuickGitApp {
                     }
                 }
             }
-            self.status_msg = format!("Overwrote {ok} of {} selected item(s).", targets.len());
-            if errors.is_empty() {
+            let total = targets.len();
+            if ok == 0 {
+                self.status_msg.clear();
+                self.error_msg = format!(
+                    "Overwrite failed (0/{total}). Pick the folder that contains the matching names. {}",
+                    errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
+                );
+            } else if errors.is_empty() {
+                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
                 self.error_msg.clear();
             } else {
-                self.error_msg = errors.join("; ");
+                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
+                self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
             }
             self.refresh_fm();
             self.refresh_after_worktree_change();
             let _ = (only_files, only_dirs);
         } else {
             let _ = (only_files, only_dirs);
-            self.open_device_picker(
+            let names: Vec<String> = targets
+                .iter()
+                .filter_map(|t| t.file_name().map(|s| s.to_string_lossy().into_owned()))
+                .collect();
+            let hint = format!(
+                "Need these names in the folder you pick: {}",
+                names.join(", ")
+            );
+            self.open_device_picker_with_hint(
                 DevicePickerKind::OverwriteMulti,
-                "Choose folder — matching names overwrite selected items",
+                "Choose the folder that contains matching names",
+                &hint,
             );
         }
     }
@@ -2707,10 +2726,15 @@ impl QuickGitApp {
     }
 
     fn open_device_picker(&mut self, kind: DevicePickerKind, title: &str) {
+        self.open_device_picker_with_hint(kind, title, "");
+    }
+
+    fn open_device_picker_with_hint(&mut self, kind: DevicePickerKind, title: &str, hint: &str) {
         let cwd = Self::device_storage_root();
         let mut picker = DevicePicker {
             kind,
             title: title.to_string(),
+            hint: hint.to_string(),
             cwd: cwd.clone(),
             entries: Vec::new(),
             selected: HashSet::new(),
@@ -2719,6 +2743,41 @@ impl QuickGitApp {
         };
         Self::device_picker_load_entries(&mut picker);
         self.device_picker = Some(picker);
+    }
+
+    /// Copy/overwrite helper: resolve source path for a target basename.
+    /// Prefer an explicitly selected device path with the same name; else src_root/name.
+    fn resolve_overwrite_source(
+        src_root: &Path,
+        selected: &HashSet<PathBuf>,
+        target: &Path,
+    ) -> PathBuf {
+        let name = target
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
+        if let Some(src) = selected.iter().find(|p| p.file_name() == Some(name.as_os_str())) {
+            return src.clone();
+        }
+        src_root.join(name)
+    }
+
+    fn apply_overwrite_pair(target: &Path, src: &Path) -> Result<(), String> {
+        if !src.exists() {
+            return Err(format!(
+                "missing source for '{}': {}",
+                target
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                src.display()
+            ));
+        }
+        if target.is_dir() || src.is_dir() {
+            copy_dir_recursive(src, target)
+        } else {
+            fs::copy(src, target).map(|_| ()).map_err(|e| e.to_string())
+        }
     }
 
     fn device_picker_load_entries(picker: &mut DevicePicker) {
@@ -2934,43 +2993,60 @@ impl QuickGitApp {
                 }
             }
             DevicePickerKind::OverwriteMulti => {
-                let src_root = picker
-                    .cursor
-                    .filter(|p| p.is_dir())
-                    .or_else(|| picker.selected.iter().find(|p| p.is_dir()).cloned())
-                    .unwrap_or(picker.cwd.clone());
+                // 1) Explicit multi-select in the device browser wins (match by basename).
+                // 2) Else use the chosen folder (cwd / single selected dir) as the root
+                //    and look up each target by basename under it.
+                let src_root = {
+                    let from_sel = picker
+                        .selected
+                        .iter()
+                        .find(|p| p.is_dir())
+                        .cloned();
+                    let from_cursor = picker.cursor.filter(|p| p.is_dir());
+                    // Prefer cwd when the user is "using this folder" (cursor == cwd).
+                    if picker.cursor.as_ref() == Some(&picker.cwd) {
+                        picker.cwd.clone()
+                    } else if picker.selected.iter().any(|p| p.is_file() || p.is_dir())
+                        && !picker.selected.iter().any(|p| p.is_dir() && p != &picker.cwd)
+                        && picker.selected.iter().all(|p| {
+                            p.parent().map(|par| par == picker.cwd).unwrap_or(false)
+                        })
+                    {
+                        // All selected items live directly in cwd — use cwd as root.
+                        picker.cwd.clone()
+                    } else {
+                        from_cursor
+                            .or(from_sel)
+                            .unwrap_or_else(|| picker.cwd.clone())
+                    }
+                };
                 let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
                 let mut ok = 0usize;
                 let mut errors = Vec::new();
                 for target in &targets {
-                    let name = target
-                        .file_name()
-                        .map(|s| s.to_os_string())
-                        .unwrap_or_default();
-                    let src = src_root.join(&name);
-                    if !src.exists() {
-                        errors.push(format!("missing source: {}", src.display()));
-                        continue;
-                    }
-                    if target.is_dir() || src.is_dir() {
-                        if let Err(e) = copy_dir_recursive(&src, target) {
-                            errors.push(format!("{}: {e}", target.display()));
-                        } else {
-                            ok += 1;
-                        }
-                    } else {
-                        match fs::copy(&src, target) {
-                            Ok(_) => ok += 1,
-                            Err(e) => errors.push(format!("{}: {e}", target.display())),
-                        }
+                    let src = Self::resolve_overwrite_source(
+                        &src_root,
+                        &picker.selected,
+                        target,
+                    );
+                    match Self::apply_overwrite_pair(target, &src) {
+                        Ok(()) => ok += 1,
+                        Err(e) => errors.push(e),
                     }
                 }
-                self.status_msg =
-                    format!("Overwrote {ok} of {} selected item(s).", targets.len());
-                if errors.is_empty() {
+                let total = targets.len();
+                if ok == 0 {
+                    self.status_msg.clear();
+                    self.error_msg = format!(
+                        "Overwrite failed (0/{total}). Open the folder that contains the matching names (not a subfolder). {}",
+                        errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
+                    );
+                } else if errors.is_empty() {
+                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
                     self.error_msg.clear();
                 } else {
-                    self.error_msg = errors.join("; ");
+                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
+                    self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
                 }
                 self.refresh_fm();
                 self.refresh_after_worktree_change();
@@ -3015,6 +3091,13 @@ impl QuickGitApp {
                                 }
                             });
                         });
+                        if !picker.hint.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&picker.hint)
+                                    .size(12.0)
+                                    .color(pal.accent),
+                            );
+                        }
                         ui.label(
                             egui::RichText::new(picker.cwd.display().to_string())
                                 .size(12.0)
@@ -6619,31 +6702,79 @@ impl QuickGitApp {
         });
         ui.add_space(4.0);
 
-        // Ref chips: current branch + local/remote branches
-        ui.horizontal_wrapped(|ui| {
-            let current = self.history_log_ref.is_none();
-            let resp = if current {
-                Self::chip_selected(ui, "Current branch")
-            } else {
-                Self::chip_outline(ui, "Current branch")
-            };
-            if resp.clicked() {
-                self.history_log_ref = None;
-                self.refresh_log();
+        // Ref selector: dropdown on phone/Android (saves space); chips on desktop.
+        if self.phone {
+            let mut selected_label = self
+                .history_log_ref
+                .clone()
+                .unwrap_or_else(|| "Current branch".to_string());
+            // Ensure the label stays valid if the branch list changed.
+            if self.history_log_ref.is_some()
+                && !self
+                    .branches
+                    .iter()
+                    .any(|b| Some(b.name.as_str()) == self.history_log_ref.as_deref())
+            {
+                selected_label = self
+                    .history_log_ref
+                    .clone()
+                    .unwrap_or_else(|| "Current branch".to_string());
             }
-            for b in self.branches.clone() {
-                let sel = self.history_log_ref.as_deref() == Some(b.name.as_str());
-                let resp = if sel {
-                    Self::chip_selected(ui, &b.name)
+            ui.horizontal(|ui| {
+                ui.label("Branch");
+                egui::ComboBox::from_id_salt("history_branch_dropdown")
+                    .width(ui.available_width().max(160.0) - 60.0)
+                    .selected_text(&selected_label)
+                    .show_ui(ui, |ui| {
+                        let current = self.history_log_ref.is_none();
+                        if ui
+                            .selectable_label(current, "Current branch")
+                            .clicked()
+                        {
+                            if self.history_log_ref.is_some() {
+                                self.history_log_ref = None;
+                                self.refresh_log();
+                            }
+                        }
+                        for b in self.branches.clone() {
+                            let sel =
+                                self.history_log_ref.as_deref() == Some(b.name.as_str());
+                            if ui.selectable_label(sel, &b.name).clicked() {
+                                if self.history_log_ref.as_deref() != Some(b.name.as_str()) {
+                                    self.history_log_ref = Some(b.name.clone());
+                                    self.refresh_log();
+                                }
+                            }
+                        }
+                    });
+            });
+        } else {
+            // Ref chips: current branch + local/remote branches
+            ui.horizontal_wrapped(|ui| {
+                let current = self.history_log_ref.is_none();
+                let resp = if current {
+                    Self::chip_selected(ui, "Current branch")
                 } else {
-                    Self::chip_outline(ui, &b.name)
+                    Self::chip_outline(ui, "Current branch")
                 };
                 if resp.clicked() {
-                    self.history_log_ref = Some(b.name.clone());
+                    self.history_log_ref = None;
                     self.refresh_log();
                 }
-            }
-        });
+                for b in self.branches.clone() {
+                    let sel = self.history_log_ref.as_deref() == Some(b.name.as_str());
+                    let resp = if sel {
+                        Self::chip_selected(ui, &b.name)
+                    } else {
+                        Self::chip_outline(ui, &b.name)
+                    };
+                    if resp.clicked() {
+                        self.history_log_ref = Some(b.name.clone());
+                        self.refresh_log();
+                    }
+                }
+            });
+        }
 
         // Multi cherry-pick bar
         if !self.history_cherry_selection.is_empty() {
