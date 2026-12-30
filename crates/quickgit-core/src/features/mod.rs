@@ -9,6 +9,7 @@ mod remote;
 mod stash;
 mod status;
 mod tags;
+pub mod upload;
 
 pub use branches::BranchService;
 pub use clone::CloneService;

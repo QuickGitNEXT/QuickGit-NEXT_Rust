@@ -1,9 +1,12 @@
 //! QuickGitNext graphical application — main windows and feature panels.
 
+use super::app_version;
+use crate::features::upload::copy_merge;
 use crate::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,
     StashService, StatusService, TagService,
 };
+use crate::gerrit::{GerritClient, GerritProject};
 use crate::git::{
     install_lfs_local, lfs_available, lfs_cached_availability, lfs_install, lfs_ls_files, lfs_pull,
     lfs_push, lfs_push_branch, lfs_reset_detection, lfs_track, repo_uses_lfs, BranchInfo,
@@ -14,13 +17,13 @@ use crate::github::{
     GitHubOrg, GitHubOwner, GitHubPull, GitHubRelease, GitHubRepo, GitHubUser, GitHubWorkflow,
     GitHubWorkflowRun,
 };
+use crate::gitlab::{GitLabClient, GitLabGroup, GitLabProject, GitLabUser};
 use crate::prefs::Prefs;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use super::app_version;
 use std::time::{Duration, Instant};
 
 /// Native file dialogs — unavailable on Android (rfd has no backend there).
@@ -67,12 +70,6 @@ enum DevicePickerKind {
     OpenRepo,
     ImportFile,
     ImportFolder,
-    /// Overwrite a single selected file in the repo.
-    OverwriteFile,
-    /// Overwrite a single selected folder in the repo.
-    OverwriteFolder,
-    /// Multi overwrite: pick a folder; match by basename.
-    OverwriteMulti,
 }
 
 struct DevicePicker {
@@ -123,8 +120,16 @@ enum Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowseSource {
+    /// GitHub personal / collaborator repos
     Personal,
+    /// GitHub organization
     Org,
+    /// GitLab membership projects
+    GitLab,
+    /// GitLab group projects
+    GitLabGroup,
+    /// Gerrit projects
+    Gerrit,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +267,8 @@ pub struct QuickGitApp {
     status_msg: String,
     error_msg: String,
     commit_message: String,
+    /// Co-author trailers (Name <email>), comma or newline separated.
+    co_authors_input: String,
     new_branch_name: String,
     /// Chromebook "New repository" dialog fields.
     show_new_repo: bool,
@@ -277,6 +284,9 @@ pub struct QuickGitApp {
     search_mode: usize,
     /// Chromebook Git Actions sheet: closed | root | pull | push | lfs.
     git_actions_step: Option<String>,
+    /// Ignore outside-clicks for one interaction after a modal opens (avoids
+    /// the opening tap also dismissing the sheet on the same frame).
+    modal_suppress_outside: bool,
     /// Selected release id for detail view (Chromebook).
     release_detail_id: Option<u64>,
     clone_url: String,
@@ -303,6 +313,14 @@ pub struct QuickGitApp {
     cred_token_input: String,
     cred_git_name_input: String,
     cred_git_email_input: String,
+    /// GitLab host / token / username inputs on Credentials.
+    cred_gitlab_host_input: String,
+    cred_gitlab_token_input: String,
+    cred_gitlab_username_input: String,
+    /// Gerrit host / user / HTTP password inputs.
+    cred_gerrit_host_input: String,
+    cred_gerrit_username_input: String,
+    cred_gerrit_password_input: String,
     // Browse GitHub
     browse_source: BrowseSource,
     browse_orgs: Vec<GitHubOrg>,
@@ -312,6 +330,19 @@ pub struct QuickGitApp {
     browse_loading: bool,
     browse_filter: String,
     browse_clone_dest: String,
+    /// GitLab projects when browsing GitLab / GitLabGroup.
+    browse_gl_projects: Vec<GitLabProject>,
+    browse_gl_groups: Vec<GitLabGroup>,
+    browse_selected_gl_group: Option<String>,
+    /// Gerrit projects list.
+    browse_gerrit_projects: Vec<GerritProject>,
+    /// Search provider: 0 GitHub, 1 GitLab.
+    search_provider: usize,
+    search_gl_users: Vec<GitLabUser>,
+    search_gl_projects: Vec<GitLabProject>,
+    /// GitLab profile (Profiles page).
+    profile_gl_user: Option<GitLabUser>,
+    profile_gl_projects: Vec<GitLabProject>,
     // In-repo file manager
     fm_rel: PathBuf,
     fm_entries: Vec<FmEntry>,
@@ -369,8 +400,24 @@ pub struct QuickGitApp {
     watched_run: Option<GitHubWorkflowRun>,
     watch_last_poll: Option<Instant>,
     watched_jobs: Vec<GitHubJob>,
+    /// Currently open Actions job log (Kotlin JobLogContent parity).
+    job_log_id: Option<u64>,
+    job_log_name: String,
+    job_log_status: String,
+    job_log_text: Option<String>,
+    job_log_loading: bool,
+    job_log_watching: bool,
+    job_log_last_fetch: Option<Instant>,
     /// Background network results (workflow watch, etc.).
     bg_rx: Option<Receiver<BgEvent>>,
+    /// Background Actions list load (workflows + runs).
+    #[allow(clippy::type_complexity)]
+    pending_actions_rx: Option<
+        Receiver<(
+            Result<Vec<GitHubWorkflow>, String>,
+            Result<Vec<GitHubWorkflowRun>, String>,
+        )>,
+    >,
     /// True while a background workflow poll is in flight.
     bg_watch_busy: bool,
     // workflow_dispatch input key/value rows
@@ -410,12 +457,31 @@ pub struct QuickGitApp {
     storage_access_checker: Option<Box<dyn Fn() -> bool + Send>>,
     /// Opens system Settings for all-files access.
     storage_access_requester: Option<Box<dyn Fn() + Send>>,
+    /// Optional Android MediaStore supplement: lists (path, name, is_dir) under a folder
+    /// when plain readdir hides files.
+    #[allow(clippy::type_complexity)]
+    device_dir_supplement: Option<Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>>,
+    /// Platform opens a URL in an in-app browser (Chrome Custom Tabs on Android).
+    #[allow(clippy::type_complexity)]
+    url_opener: Option<Box<dyn Fn(&str) + Send>>,
+    /// Platform saves bytes to the public Downloads folder (MediaStore on Android).
+    #[allow(clippy::type_complexity)]
+    download_saver: Option<Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>>,
     /// In-app device filesystem browser (Android / no-native-dialog platforms).
     device_picker: Option<DevicePicker>,
+    /// In-app browser overlay (URL currently shown).
+    in_app_browser: Option<InAppBrowser>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
     nav_history: Vec<Panel>,
     /// Panel shown at the end of the previous frame.
     nav_current: Panel,
+}
+
+/// Lightweight in-app browser chrome (Custom Tabs / system browser under the hood).
+#[derive(Clone)]
+pub struct InAppBrowser {
+    pub title: String,
+    pub url: String,
 }
 
 impl Default for QuickGitApp {
@@ -428,7 +494,11 @@ impl Default for QuickGitApp {
             clipboard_writer: None,
             storage_access_checker: None,
             storage_access_requester: None,
+            device_dir_supplement: None,
+            url_opener: None,
+            download_saver: None,
             device_picker: None,
+            in_app_browser: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
             panel: Panel::Home,
@@ -446,6 +516,7 @@ impl Default for QuickGitApp {
             status_msg: "Select a repository from Home, or open one.".into(),
             error_msg: String::new(),
             commit_message: String::new(),
+            co_authors_input: String::new(),
             new_branch_name: String::new(),
             show_new_repo: false,
             show_add_remote: false,
@@ -456,6 +527,7 @@ impl Default for QuickGitApp {
             search_query: String::new(),
             search_mode: 0,
             git_actions_step: None,
+            modal_suppress_outside: false,
             release_detail_id: None,
             clone_url: String::new(),
             clone_dest: String::new(),
@@ -473,6 +545,12 @@ impl Default for QuickGitApp {
             cred_token_input: String::new(),
             cred_git_name_input: String::new(),
             cred_git_email_input: String::new(),
+            cred_gitlab_host_input: String::new(),
+            cred_gitlab_token_input: String::new(),
+            cred_gitlab_username_input: String::new(),
+            cred_gerrit_host_input: String::new(),
+            cred_gerrit_username_input: String::new(),
+            cred_gerrit_password_input: String::new(),
             browse_source: BrowseSource::Personal,
             browse_orgs: Vec::new(),
             browse_selected_org: None,
@@ -481,6 +559,15 @@ impl Default for QuickGitApp {
             browse_loading: false,
             browse_filter: String::new(),
             browse_clone_dest: String::new(),
+            browse_gl_projects: Vec::new(),
+            browse_gl_groups: Vec::new(),
+            browse_selected_gl_group: None,
+            browse_gerrit_projects: Vec::new(),
+            search_provider: 0,
+            search_gl_users: Vec::new(),
+            search_gl_projects: Vec::new(),
+            profile_gl_user: None,
+            profile_gl_projects: Vec::new(),
             fm_rel: PathBuf::new(),
             fm_entries: Vec::new(),
             fm_selected: HashSet::new(),
@@ -532,7 +619,15 @@ impl Default for QuickGitApp {
             watched_run: None,
             watch_last_poll: None,
             watched_jobs: Vec::new(),
+            job_log_id: None,
+            job_log_name: String::new(),
+            job_log_status: String::new(),
+            job_log_text: None,
+            job_log_loading: false,
+            job_log_watching: false,
+            job_log_last_fetch: None,
             bg_rx: None,
+            pending_actions_rx: None,
             bg_watch_busy: false,
             workflow_inputs: Vec::new(),
             app_log: Vec::new(),
@@ -568,6 +663,16 @@ impl Default for QuickGitApp {
         }
         if let Some(u) = app.prefs.github_username.clone() {
             app.cred_username_input = u;
+        }
+        app.cred_gitlab_host_input = app.prefs.gitlab_host_effective();
+        if let Some(u) = app.prefs.gitlab_username.clone() {
+            app.cred_gitlab_username_input = u;
+        }
+        if let Some(h) = app.prefs.gerrit_host.clone() {
+            app.cred_gerrit_host_input = h;
+        }
+        if let Some(u) = app.prefs.gerrit_username.clone() {
+            app.cred_gerrit_username_input = u;
         }
         if let Some(n) = app.prefs.git_user_name.clone() {
             app.cred_git_name_input = n;
@@ -1080,14 +1185,22 @@ impl QuickGitApp {
                     self.refresh_tags();
                 }
             }
-            Panel::Browse if self.prefs.is_github_logged_in() && !self.browse_loaded => {
-                if self.browse_orgs.is_empty() {
+            Panel::Browse
+                if !self.browse_loaded
+                    && (self.prefs.is_github_logged_in()
+                        || self.prefs.is_gitlab_logged_in()
+                        || self.prefs.is_gerrit_logged_in()) =>
+            {
+                if self.prefs.is_github_logged_in() && self.browse_orgs.is_empty() {
                     self.load_orgs();
                 }
                 self.load_browse_repos();
                 self.browse_loaded = true;
             }
-            Panel::Profile if self.prefs.is_github_logged_in() && !self.profile_loaded => {
+            Panel::Profile
+                if !self.profile_loaded
+                    && (self.prefs.is_github_logged_in() || self.prefs.is_gitlab_logged_in()) =>
+            {
                 self.load_profile();
                 self.profile_loaded = true;
             }
@@ -1127,37 +1240,125 @@ impl QuickGitApp {
         Some(client)
     }
 
+    fn gitlab_client(&self) -> Option<GitLabClient> {
+        let token = self.prefs.gitlab_token.as_ref()?.trim();
+        if token.is_empty() {
+            return None;
+        }
+        Some(GitLabClient::new(self.prefs.gitlab_host_effective(), token))
+    }
+
+    fn gerrit_client(&self) -> Option<GerritClient> {
+        if !self.prefs.is_gerrit_logged_in() {
+            return None;
+        }
+        Some(GerritClient::new(
+            self.prefs.gerrit_host.as_deref().unwrap_or(""),
+            self.prefs.gerrit_username.as_deref().unwrap_or(""),
+            self.prefs.gerrit_password.as_deref().unwrap_or(""),
+        ))
+    }
+
     fn load_browse_repos(&mut self) {
-        let Some(client) = self.github_client() else {
-            self.error_msg = "Not logged in to GitHub. Open Credentials and enter a token.".into();
-            return;
-        };
         self.browse_loading = true;
         self.error_msg.clear();
-        let result = match self.browse_source {
-            BrowseSource::Personal => client.list_user_repos(self.browse_page),
-            BrowseSource::Org => {
-                if let Some(org) = &self.browse_selected_org {
-                    client.list_org_repos(org, self.browse_page)
-                } else {
+        match self.browse_source {
+            BrowseSource::Personal | BrowseSource::Org => {
+                let Some(client) = self.github_client() else {
                     self.browse_loading = false;
-                    self.error_msg = "Select an organization first.".into();
+                    self.error_msg =
+                        "Not logged in to GitHub. Open Credentials and enter a token.".into();
                     return;
+                };
+                let result = match self.browse_source {
+                    BrowseSource::Personal => client.list_user_repos(self.browse_page),
+                    BrowseSource::Org => {
+                        if let Some(org) = &self.browse_selected_org {
+                            client.list_org_repos(org, self.browse_page)
+                        } else {
+                            self.browse_loading = false;
+                            self.error_msg = "Select an organization first.".into();
+                            return;
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(repos) => {
+                        self.browse_repos = repos;
+                        self.status_msg = format!(
+                            "Loaded {} GitHub repo(s) (page {}).",
+                            self.browse_repos.len(),
+                            self.browse_page
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("GitHub: {e}");
+                        self.browse_repos.clear();
+                    }
                 }
             }
-        };
-        match result {
-            Ok(repos) => {
-                self.browse_repos = repos;
-                self.status_msg = format!(
-                    "Loaded {} repo(s) (page {}).",
-                    self.browse_repos.len(),
-                    self.browse_page
-                );
+            BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                let Some(client) = self.gitlab_client() else {
+                    self.browse_loading = false;
+                    self.error_msg =
+                        "Not logged in to GitLab. Open Credentials and add a token.".into();
+                    return;
+                };
+                if self.browse_gl_groups.is_empty() {
+                    match client.list_groups() {
+                        Ok(g) => self.browse_gl_groups = g,
+                        Err(e) => tracing::warn!("GitLab groups: {e}"),
+                    }
+                }
+                let result = match self.browse_source {
+                    BrowseSource::GitLab => client.list_projects(self.browse_page),
+                    BrowseSource::GitLabGroup => {
+                        if let Some(g) = &self.browse_selected_gl_group {
+                            client.list_group_projects(g, self.browse_page)
+                        } else {
+                            self.browse_loading = false;
+                            self.error_msg = "Select a GitLab group first.".into();
+                            return;
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(projects) => {
+                        self.browse_gl_projects = projects;
+                        self.status_msg = format!(
+                            "Loaded {} GitLab project(s) (page {}).",
+                            self.browse_gl_projects.len(),
+                            self.browse_page
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("GitLab: {e}");
+                        self.browse_gl_projects.clear();
+                    }
+                }
             }
-            Err(e) => {
-                self.error_msg = format!("GitHub: {e}");
-                self.browse_repos.clear();
+            BrowseSource::Gerrit => {
+                let Some(client) = self.gerrit_client() else {
+                    self.browse_loading = false;
+                    self.error_msg =
+                        "Not signed in to Gerrit. Open Credentials and set host, user, HTTP password.".into();
+                    return;
+                };
+                match client.list_projects() {
+                    Ok(projects) => {
+                        self.browse_gerrit_projects = projects;
+                        self.status_msg = format!(
+                            "Loaded {} Gerrit project(s).",
+                            self.browse_gerrit_projects.len()
+                        );
+                    }
+                    Err(e) => {
+                        self.error_msg = format!("Gerrit: {e}");
+                        self.browse_gerrit_projects.clear();
+                    }
+                }
             }
         }
         self.browse_loading = false;
@@ -1230,31 +1431,61 @@ impl QuickGitApp {
     }
 
     fn load_profile(&mut self) {
-        let Some(client) = self.github_client() else {
-            self.error_msg = "Not logged in to GitHub.".into();
-            return;
-        };
-        match client.whoami() {
-            Ok(u) => {
-                let login = u.login.clone();
-                self.profile_user = Some(u);
-                self.prefs.github_username = Some(login.clone());
-                let _ = self.prefs.save();
-                match client.list_user_repos(self.profile_page) {
-                    Ok(r) => self.profile_repos = r,
-                    Err(e) => self.error_msg = format!("repos: {e}"),
+        // Prefer explicitly selected GitLab profile from Search; else load signed-in accounts.
+        if self.profile_gl_user.is_some() && self.profile_user.is_none() {
+            if let Some(client) = self.gitlab_client() {
+                match client.list_projects(1) {
+                    Ok(p) => self.profile_gl_projects = p,
+                    Err(e) => self.error_msg = format!("GitLab projects: {e}"),
                 }
-                match client.list_followers(&login, self.profile_page) {
-                    Ok(f) => self.profile_followers = f,
-                    Err(e) => self.error_msg = format!("followers: {e}"),
-                }
-                match client.list_following(&login, self.profile_page) {
-                    Ok(f) => self.profile_following = f,
-                    Err(e) => self.error_msg = format!("following: {e}"),
-                }
-                self.status_msg = format!("Loaded profile for {login}");
             }
-            Err(e) => self.error_msg = format!("profile: {e}"),
+            return;
+        }
+        if let Some(client) = self.github_client() {
+            match client.whoami() {
+                Ok(u) => {
+                    let login = u.login.clone();
+                    self.profile_user = Some(u);
+                    self.prefs.github_username = Some(login.clone());
+                    let _ = self.prefs.save();
+                    match client.list_user_repos(self.profile_page) {
+                        Ok(r) => self.profile_repos = r,
+                        Err(e) => self.error_msg = format!("repos: {e}"),
+                    }
+                    match client.list_followers(&login, self.profile_page) {
+                        Ok(f) => self.profile_followers = f,
+                        Err(e) => self.error_msg = format!("followers: {e}"),
+                    }
+                    match client.list_following(&login, self.profile_page) {
+                        Ok(f) => self.profile_following = f,
+                        Err(e) => self.error_msg = format!("following: {e}"),
+                    }
+                    self.status_msg = format!("Loaded GitHub profile for {login}");
+                }
+                Err(e) => self.error_msg = format!("GitHub profile: {e}"),
+            }
+        }
+        if let Some(client) = self.gitlab_client() {
+            match client.whoami() {
+                Ok(u) => {
+                    self.profile_gl_user = Some(u.clone());
+                    self.prefs.gitlab_username = Some(u.username.clone());
+                    let _ = self.prefs.save();
+                    match client.list_projects(1) {
+                        Ok(p) => self.profile_gl_projects = p,
+                        Err(e) => tracing::warn!("GitLab projects: {e}"),
+                    }
+                    self.status_msg = format!("Loaded GitLab profile for @{}", u.username);
+                }
+                Err(e) => {
+                    if self.profile_user.is_none() {
+                        self.error_msg = format!("GitLab profile: {e}");
+                    }
+                }
+            }
+        }
+        if self.profile_user.is_none() && self.profile_gl_user.is_none() {
+            self.error_msg = "Sign in to GitHub or GitLab under Credentials.".into();
         }
     }
 
@@ -1303,16 +1534,247 @@ impl QuickGitApp {
             self.error_msg = "GitHub remote or login required.".into();
             return;
         };
-        match client.list_workflows(&o, &n) {
-            Ok(w) => self.workflows = w,
-            Err(e) => self.error_msg = format!("workflows: {e}"),
+        if self.pending_actions_rx.is_some() {
+            return;
         }
-        match client.list_workflow_runs(&o, &n, self.hosted_page) {
-            Ok(v) => {
-                self.actions = v;
-                self.status_msg = format!("Loaded {} workflow run(s).", self.actions.len());
+        let page = self.hosted_page;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("quickgit-actions".into())
+            .spawn(move || {
+                let workflows = client.list_workflows(&o, &n).map_err(|e| e.to_string());
+                let runs = client
+                    .list_workflow_runs(&o, &n, page)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send((workflows, runs));
+            })
+            .ok();
+        self.status_msg = "Loading actions…".into();
+        self.pending_actions_rx = Some(rx);
+    }
+
+    fn poll_pending_actions(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.pending_actions_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
-            Err(e) => self.error_msg = e.to_string(),
+            Err(TryRecvError::Disconnected) => {
+                self.pending_actions_rx = None;
+            }
+            Ok((workflows, runs)) => {
+                self.pending_actions_rx = None;
+                match workflows {
+                    Ok(w) => self.workflows = w,
+                    Err(e) => self.error_msg = format!("workflows: {e}"),
+                }
+                match runs {
+                    Ok(v) => {
+                        self.actions = v;
+                        self.actions_loaded = true;
+                        self.set_status(format!("Loaded {} workflow run(s).", self.actions.len()));
+                    }
+                    Err(e) => self.error_msg = e,
+                }
+            }
+        }
+    }
+
+    fn close_job_log(&mut self) {
+        self.job_log_id = None;
+        self.job_log_name.clear();
+        self.job_log_status.clear();
+        self.job_log_text = None;
+        self.job_log_loading = false;
+        self.job_log_watching = false;
+        self.job_log_last_fetch = None;
+    }
+
+    /// Open the in-app job log viewer and fetch logs (Kotlin getJobLog parity).
+    fn open_job_log(&mut self, job_id: u64, job_name: &str, job_status: Option<&str>) {
+        self.job_log_id = Some(job_id);
+        self.job_log_name = job_name.to_string();
+        self.job_log_status = job_status.unwrap_or("").to_string();
+        self.job_log_text = None;
+        let live = matches!(
+            job_status.map(|s| s.to_lowercase()).as_deref(),
+            Some("in_progress" | "queued" | "waiting" | "requested" | "pending")
+        );
+        self.job_log_watching = live;
+        self.refresh_job_log();
+    }
+
+    fn refresh_job_log(&mut self) {
+        let Some(job_id) = self.job_log_id else {
+            return;
+        };
+        let (Some(o), Some(n), Some(client)) = (
+            self.gh_owner.clone(),
+            self.gh_name.clone(),
+            self.github_client(),
+        ) else {
+            self.error_msg = "GitHub remote or login required.".into();
+            self.job_log_loading = false;
+            return;
+        };
+        self.job_log_loading = true;
+        self.job_log_last_fetch = Some(Instant::now());
+        match client.get_job_logs(&o, &n, job_id) {
+            Ok(Some(text)) => {
+                self.job_log_text = Some(text);
+                self.job_log_loading = false;
+                // Stop live watching once we have text and the job is finished.
+                if !self.job_log_watching {
+                    // keep
+                }
+            }
+            Ok(None) => {
+                // Not ready yet — keep empty; live watch will retry.
+                self.job_log_text = None;
+                self.job_log_loading = false;
+                self.status_msg =
+                    "Waiting for log output… GitHub only publishes logs after the runner starts writing them."
+                        .into();
+            }
+            Err(e) => {
+                self.job_log_loading = false;
+                self.error_msg = format!("Job log: {e}");
+            }
+        }
+    }
+
+    /// Remove a repo from the recent list and delete its folder on disk.
+    /// Also closes any open tab pointing at that path.
+    fn delete_repo_from_list_and_disk(&mut self, path: &str) {
+        let p = PathBuf::from(path);
+        // Close matching tabs / active repo first so handles are released.
+        if let Some(active) = self.repo.as_ref() {
+            if active.path == p {
+                self.repo = None;
+                self.status = None;
+                self.panel = Panel::Home;
+            }
+        }
+        self.open_tabs.retain(|t| t.path != p);
+        if let Some(i) = self.active_tab {
+            if i >= self.open_tabs.len() {
+                self.active_tab = self.open_tabs.len().checked_sub(1);
+            }
+        }
+        self.prefs.recent_repos.retain(|r| r != path);
+        let _ = self.prefs.save();
+        if p.exists() {
+            match std::fs::remove_dir_all(&p) {
+                Ok(()) => self.set_status(format!("Deleted {}", p.display())),
+                Err(e) => {
+                    self.error_msg = format!(
+                        "Removed from list, but could not delete folder {}: {e}",
+                        p.display()
+                    );
+                }
+            }
+        } else {
+            self.set_status(format!("Removed {path} from list (already gone on disk)"));
+        }
+    }
+
+    /// Save the current job log under Downloads (or a save dialog on desktop).
+    fn save_job_log(&mut self) {
+        let Some(text) = self.job_log_text.clone() else {
+            self.error_msg = "No log text to save yet.".into();
+            return;
+        };
+        let safe_name: String = self
+            .job_log_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let file_name = format!(
+            "job-log-{}-{}.log",
+            self.job_log_id.unwrap_or(0),
+            if safe_name.is_empty() {
+                "job"
+            } else {
+                &safe_name
+            }
+        );
+
+        // Prefer the platform MediaStore / Downloads saver when available (Android).
+        if let Some(ref saver) = self.download_saver {
+            match saver(&file_name, text.as_bytes()) {
+                Ok(path) => {
+                    self.set_status(format!("Saved log to {}", path.display()));
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("download_saver failed: {e}");
+                    // Fall through to filesystem attempts.
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+            if let Some(path) = native_dialogs::save_file("Save job log", &dir) {
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => self.set_status(format!("Saved log to {}", path.display())),
+                    Err(e) => self.error_msg = format!("Could not save log: {e}"),
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            // Prefer the public Download root so the system Files app lists the log.
+            let candidates = [
+                PathBuf::from("/storage/emulated/0/Download"),
+                PathBuf::from("/sdcard/Download"),
+                PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT"),
+                PathBuf::from("/sdcard/Download/QuickGitNEXT"),
+            ];
+            let mut last_err = String::new();
+            for base in &candidates {
+                if let Err(e) = std::fs::create_dir_all(base) {
+                    last_err = format!("create {}: {e}", base.display());
+                    continue;
+                }
+                let path = base.join(&file_name);
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        self.set_status(format!("Saved log to {}", path.display()));
+                        return;
+                    }
+                    Err(e) => last_err = format!("write {}: {e}", path.display()),
+                }
+            }
+            // Last resort: app-private files dir (always writable).
+            if let Ok(home) = std::env::var("HOME") {
+                let base = PathBuf::from(home).join("logs");
+                let _ = std::fs::create_dir_all(&base);
+                let path = base.join(&file_name);
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        self.set_status(format!(
+                            "Saved log to app storage {} (grant All files access to use public Downloads)",
+                            path.display()
+                        ));
+                        return;
+                    }
+                    Err(e) => last_err = format!("write {}: {e}", path.display()),
+                }
+            }
+            self.error_msg = format!(
+                "Could not save log ({last_err}). Grant All files access, then try Download again."
+            );
+            self.request_all_files_access();
         }
     }
 
@@ -1364,8 +1826,8 @@ impl QuickGitApp {
         }
     }
 
-    /// Run a network git op (push/pull/fetch) on a worker thread so the UI
-    /// does not freeze on Windows during the network round-trip.
+    /// Run a git or network op on a worker thread so the UI stays responsive.
+    /// Button handlers return immediately; results land via `poll_git_net_job`.
     fn start_git_net_job(
         &mut self,
         ctx: &egui::Context,
@@ -1374,23 +1836,39 @@ impl QuickGitApp {
         work: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) {
         if self.git_net_job.is_some() {
-            self.set_error("Another network git operation is already running.");
+            // Queue feels laggy — report busy instead of blocking the click.
+            self.set_status("Working… (previous task still running)");
             return;
         }
         // Also avoid overlapping with an LFS job that mutates the worktree.
         if self.lfs_job.is_some() {
-            self.set_error("Wait for the Git LFS task to finish first.");
+            self.set_status("Wait for the Git LFS task to finish first.");
             return;
         }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let label = label.into();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-            ctx.request_repaint();
-        });
+        // Show feedback before the worker even starts.
+        self.status_msg = format!("{label}…");
+        self.error_msg.clear();
+        std::thread::Builder::new()
+            .name("quickgit-git".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+                ctx.request_repaint();
+            })
+            .ok();
         self.git_net_job = Some(GitNetJob { label, refresh, rx });
-        self.status_msg = format!("{}…", self.git_net_job.as_ref().unwrap().label);
+    }
+
+    /// Local stage/commit/status work — same worker path as network ops.
+    fn start_local_git(
+        &mut self,
+        ctx: &egui::Context,
+        label: impl Into<String>,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        self.start_git_net_job(ctx, label, true, work);
     }
 
     fn poll_git_net_job(&mut self) {
@@ -1401,16 +1879,21 @@ impl QuickGitApp {
         let result = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(result) => result,
-            Err(TryRecvError::Disconnected) => Err("Network git task stopped unexpectedly".into()),
+            Err(TryRecvError::Disconnected) => Err("Git task stopped unexpectedly".into()),
         };
         self.git_net_job = None;
         match result {
             Ok(msg) => {
                 self.set_status(msg);
                 if refresh {
-                    self.refresh_after_worktree_change();
-                    self.refresh_remotes();
-                    self.refresh_log();
+                    // Status only — remotes/history refresh on demand when opened.
+                    self.status_loaded = false;
+                    self.diff_loaded = false;
+                    self.commits_loaded = false;
+                    self.refresh_status();
+                    if self.panel == Panel::History || self.panel == Panel::Status {
+                        self.refresh_diff();
+                    }
                 }
             }
             Err(e) => self.set_error(e),
@@ -1893,152 +2376,17 @@ impl QuickGitApp {
         }
     }
 
-    /// Overwrite each selected path. For multiple selections, pick a source
-    /// directory and match files by name, or pick one file if a single file is selected.
-    fn fm_overwrite_from_local(&mut self) {
-        if self.fm_selected.is_empty() {
-            self.error_msg = "Select one or more files/folders in the repo first.".into();
-            return;
-        }
-        let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
-        let only_files = targets.iter().all(|p| p.is_file());
-        let only_dirs = targets.iter().all(|p| p.is_dir());
-
-        if targets.len() == 1 {
-            let target = &targets[0];
-            if target.is_dir() {
-                if let Some(src) = native_dialogs::pick_folder(
-                    "Choose local folder to copy over the selected folder",
-                ) {
-                    match copy_dir_recursive(&src, target) {
-                        Ok(()) => {
-                            self.status_msg = format!(
-                                "Overwrote folder {} with {}",
-                                target.display(),
-                                src.display()
-                            );
-                            self.error_msg.clear();
-                            self.refresh_fm();
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.error_msg = e,
-                    }
-                } else {
-                    self.open_device_picker(
-                        DevicePickerKind::OverwriteFolder,
-                        "Choose local folder to overwrite selected folder",
-                    );
-                }
-            } else if let Some(src) =
-                native_dialogs::pick_file("Choose local file to overwrite the selected file")
-            {
-                match fs::copy(&src, target) {
-                    Ok(_) => {
-                        self.status_msg =
-                            format!("Overwrote {} with {}", target.display(), src.display());
-                        self.error_msg.clear();
-                        self.fm_load_preview(target);
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e.to_string(),
-                }
-            } else {
-                self.open_device_picker(
-                    DevicePickerKind::OverwriteFile,
-                    "Choose local file to overwrite selected file",
-                );
-            }
-            return;
-        }
-
-        // Multi-select: pick a local directory; overwrite each selected item by basename.
-        if let Some(src_root) = native_dialogs::pick_folder(
-            "Choose local folder — matching names overwrite selected items",
-        ) {
-            let mut ok = 0usize;
-            let mut errors = Vec::new();
-            for target in &targets {
-                let name = target
-                    .file_name()
-                    .map(|s| s.to_os_string())
-                    .unwrap_or_default();
-                let src = src_root.join(&name);
-                if !src.exists() {
-                    errors.push(format!("missing source: {}", src.display()));
-                    continue;
-                }
-                if target.is_dir() || src.is_dir() {
-                    if let Err(e) = copy_dir_recursive(&src, target) {
-                        errors.push(format!("{}: {e}", target.display()));
-                    } else {
-                        ok += 1;
-                    }
-                } else {
-                    match fs::copy(&src, target) {
-                        Ok(_) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", target.display())),
-                    }
-                }
-            }
-            let total = targets.len();
-            if ok == 0 {
-                self.status_msg.clear();
-                self.error_msg = format!(
-                    "Overwrite failed (0/{total}). Pick the folder that contains the matching names. {}",
-                    errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
-                );
-            } else if errors.is_empty() {
-                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                self.error_msg.clear();
-            } else {
-                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
-            }
-            self.refresh_fm();
-            self.refresh_after_worktree_change();
-            let _ = (only_files, only_dirs);
-        } else {
-            let _ = (only_files, only_dirs);
-            let names: Vec<String> = targets
-                .iter()
-                .filter_map(|t| t.file_name().map(|s| s.to_string_lossy().into_owned()))
-                .collect();
-            let hint = format!(
-                "Need these names in the folder you pick: {}",
-                names.join(", ")
-            );
-            self.open_device_picker_with_hint(
-                DevicePickerKind::OverwriteMulti,
-                "Choose the folder that contains matching names",
-                &hint,
-            );
-        }
-    }
-
     fn fm_import_file(&mut self) {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
         if let Some(src) = native_dialogs::pick_file("Import local file into this folder") {
-            let name = src
-                .file_name()
-                .map(|s| s.to_os_string())
-                .unwrap_or_else(|| "imported".into());
-            let dest = dest_dir.join(name);
-            match fs::copy(&src, &dest) {
-                Ok(_) => {
-                    self.status_msg = format!("Imported {}", dest.display());
-                    self.error_msg.clear();
-                    self.refresh_fm();
-                    self.refresh_after_worktree_change();
-                }
-                Err(e) => self.error_msg = e.to_string(),
-            }
+            self.upload_into(&dest_dir, &[src]);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
                 DevicePickerKind::ImportFile,
-                "Import file(s) into repository",
+                "Upload into repository (same names overwrite)",
             );
         }
     }
@@ -2048,25 +2396,12 @@ impl QuickGitApp {
             return;
         };
         if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder") {
-            let name = src
-                .file_name()
-                .map(|s| s.to_os_string())
-                .unwrap_or_else(|| "imported".into());
-            let dest = dest_dir.join(name);
-            match copy_dir_recursive(&src, &dest) {
-                Ok(()) => {
-                    self.status_msg = format!("Imported folder {}", dest.display());
-                    self.error_msg.clear();
-                    self.refresh_fm();
-                    self.refresh_after_worktree_change();
-                }
-                Err(e) => self.error_msg = e,
-            }
+            self.upload_into(&dest_dir, &[src]);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
                 DevicePickerKind::ImportFolder,
-                "Import folder(s) into repository",
+                "Upload folder(s) (same names overwrite)",
             );
         }
     }
@@ -2138,27 +2473,6 @@ fn repo_name_from_url(url: &str) -> Option<String> {
     }
 }
 
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    if !src.is_dir() {
-        return Err(format!("source is not a directory: {}", src.display()));
-    }
-    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
 impl QuickGitApp {
     fn accent_color(_dark: bool) -> egui::Color32 {
         crate::ui::theme::current().accent
@@ -2184,6 +2498,15 @@ impl QuickGitApp {
     /// Filled primary button matching Kotlin Chromebook chrome (light accent pill).
     fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
+        // Fill the width only when the button has a line to itself. In a row,
+        // stretching it pushes every sibling off a phone screen, and the
+        // overflow then widens all the widgets drawn below it.
+        let fill_line = !ui.layout().is_horizontal() && ui.available_width() < 420.0;
+        let min_w = if fill_line {
+            ui.available_width().max(0.0)
+        } else {
+            0.0
+        };
         ui.add(
             egui::Button::new(
                 egui::RichText::new(label)
@@ -2192,7 +2515,7 @@ impl QuickGitApp {
             )
             .fill(pal.accent)
             .rounding(egui::Rounding::same(18.0_f32))
-            .min_size(egui::vec2(0.0_f32, 32.0_f32)),
+            .min_size(egui::vec2(min_w, 32.0_f32)),
         )
     }
 
@@ -2270,7 +2593,7 @@ impl QuickGitApp {
     }
 
     /// Card frame matching Kotlin Chromebook panel cards.
-    fn chrome_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    fn chrome_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
         let pal = crate::ui::theme::current();
         egui::Frame::none()
             .fill(pal.panel)
@@ -2280,7 +2603,12 @@ impl QuickGitApp {
                 pal.border.gamma_multiply(0.5_f32),
             ))
             .inner_margin(egui::Margin::same(16.0_f32))
-            .show(ui, content);
+            .show(ui, |ui| {
+                // Otherwise each card shrinks to its longest line.
+                ui.set_width(ui.available_width());
+                content(ui);
+            })
+            .response
     }
 
     /// Centered dialog card for workspace panels in Chromebook mode.
@@ -2352,7 +2680,14 @@ impl QuickGitApp {
                         .max_height(body_h)
                         .show(ui, |ui| {
                             ui.set_width(w - 8.0_f32);
-                            content(ui);
+                            // Left-align form content (outer vertical_centered centers short labels).
+                            ui.with_layout(
+                                egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
+                                |ui| {
+                                    ui.set_min_width(w - 8.0_f32);
+                                    content(ui);
+                                },
+                            );
                             Self::keep_focus_visible(ui);
                             // Keeps the last button clear of the scroll clip edge.
                             ui.add_space(6.0_f32);
@@ -2398,6 +2733,74 @@ impl QuickGitApp {
                 cursor_rect: rect,
             });
         });
+    }
+
+    /// Full-screen dim behind a modal card. Blocks interaction with widgets
+    /// underneath (Middle layer) without competing with the Foreground card.
+    /// Returns true when the user clicked outside the given card rect or pressed Escape.
+    fn modal_dim_wants_close(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        card_rect: egui::Rect,
+    ) -> bool {
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new(id))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
+                // Absorb pointer hits so widgets under the modal stay inert.
+                let _ = ui.allocate_rect(screen, egui::Sense::click());
+            });
+
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        // The tap that opened the modal is still in the pointer stream this frame.
+        // Suppress outside-close until the pointer is fully up again.
+        if self.modal_suppress_outside {
+            let still_down = ctx.input(|i| i.pointer.any_down() || i.pointer.any_click());
+            if !still_down {
+                self.modal_suppress_outside = false;
+            }
+            if escape {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.modal_suppress_outside = false;
+                return true;
+            }
+            return false;
+        }
+        let outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .map(|p| !card_rect.contains(p))
+                    .unwrap_or(false)
+        });
+        if escape || outside {
+            // Drop text-field focus so the next screen is not stuck "active".
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_modal_overlays(&mut self) {
+        self.git_actions_step = None;
+        self.show_run_workflow = false;
+        self.show_add_remote = false;
+        self.show_new_repo = false;
+        self.modal_suppress_outside = false;
     }
 
     fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str, dark: bool) -> egui::Response {
@@ -2690,6 +3093,46 @@ impl QuickGitApp {
         self.storage_access_requester = Some(requester);
     }
 
+    /// Platform MediaStore / SAF-style directory listing to find files readdir misses.
+    #[allow(clippy::type_complexity)]
+    pub fn set_device_dir_supplement(
+        &mut self,
+        lister: Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>,
+    ) {
+        self.device_dir_supplement = Some(lister);
+    }
+
+    /// Open URLs with an in-app browser (Chrome Custom Tabs on Android).
+    pub fn set_url_opener(&mut self, opener: Box<dyn Fn(&str) + Send>) {
+        self.url_opener = Some(opener);
+    }
+
+    /// Save a file into the public Downloads folder (MediaStore on Android).
+    #[allow(clippy::type_complexity)]
+    pub fn set_download_saver(
+        &mut self,
+        saver: Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>,
+    ) {
+        self.download_saver = Some(saver);
+    }
+
+    /// Open a URL in the in-app browser overlay (+ platform Custom Tabs when available).
+    fn open_in_app_browser(&mut self, title: &str, url: &str) {
+        if url.is_empty() {
+            self.error_msg = "No URL to open.".into();
+            return;
+        }
+        self.in_app_browser = Some(InAppBrowser {
+            title: title.to_string(),
+            url: url.to_string(),
+        });
+        if let Some(ref opener) = self.url_opener {
+            opener(url);
+        } else {
+            let _ = open::that(url);
+        }
+    }
+
     fn has_all_files_access(&self) -> bool {
         self.storage_access_checker
             .as_ref()
@@ -2705,24 +3148,47 @@ impl QuickGitApp {
 
     /// Preferred shared-storage root for the device file manager.
     fn device_storage_root() -> PathBuf {
-        // Common Android shared storage; fall back to HOME or /sdcard.
-        for candidate in [
-            "/storage/emulated/0",
-            "/sdcard",
-            "/storage/self/primary",
-        ] {
-            let p = PathBuf::from(candidate);
-            if p.is_dir() {
-                return p;
+        Self::device_storage_roots()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// All readable storage roots (primary + secondary volumes), Kotlin parity.
+    fn device_storage_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let candidates = ["/storage/emulated/0", "/sdcard", "/storage/self/primary"];
+        for c in candidates {
+            let p = PathBuf::from(c);
+            if p.is_dir() && !roots.iter().any(|r| r == &p) {
+                roots.push(p);
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let p = PathBuf::from(home);
-            if p.is_dir() {
-                return p;
+        // Secondary volumes under /storage/<uuid>
+        if let Ok(rd) = fs::read_dir("/storage") {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if name == "emulated" || name == "self" || name.starts_with('.') {
+                    continue;
+                }
+                let p = ent.path();
+                if p.is_dir() && !roots.iter().any(|r| r == &p) {
+                    roots.push(p);
+                }
             }
         }
-        PathBuf::from("/")
+        if roots.is_empty() {
+            if let Ok(home) = std::env::var("HOME") {
+                let p = PathBuf::from(home);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+        }
+        if roots.is_empty() {
+            roots.push(PathBuf::from("/"));
+        }
+        roots
     }
 
     fn open_device_picker(&mut self, kind: DevicePickerKind, title: &str) {
@@ -2730,7 +3196,21 @@ impl QuickGitApp {
     }
 
     fn open_device_picker_with_hint(&mut self, kind: DevicePickerKind, title: &str, hint: &str) {
-        let cwd = Self::device_storage_root();
+        // Prefer the public Download folder for uploads so files are easier to find.
+        let cwd = match kind {
+            DevicePickerKind::ImportFile | DevicePickerKind::ImportFolder => {
+                Self::device_download_dir().unwrap_or_else(Self::device_storage_root)
+            }
+            DevicePickerKind::OpenRepo => Self::device_storage_root(),
+        };
+        // Without All files access, Android often only exposes folders via readdir.
+        if matches!(
+            kind,
+            DevicePickerKind::ImportFile | DevicePickerKind::ImportFolder
+        ) && !self.has_all_files_access()
+        {
+            self.request_all_files_access();
+        }
         let mut picker = DevicePicker {
             kind,
             title: title.to_string(),
@@ -2741,46 +3221,40 @@ impl QuickGitApp {
             cursor: None,
             error: String::new(),
         };
-        Self::device_picker_load_entries(&mut picker);
+        let extras = self.device_dir_extras(&picker.cwd);
+        Self::device_picker_load_entries(&mut picker, &extras);
         self.device_picker = Some(picker);
     }
 
-    /// Copy/overwrite helper: resolve source path for a target basename.
-    /// Prefer an explicitly selected device path with the same name; else src_root/name.
-    fn resolve_overwrite_source(
-        src_root: &Path,
-        selected: &HashSet<PathBuf>,
-        target: &Path,
-    ) -> PathBuf {
-        let name = target
-            .file_name()
-            .map(|s| s.to_os_string())
-            .unwrap_or_default();
-        if let Some(src) = selected.iter().find(|p| p.file_name() == Some(name.as_os_str())) {
-            return src.clone();
+    /// Public Download folder when it exists on the device.
+    fn device_download_dir() -> Option<PathBuf> {
+        for c in [
+            "/storage/emulated/0/Download",
+            "/sdcard/Download",
+            "/storage/emulated/0/Downloads",
+            "/sdcard/Downloads",
+        ] {
+            let p = PathBuf::from(c);
+            if p.is_dir() {
+                return Some(p);
+            }
         }
-        src_root.join(name)
+        None
     }
 
-    fn apply_overwrite_pair(target: &Path, src: &Path) -> Result<(), String> {
-        if !src.exists() {
-            return Err(format!(
-                "missing source for '{}': {}",
-                target
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                src.display()
-            ));
-        }
-        if target.is_dir() || src.is_dir() {
-            copy_dir_recursive(src, target)
-        } else {
-            fs::copy(src, target).map(|_| ()).map_err(|e| e.to_string())
-        }
+    fn device_dir_extras(&self, dir: &Path) -> Vec<(PathBuf, String, bool)> {
+        self.device_dir_supplement
+            .as_ref()
+            .map(|f| f(dir))
+            .unwrap_or_default()
     }
 
-    fn device_picker_load_entries(picker: &mut DevicePicker) {
+    fn device_picker_reload(&self, picker: &mut DevicePicker) {
+        let extras = self.device_dir_extras(&picker.cwd);
+        Self::device_picker_load_entries(picker, &extras);
+    }
+
+    fn device_picker_load_entries(picker: &mut DevicePicker, extras: &[(PathBuf, String, bool)]) {
         picker.entries.clear();
         picker.error.clear();
         let rd = match fs::read_dir(&picker.cwd) {
@@ -2794,24 +3268,63 @@ impl QuickGitApp {
             }
         };
         let mut entries = Vec::new();
+        let mut seen = HashSet::new();
         for ent in rd.flatten() {
             let path = ent.path();
             let name = ent.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            // Hidden files can be uploaded. Git metadata never can.
+            if name == ".git" || name == "." || name == ".." {
                 continue;
             }
-            let is_dir = path.is_dir();
+            // Prefer DirEntry file_type — more reliable than path.is_dir() on Android
+            // when some metadata paths are restricted.
+            let is_dir = ent
+                .file_type()
+                .map(|ft| ft.is_dir())
+                .unwrap_or_else(|_| path.is_dir());
+            seen.insert(path.clone());
             entries.push(DeviceFmEntry { path, name, is_dir });
         }
-        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
+
+        // MediaStore / platform supplement can surface files that readdir hid.
+        for (path, name, is_dir) in extras {
+            if name == ".git" || name == "." || name == ".." {
+                continue;
+            }
+            if seen.insert(path.clone()) {
+                entries.push(DeviceFmEntry {
+                    path: path.clone(),
+                    name: name.clone(),
+                    is_dir: *is_dir,
+                });
+            }
+        }
+
+        // ImportFile: show files first so they are not buried under many folders.
+        // Other modes: folders first (navigation).
+        let files_first = matches!(picker.kind, DevicePickerKind::ImportFile);
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir, files_first) {
+            (false, true, true) => std::cmp::Ordering::Less,
+            (true, false, true) => std::cmp::Ordering::Greater,
+            (true, false, false) => std::cmp::Ordering::Less,
+            (false, true, false) => std::cmp::Ordering::Greater,
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         });
         picker.entries = entries;
+
+        let file_count = picker.entries.iter().filter(|e| !e.is_dir).count();
+        if file_count == 0
+            && matches!(picker.kind, DevicePickerKind::ImportFile)
+            && picker.error.is_empty()
+        {
+            picker.error = format!(
+                "No files visible in {}. Grant All files access (button above), then tap Refresh. Android hides shared-storage files from apps without that permission.",
+                picker.cwd.display()
+            );
+        }
     }
 
-    fn device_picker_go_up(picker: &mut DevicePicker) {
+    fn device_picker_go_up(&self, picker: &mut DevicePicker) {
         if let Some(parent) = picker.cwd.parent() {
             if parent.as_os_str().is_empty() {
                 return;
@@ -2819,16 +3332,16 @@ impl QuickGitApp {
             picker.cwd = parent.to_path_buf();
             picker.selected.clear();
             picker.cursor = None;
-            Self::device_picker_load_entries(picker);
+            self.device_picker_reload(picker);
         }
     }
 
-    fn device_picker_enter(picker: &mut DevicePicker, path: PathBuf) {
+    fn device_picker_enter(&self, picker: &mut DevicePicker, path: PathBuf) {
         if path.is_dir() {
             picker.cwd = path;
             picker.selected.clear();
             picker.cursor = None;
-            Self::device_picker_load_entries(picker);
+            self.device_picker_reload(picker);
         }
     }
 
@@ -2851,51 +3364,22 @@ impl QuickGitApp {
                 }
             }
             DevicePickerKind::ImportFile => {
-                let Some(src) = picker
-                    .selected
-                    .iter()
-                    .find(|p| p.is_file())
-                    .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
-                else {
-                    self.error_msg = "Select one or more files to import.".into();
+                // Multi-select on device only: copy into the current repo folder.
+                // Same basename replaces existing files/folders automatically.
+                let mut items: Vec<PathBuf> = picker.selected.iter().cloned().collect();
+                if items.is_empty() {
+                    if let Some(c) = picker.cursor.clone() {
+                        items.push(c);
+                    }
+                }
+                if items.is_empty() {
+                    self.error_msg = "Select one or more files or folders to upload.".into();
                     return;
-                };
-                // Multi: import every selected file
-                let files: Vec<PathBuf> = if picker.selected.is_empty() {
-                    vec![src]
-                } else {
-                    picker
-                        .selected
-                        .iter()
-                        .filter(|p| p.is_file())
-                        .cloned()
-                        .collect()
-                };
+                }
                 let Some(dest_dir) = self.fm_abs() else {
                     return;
                 };
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for src in files {
-                    let name = src
-                        .file_name()
-                        .map(|s| s.to_os_string())
-                        .unwrap_or_else(|| "imported".into());
-                    let dest = dest_dir.join(name);
-                    match fs::copy(&src, &dest) {
-                        Ok(_) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", src.display())),
-                    }
-                }
-                self.status_msg = format!("Imported {ok} file(s).");
-                if errors.is_empty() {
-                    self.error_msg.clear();
-                } else {
-                    self.error_msg = errors.join("; ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
+                self.upload_into(&dest_dir, &items);
             }
             DevicePickerKind::ImportFolder => {
                 let folders: Vec<PathBuf> = if !picker.selected.is_empty() {
@@ -2914,143 +3398,114 @@ impl QuickGitApp {
                 let Some(dest_dir) = self.fm_abs() else {
                     return;
                 };
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for src in folders {
-                    let name = src
-                        .file_name()
-                        .map(|s| s.to_os_string())
-                        .unwrap_or_else(|| "imported".into());
-                    let dest = dest_dir.join(name);
-                    match copy_dir_recursive(&src, &dest) {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", src.display())),
-                    }
-                }
-                self.status_msg = format!("Imported {ok} folder(s).");
-                if errors.is_empty() {
-                    self.error_msg.clear();
-                } else {
-                    self.error_msg = errors.join("; ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
+                self.upload_into(&dest_dir, &folders);
             }
-            DevicePickerKind::OverwriteFile => {
-                let Some(src) = picker
-                    .selected
-                    .iter()
-                    .find(|p| p.is_file())
-                    .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
-                else {
-                    self.error_msg = "Select a local file to overwrite with.".into();
-                    return;
-                };
-                let Some(target) = self.fm_selected.iter().find(|p| p.is_file()).cloned() else {
-                    self.error_msg = "No file selected in the repository.".into();
-                    return;
-                };
-                match fs::copy(&src, &target) {
-                    Ok(_) => {
-                        self.status_msg =
-                            format!("Overwrote {} with {}", target.display(), src.display());
-                        self.error_msg.clear();
-                        self.fm_load_preview(&target);
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e.to_string(),
+        }
+    }
+
+    /// Merge `sources` into `dest_dir`, then stage every file that was written.
+    fn upload_into(&mut self, dest_dir: &Path, sources: &[PathBuf]) {
+        let mut written = Vec::new();
+        let mut errors = Vec::new();
+        for src in sources {
+            let dest = dest_dir.join(src.file_name().unwrap_or("imported".as_ref()));
+            match copy_merge(src, &dest) {
+                Ok(upload) => {
+                    written.extend(upload.written);
+                    errors.extend(upload.failed);
                 }
+                Err(e) => errors.push(format!("{}: {e}", src.display())),
             }
-            DevicePickerKind::OverwriteFolder => {
-                let Some(src) = picker
-                    .selected
-                    .iter()
-                    .find(|p| p.is_dir())
-                    .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_dir()))
-                    .or(Some(picker.cwd.clone()))
-                else {
-                    self.error_msg = "Select a local folder to overwrite with.".into();
-                    return;
-                };
-                let Some(target) = self.fm_selected.iter().find(|p| p.is_dir()).cloned() else {
-                    self.error_msg = "No folder selected in the repository.".into();
-                    return;
-                };
-                match copy_dir_recursive(&src, &target) {
-                    Ok(()) => {
-                        self.status_msg = format!(
-                            "Overwrote folder {} with {}",
-                            target.display(),
-                            src.display()
+        }
+        let mut msg = format!("Uploaded {} file(s).", written.len());
+        if let Some(repo) = self.repo.as_ref() {
+            match CommitService::stage_uploaded(repo, &written) {
+                Ok(0) => msg.push_str(" Staged."),
+                Ok(n) => msg.push_str(&format!(" Staged all but {n} ignored by .gitignore.")),
+                Err(e) => errors.push(format!("staging: {e}")),
+            }
+        }
+        self.status_msg = msg;
+        self.error_msg = errors.join("; ");
+        self.refresh_fm();
+        self.refresh_after_worktree_change();
+    }
+
+    /// In-app browser overlay: shows the live URL chrome and re-opens Custom Tabs.
+    fn ui_in_app_browser(&mut self, ctx: &egui::Context) {
+        let Some(browser) = self.in_app_browser.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut reopen = false;
+        let safe = ctx.available_rect();
+        egui::Area::new(egui::Id::new("in_app_browser"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(safe.min)
+            .constrain_to(safe)
+            .show(ctx, |ui| {
+                ui.set_min_size(safe.size());
+                ui.set_max_size(safe.size());
+                let pal = crate::ui::theme::current();
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Back,
+                                32.0,
+                                "Back",
+                                false,
+                                true,
+                                pal.accent,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&browser.title)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(pal.text),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&browser.url)
+                                        .size(11.5)
+                                        .color(pal.muted),
+                                );
+                            });
+                        });
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Live GitHub Actions page opens in an in-app browser tab. Use Back here when you are done watching.",
+                            )
+                            .size(13.0)
+                            .color(pal.muted),
                         );
-                        self.error_msg.clear();
-                        self.refresh_fm();
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e,
-                }
+                        ui.add_space(16.0);
+                        if Self::primary_button(ui, "Open live page").clicked() {
+                            reopen = true;
+                        }
+                        ui.add_space(8.0);
+                        if Self::outline_button(ui, "Close").clicked() {
+                            close = true;
+                        }
+                    });
+            });
+        if reopen {
+            if let Some(ref opener) = self.url_opener {
+                opener(&browser.url);
+            } else {
+                let _ = open::that(&browser.url);
             }
-            DevicePickerKind::OverwriteMulti => {
-                // 1) Explicit multi-select in the device browser wins (match by basename).
-                // 2) Else use the chosen folder (cwd / single selected dir) as the root
-                //    and look up each target by basename under it.
-                let src_root = {
-                    let from_sel = picker
-                        .selected
-                        .iter()
-                        .find(|p| p.is_dir())
-                        .cloned();
-                    let from_cursor = picker.cursor.filter(|p| p.is_dir());
-                    // Prefer cwd when the user is "using this folder" (cursor == cwd).
-                    if picker.cursor.as_ref() == Some(&picker.cwd) {
-                        picker.cwd.clone()
-                    } else if picker.selected.iter().any(|p| p.is_file() || p.is_dir())
-                        && !picker.selected.iter().any(|p| p.is_dir() && p != &picker.cwd)
-                        && picker.selected.iter().all(|p| {
-                            p.parent().map(|par| par == picker.cwd).unwrap_or(false)
-                        })
-                    {
-                        // All selected items live directly in cwd — use cwd as root.
-                        picker.cwd.clone()
-                    } else {
-                        from_cursor
-                            .or(from_sel)
-                            .unwrap_or_else(|| picker.cwd.clone())
-                    }
-                };
-                let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for target in &targets {
-                    let src = Self::resolve_overwrite_source(
-                        &src_root,
-                        &picker.selected,
-                        target,
-                    );
-                    match Self::apply_overwrite_pair(target, &src) {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(e),
-                    }
-                }
-                let total = targets.len();
-                if ok == 0 {
-                    self.status_msg.clear();
-                    self.error_msg = format!(
-                        "Overwrite failed (0/{total}). Open the folder that contains the matching names (not a subfolder). {}",
-                        errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
-                    );
-                } else if errors.is_empty() {
-                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                    self.error_msg.clear();
-                } else {
-                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                    self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
-            }
+        }
+        if close {
+            self.in_app_browser = None;
         }
     }
 
@@ -3065,158 +3520,336 @@ impl QuickGitApp {
         let mut go_up = false;
         let mut enter: Option<PathBuf> = None;
         let mut toggle: Option<PathBuf> = None;
-        let mut set_cursor: Option<PathBuf> = None;
+        let mut select_all = false;
         let mut request_perm = false;
         let mut refresh = false;
+        let mut jump_root: Option<PathBuf> = None;
 
+        // Stay inside AndroidShell system-bar padding — not under status / nav bars.
+        let safe = ctx.available_rect();
         egui::Area::new(egui::Id::new("device_file_manager"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(0.0, 0.0))
+            .fixed_pos(safe.min)
+            .constrain_to(safe)
             .show(ctx, |ui| {
-                let screen = ctx.screen_rect();
-                ui.set_min_size(screen.size());
+                ui.set_min_size(safe.size());
+                ui.set_max_size(safe.size());
                 let pal = crate::ui::theme::current();
+                let narrow = safe.width() < 600.0;
                 egui::Frame::none()
                     .fill(pal.bg)
-                    .inner_margin(egui::Margin::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                     .show(ui, |ui| {
                         let Some(picker) = self.device_picker.as_ref() else {
                             return;
                         };
-                        ui.horizontal(|ui| {
-                            ui.heading(&picker.title);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Cancel").clicked() {
-                                    close = true;
+                        ui.set_min_width((safe.width() - 24.0).max(0.0));
+                        ui.with_layout(
+                            egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    // Right to left: reserve Cancel first. A title laid out
+                                    // first never wraps and runs underneath the button.
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Min),
+                                        |ui| {
+                                            if Self::outline_button(ui, "Cancel").clicked() {
+                                                close = true;
+                                            }
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&picker.title)
+                                                        .size(17.0)
+                                                        .strong()
+                                                        .color(pal.text),
+                                                )
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                });
+                                if !picker.hint.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&picker.hint)
+                                            .size(12.0)
+                                            .color(pal.accent),
+                                    );
                                 }
-                            });
-                        });
-                        if !picker.hint.is_empty() {
-                            ui.label(
-                                egui::RichText::new(&picker.hint)
-                                    .size(12.0)
-                                    .color(pal.accent),
-                            );
-                        }
-                        ui.label(
-                            egui::RichText::new(picker.cwd.display().to_string())
-                                .size(12.0)
-                                .color(pal.muted),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("↑ Up").clicked() {
-                                go_up = true;
-                            }
-                            if ui.button("↻ Refresh").clicked() {
-                                refresh = true;
-                            }
-                            if !self.has_all_files_access() {
-                                if ui
-                                    .button("Grant All files access…")
-                                    .on_hover_text(
-                                        "Opens system Settings so QuickGitNext can read and write shared storage.",
+
+                                // Always show permission controls on Android-style
+                                // pickers so the user can open Settings even if the
+                                // grant check is wrong or the banner was easy to miss.
+                                let storage_checker_present =
+                                    self.storage_access_checker.is_some();
+                                if storage_checker_present
+                                    || matches!(
+                                        picker.kind,
+                                        DevicePickerKind::ImportFile
+                                            | DevicePickerKind::ImportFolder
                                     )
-                                    .clicked()
                                 {
-                                    request_perm = true;
-                                }
-                            } else {
-                                ui.label(
-                                    egui::RichText::new("All files access: granted")
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                );
-                            }
-                        });
-                        if !picker.error.is_empty() {
-                            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &picker.error);
-                        }
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Tap to select · double-tap / Open to enter folders · multi-select with checkboxes",
-                            )
-                            .size(11.5)
-                            .color(pal.muted),
-                        );
-                        ui.separator();
-                        let allow_multi = matches!(
-                            picker.kind,
-                            DevicePickerKind::ImportFile
-                                | DevicePickerKind::ImportFolder
-                                | DevicePickerKind::OverwriteMulti
-                        );
-                        egui::ScrollArea::vertical()
-                            .max_height(screen.height() - 180.0)
-                            .show(ui, |ui| {
-                                for ent in &picker.entries {
-                                    let is_sel = picker.selected.contains(&ent.path)
-                                        || picker.cursor.as_ref() == Some(&ent.path);
-                                    ui.horizontal(|ui| {
-                                        if allow_multi {
-                                            let mut checked = picker.selected.contains(&ent.path);
-                                            if ui.checkbox(&mut checked, "").changed() {
-                                                toggle = Some(ent.path.clone());
-                                            }
-                                        }
-                                        let label = if ent.is_dir {
-                                            format!("📁 {}/", ent.name)
-                                        } else {
-                                            format!("📄 {}", ent.name)
-                                        };
-                                        let resp = ui.selectable_label(is_sel, label);
-                                        if resp.clicked() {
-                                            set_cursor = Some(ent.path.clone());
-                                            if allow_multi {
-                                                toggle = Some(ent.path.clone());
-                                            }
-                                        }
-                                        if ent.is_dir
-                                            && (resp.double_clicked()
-                                                || ui.small_button("Open").clicked())
+                                    let granted = self.has_all_files_access();
+                                    ui.add_space(6.0);
+                                    if granted {
+                                        ui.label(
+                                            egui::RichText::new("All files access: granted")
+                                                .size(12.0)
+                                                .color(pal.muted),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Android hides shared-storage files without All files access. Tap the button, enable access for QuickGitNext, then Refresh.",
+                                            )
+                                            .size(12.0)
+                                            .color(pal.muted),
+                                        );
+                                        ui.add_space(4.0);
+                                        if Self::primary_button(ui, "All files access").clicked()
                                         {
-                                            enter = Some(ent.path.clone());
+                                            request_perm = true;
+                                        }
+                                    }
+                                    // Still offer the button when granted so the user
+                                    // can reopen Settings if access was revoked.
+                                    if granted
+                                        && Self::outline_button(ui, "All files access…").clicked()
+                                    {
+                                        request_perm = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                }
+
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Files are listed first when uploading. Check items to multi-select, then Upload. Tap Open on a folder to browse into it. Scroll if the list is long.",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.muted),
+                                );
+                                ui.add_space(4.0);
+
+                                let roots = Self::device_storage_roots();
+                                if roots.len() > 1 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for root in roots.iter().take(4) {
+                                            let raw = root
+                                                .file_name()
+                                                .map(|s| s.to_string_lossy().into_owned())
+                                                .unwrap_or_default();
+                                            let label = if raw.is_empty() || raw == "0" {
+                                                if root.as_os_str().to_string_lossy().contains("emulated")
+                                                {
+                                                    "Internal".to_string()
+                                                } else {
+                                                    "storage".to_string()
+                                                }
+                                            } else {
+                                                raw
+                                            };
+                                            let selected = picker.cwd.starts_with(root);
+                                            if ui.selectable_label(selected, &label).clicked() {
+                                                jump_root = Some(root.clone());
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                }
+
+                                ui.horizontal(|ui| {
+                                    // Buttons first, so only the path is shortened.
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if !picker.entries.is_empty()
+                                                && ui.button("Select all").clicked()
+                                            {
+                                                select_all = true;
+                                            }
+                                            if ui.button("Refresh").clicked() {
+                                                refresh = true;
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            picker.cwd.parent().is_some(),
+                                                            egui::Button::new("Up"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        go_up = true;
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(
+                                                                picker.cwd.display().to_string(),
+                                                            )
+                                                            .size(12.0)
+                                                            .color(pal.muted),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+
+                                let folder_count =
+                                    picker.entries.iter().filter(|e| e.is_dir).count();
+                                let file_count =
+                                    picker.entries.len().saturating_sub(folder_count);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{folder_count} folder{} · {file_count} file{}",
+                                        if folder_count == 1 { "" } else { "s" },
+                                        if file_count == 1 { "" } else { "s" },
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.muted),
+                                );
+
+                                if !picker.error.is_empty() {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(220, 80, 80),
+                                        &picker.error,
+                                    );
+                                }
+
+                                ui.separator();
+
+                                let allow_multi = matches!(
+                                    picker.kind,
+                                    DevicePickerKind::ImportFile
+                                        | DevicePickerKind::ImportFolder
+                                );
+                                // Give the list whatever the footer does not need. The footer's
+                                // height depends on picker kind, font scale and button size, so
+                                // use last frame's measurement rather than a constant.
+                                let footer_id = ui.id().with("picker_footer_h");
+                                let footer_h = ui
+                                    .data(|d| d.get_temp::<f32>(footer_id))
+                                    .unwrap_or(180.0);
+                                // 10.0 is the frame's bottom margin.
+                                let list_h = (safe.bottom() - 10.0 - ui.cursor().top() - footer_h)
+                                    .max(80.0);
+
+                                egui::ScrollArea::vertical()
+                                    .max_height(list_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for ent in &picker.entries {
+                                            let is_sel = picker.selected.contains(&ent.path);
+                                            ui.horizontal(|ui| {
+                                                if allow_multi {
+                                                    let mut checked = is_sel;
+                                                    if ui.checkbox(&mut checked, "").changed() {
+                                                        toggle = Some(ent.path.clone());
+                                                    }
+                                                }
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                let kind =
+                                                    if ent.is_dir { "[dir]" } else { "[file]" };
+                                                let resp = ui.selectable_label(
+                                                    is_sel,
+                                                    format!("{kind}  {}", ent.name),
+                                                );
+                                                // Tap a folder row to open it; tap a file to select.
+                                                if resp.clicked() {
+                                                    if ent.is_dir {
+                                                        enter = Some(ent.path.clone());
+                                                    } else {
+                                                        toggle = Some(ent.path.clone());
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        if picker.entries.is_empty() && picker.error.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("Empty folder")
+                                                    .color(pal.muted)
+                                                    .italics(),
+                                            );
+                                        }
+                                    });
+
+                                let footer_top = ui.cursor().top();
+                                ui.separator();
+                                let n = picker.selected.len();
+                                let n_files =
+                                    picker.selected.iter().filter(|p| p.is_file()).count();
+                                let n_dirs = n.saturating_sub(n_files);
+                                let action_label = if n == 0 {
+                                    "Add selected".to_string()
+                                } else if n_files > 0 && n_dirs > 0 {
+                                    format!("Add {n}")
+                                } else if n_files > 0 {
+                                    if n_files == 1 {
+                                        "Add 1 file".into()
+                                    } else {
+                                        format!("Add {n_files} files")
+                                    }
+                                } else if n_dirs == 1 {
+                                    "Add 1 folder".into()
+                                } else {
+                                    format!("Add {n_dirs} folders")
+                                };
+
+                                let show_folder_btn = matches!(
+                                    picker.kind,
+                                    DevicePickerKind::OpenRepo
+                                        | DevicePickerKind::ImportFolder
+                                );
+
+                                if narrow {
+                                    if Self::primary_button(ui, &action_label).clicked() && n > 0
+                                    {
+                                        confirm = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if show_folder_btn
+                                        && Self::outline_button(ui, "Add this folder").clicked()
+                                    {
+                                        use_cwd = true;
+                                        confirm = true;
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if show_folder_btn
+                                            && Self::outline_button(ui, "Add this folder")
+                                                .clicked()
+                                        {
+                                            use_cwd = true;
+                                            confirm = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                n > 0
+                                                    || matches!(
+                                                        picker.kind,
+                                                        DevicePickerKind::OpenRepo
+                                                    ),
+                                                egui::Button::new(&action_label)
+                                                    .min_size(egui::vec2(140.0, 36.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            confirm = true;
                                         }
                                     });
                                 }
-                            });
-                        ui.separator();
-                        let n = picker.selected.len();
-                        let status = if n > 0 {
-                            format!("{n} selected")
-                        } else if let Some(ref c) = picker.cursor {
-                            format!("Current: {}", c.display())
-                        } else {
-                            format!("Folder: {}", picker.cwd.display())
-                        };
-                        ui.label(egui::RichText::new(status).size(12.0).color(pal.muted));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new("Use selection")
-                                        .min_size(egui::vec2(140.0, 36.0)),
-                                )
-                                .clicked()
-                            {
-                                confirm = true;
-                            }
-                            if matches!(
-                                picker.kind,
-                                DevicePickerKind::OpenRepo
-                                    | DevicePickerKind::ImportFolder
-                                    | DevicePickerKind::OverwriteFolder
-                                    | DevicePickerKind::OverwriteMulti
-                            ) && ui
-                                .button("Use this folder")
-                                .on_hover_text("Use the current directory without selecting a child")
-                                .clicked()
-                            {
-                                // Flag: confirm uses cwd when cursor/selection empty.
-                                use_cwd = true;
-                                confirm = true;
-                            }
-                        });
+
+                                let used = ui.min_rect().bottom() - footer_top;
+                                if (used - footer_h).abs() > 0.5 {
+                                    ui.data_mut(|d| d.insert_temp(footer_id, used));
+                                    ui.ctx().request_repaint();
+                                }
+                            },
+                        );
                     });
             });
 
@@ -3227,41 +3860,55 @@ impl QuickGitApp {
             self.device_picker = None;
             return;
         }
-        if let Some(picker) = self.device_picker.as_mut() {
+        // Take the picker so reload/go_up/enter can use &self without conflicting
+        // with a mutable borrow of self.device_picker.
+        if let Some(mut picker) = self.device_picker.take() {
+            if let Some(root) = jump_root {
+                picker.cwd = root;
+                picker.selected.clear();
+                picker.cursor = None;
+                self.device_picker_reload(&mut picker);
+            }
             if go_up {
-                Self::device_picker_go_up(picker);
+                self.device_picker_go_up(&mut picker);
             }
             if refresh {
-                Self::device_picker_load_entries(picker);
+                self.device_picker_reload(&mut picker);
             }
             if let Some(path) = enter {
-                Self::device_picker_enter(picker, path);
+                self.device_picker_enter(&mut picker, path);
             }
-            if let Some(path) = set_cursor {
-                picker.cursor = Some(path);
+            if select_all {
+                for ent in &picker.entries {
+                    picker.selected.insert(ent.path.clone());
+                }
             }
             if let Some(path) = toggle {
                 if picker.selected.contains(&path) {
                     picker.selected.remove(&path);
+                    if picker.cursor.as_ref() == Some(&path) {
+                        picker.cursor = None;
+                    }
                 } else {
-                    picker.selected.insert(path);
+                    picker.selected.insert(path.clone());
+                    picker.cursor = Some(path);
                 }
             }
-        }
-        if use_cwd {
-            if let Some(picker) = self.device_picker.as_mut() {
-                picker.cursor = Some(picker.cwd.clone());
-            }
+            self.device_picker = Some(picker);
         }
         if confirm {
+            if use_cwd {
+                if let Some(picker) = self.device_picker.as_mut() {
+                    picker.cursor = Some(picker.cwd.clone());
+                    if picker.selected.is_empty() {
+                        picker.selected.insert(picker.cwd.clone());
+                    }
+                }
+            }
             self.device_picker_confirm();
         }
     }
 
-    /// Push egui's `copied_text` to the system clipboard (Android).
-    ///
-    /// Call after the UI has been built for the frame so selection Copy /
-    /// `ctx.copy_text` have filled the output.
     pub fn flush_clipboard_copy(&self, ctx: &egui::Context) {
         let Some(ref write) = self.clipboard_writer else {
             return;
@@ -3307,10 +3954,32 @@ impl QuickGitApp {
         }
     }
 
+    /// A text field with its Paste button on the same row.
+    fn paste_field(
+        ui: &mut egui::Ui,
+        clipboard: &Option<ClipboardReader>,
+        target: &mut String,
+        status: &mut String,
+        configure: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+    ) {
+        ui.horizontal(|ui| {
+            // Right to left: an infinite-width field added first would take the
+            // whole row and leave the button off-screen.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::paste_button(ui, clipboard, target, status);
+                let edit = egui::TextEdit::singleline(target).desired_width(f32::INFINITY);
+                ui.add(configure(edit));
+            });
+        });
+    }
+
     fn track_navigation(&mut self) {
         if self.panel == self.nav_current {
             return;
         }
+        // Leaving a screen must dismiss any dimmed modal; otherwise the dim
+        // layer can stick until the process is restarted.
+        self.clear_modal_overlays();
         self.nav_history.push(self.nav_current);
         if self.nav_history.len() > NAV_HISTORY_LIMIT {
             self.nav_history.remove(0);
@@ -3358,6 +4027,14 @@ impl QuickGitApp {
             self.show_run_workflow = false;
             return true;
         }
+        if self.in_app_browser.is_some() {
+            self.in_app_browser = None;
+            return true;
+        }
+        if self.panel == Panel::Actions && self.job_log_id.is_some() {
+            self.close_job_log();
+            return true;
+        }
 
         if self.close_sub_view() {
             return true;
@@ -3383,10 +4060,14 @@ impl QuickGitApp {
     /// Close the innermost drill-down view of the current panel, if one is open.
     fn close_sub_view(&mut self) -> bool {
         match self.panel {
+            Panel::Actions if self.job_log_id.is_some() => {
+                self.close_job_log();
+            }
             Panel::Actions if self.watched_run.is_some() || self.watched_run_id.is_some() => {
                 self.watched_run_id = None;
                 self.watched_run = None;
                 self.watched_jobs.clear();
+                self.close_job_log();
             }
             Panel::Releases if self.release_detail_id.is_some() => {
                 self.release_detail_id = None;
@@ -3432,8 +4113,11 @@ impl eframe::App for QuickGitApp {
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
         self.poll_git_net_job();
+        self.poll_pending_actions(ctx);
         // Built-in device file manager (Android all-files browser) draws above the app.
         self.ui_device_picker(ctx);
+        // In-app browser chrome (Custom Tabs is launched underneath).
+        self.ui_in_app_browser(ctx);
         // Keep painting while a network git op runs so the spinner stays live on Windows.
         if self.git_net_job.is_some() || self.lfs_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3445,20 +4129,14 @@ impl eframe::App for QuickGitApp {
         // TextEdit receives real text without an in-app Paste button.
         if let Some(ref read) = self.clipboard {
             let needs_fill = ctx.input(|i| {
-                let paste_event = i
-                    .events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Paste(_)));
+                let paste_event = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
                 paste_event
                     || (i.modifiers.command && i.key_pressed(egui::Key::V))
                     || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
                     || (i.modifiers.shift && i.key_pressed(egui::Key::Insert))
             });
             if needs_fill {
-                if let Some(text) = read()
-                    .map(|t| t.to_string())
-                    .filter(|t| !t.is_empty())
-                {
+                if let Some(text) = read().map(|t| t.to_string()).filter(|t| !t.is_empty()) {
                     ctx.input_mut(|i| {
                         // Drop empty Paste events; keep non-empty ones.
                         i.events
@@ -3664,20 +4342,24 @@ impl eframe::App for QuickGitApp {
                     });
                 }
                 if !self.status_msg.is_empty() {
-                    ui.horizontal(|ui| {
-                        // The Chromebook panel has no padding of its own.
-                        if chromebook {
-                            ui.add_space(10.0);
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(one_line(&self.status_msg))
-                                    .size(12.0_f32)
-                                    .color(accent),
-                            )
-                            .truncate(),
-                        );
-                    });
+                    // A frame rather than a row: a row is at least one touch
+                    // target (40pt) tall, which left a large blank band.
+                    egui::Frame::none()
+                        .inner_margin(if chromebook {
+                            egui::Margin::symmetric(10.0, 6.0)
+                        } else {
+                            egui::Margin::ZERO
+                        })
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(one_line(&self.status_msg))
+                                        .size(12.0_f32)
+                                        .color(accent),
+                                )
+                                .truncate(),
+                            );
+                        });
                 }
                 if !self.error_msg.is_empty() {
                     // On phone, wrap the full message so the red clone/path error is readable.
@@ -3904,19 +4586,28 @@ impl eframe::App for QuickGitApp {
                     && Self::is_repo_panel(self.panel)
                 {
                     let watching = self.panel == Panel::Actions && self.watched_run_id.is_some();
+                    let viewing_job_log =
+                        self.panel == Panel::Actions && self.job_log_id.is_some();
                     ui.horizontal(|ui| {
-                        if watching {
+                        if viewing_job_log || watching {
                             let pal = crate::ui::theme::current();
-                            let title = self
-                                .watched_run
-                                .as_ref()
-                                .and_then(|r| {
-                                    r.name
-                                        .as_deref()
-                                        .or(r.display_title.as_deref())
-                                        .map(|s| s.to_string())
-                                })
-                                .unwrap_or_else(|| "Workflow run".into());
+                            let title = if viewing_job_log {
+                                if self.job_log_name.is_empty() {
+                                    "Job log".into()
+                                } else {
+                                    self.job_log_name.clone()
+                                }
+                            } else {
+                                self.watched_run
+                                    .as_ref()
+                                    .and_then(|r| {
+                                        r.name
+                                            .as_deref()
+                                            .or(r.display_title.as_deref())
+                                            .map(|s| s.to_string())
+                                    })
+                                    .unwrap_or_else(|| "Workflow run".into())
+                            };
                             if crate::ui::chrome_icons::chrome_icon_button(
                                 ui,
                                 crate::ui::chrome_icons::ChromeIcon::Back,
@@ -3928,9 +4619,14 @@ impl eframe::App for QuickGitApp {
                             )
                             .clicked()
                             {
-                                self.watched_run_id = None;
-                                self.watched_run = None;
-                                self.watched_jobs.clear();
+                                if viewing_job_log {
+                                    // Only leave the log page — stay on the run detail.
+                                    self.close_job_log();
+                                } else {
+                                    self.watched_run_id = None;
+                                    self.watched_run = None;
+                                    self.watched_jobs.clear();
+                                }
                             }
                             ui.add(
                                 egui::Label::new(
@@ -3963,6 +4659,7 @@ impl eframe::App for QuickGitApp {
                                 .clicked()
                             {
                                 self.git_actions_step = Some("root".into());
+                                self.modal_suppress_outside = true;
                             }
                         });
                     });
@@ -3998,7 +4695,7 @@ impl eframe::App for QuickGitApp {
                     });
 
                 // Git Actions modal (Pull / Push / Status / LFS) — Kotlin parity.
-                if self.prefs.chromebook_mode && self.git_actions_step.is_some() {
+                if (self.prefs.chromebook_mode || self.phone) && self.git_actions_step.is_some() {
                     self.ui_git_actions_sheet(ui);
                 }
             });
@@ -4092,31 +4789,49 @@ impl QuickGitApp {
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.clone());
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(&name);
-                            if !exists {
-                                ui.colored_label(egui::Color32::from_rgb(180, 120, 80), "missing");
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Remove from list")
+                    let mut open_it = false;
+                    let mut delete_it = false;
+                    let resp = ui
+                        .group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&name);
+                                if !exists {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(180, 120, 80),
+                                        "missing",
+                                    );
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if crate::ui::chrome_icons::chrome_icon_button(
+                                            ui,
+                                            crate::ui::chrome_icons::ChromeIcon::Trash,
+                                            22.0,
+                                            "Delete repo from list and disk",
+                                            false,
+                                            true,
+                                            egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                                        )
                                         .clicked()
-                                    {
-                                        self.prefs.recent_repos.retain(|p| p != &path);
-                                        let _ = self.prefs.save();
-                                    }
-                                    if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                                        self.try_open_path(PathBuf::from(&path));
-                                    }
-                                },
-                            );
-                        });
-                        ui.label(&path);
-                    });
+                                        {
+                                            delete_it = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.label(&path);
+                        })
+                        .response;
+                    if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
+                        open_it = true;
+                    }
+                    if open_it {
+                        self.try_open_path(PathBuf::from(&path));
+                    }
+                    if delete_it {
+                        self.delete_repo_from_list_and_disk(&path);
+                    }
                     ui.add_space(4.0);
                 }
             });
@@ -4163,24 +4878,9 @@ impl QuickGitApp {
         };
         let card_w = 420.0_f32.min(ui.ctx().screen_rect().width() - 64.0);
 
-        // Full-screen dim + centered card (viewport center, independent of
-        // leftover central-panel height after the page content).
-        let screen = ui.ctx().screen_rect();
-        egui::Area::new(egui::Id::new("git_actions_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                let dim = egui::Color32::from_black_alpha(140);
-                ui.painter().rect_filled(screen, 0.0, dim);
-                // Click outside closes the sheet.
-                let resp = ui.allocate_rect(screen, egui::Sense::click());
-                if resp.clicked() {
-                    pending = Pending::Close;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("git_actions_modal"))
+        // Centered card on a Middle-layer dim so outside clicks cannot leave
+        // a stuck Foreground shield over the whole app.
+        let modal_resp = egui::Area::new(egui::Id::new("git_actions_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -4236,7 +4936,7 @@ impl QuickGitApp {
                                     pending = Pending::Push;
                                 }
                                 ui.add_space(8.0);
-                                if row(ui, "Force push (with lease)") {
+                                if row(ui, "Force push") {
                                     pending = Pending::ForcePush;
                                 }
                                 ui.add_space(12.0);
@@ -4267,6 +4967,14 @@ impl QuickGitApp {
                                 }
                                 ui.add_space(8.0);
                                 if row(ui, "Push") {
+                                    pending = Pending::Push;
+                                }
+                                ui.add_space(8.0);
+                                if row(ui, "Force push") {
+                                    pending = Pending::ForcePush;
+                                }
+                                ui.add_space(8.0);
+                                if row(ui, "More push options…") {
                                     pending = Pending::NavPush;
                                 }
                                 ui.add_space(8.0);
@@ -4304,6 +5012,10 @@ impl QuickGitApp {
             return;
         };
         let token = self.token_opt().map(|s| s.to_string());
+        if self.modal_dim_wants_close(ui.ctx(), "git_actions_dim", modal_resp.response.rect) {
+            pending = Pending::Close;
+        }
+
         match pending {
             Pending::None => {}
             Pending::NavRoot => self.git_actions_step = Some("root".into()),
@@ -4482,9 +5194,10 @@ impl QuickGitApp {
             return;
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if Self::primary_button(ui, "+ New repository").clicked() {
                 self.show_new_repo = true;
+                self.modal_suppress_outside = true;
                 if self.new_repo_branch.is_empty() {
                     self.new_repo_branch = "main".into();
                 }
@@ -4521,42 +5234,79 @@ impl QuickGitApp {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
+            let mut open_it = false;
+            let mut delete_it = false;
             if self.phone {
-                Self::chrome_card(ui, |ui| {
+                let resp = Self::chrome_card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(&name).strong().size(15.0));
-                    ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                            self.try_open_path(PathBuf::from(&path));
-                        }
-                        if ui.button("Remove").clicked() {
-                            self.prefs.recent_repos.retain(|p| p != &path);
-                            let _ = self.prefs.save();
-                        }
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(15.0));
+                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
+                            if !exists {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(180, 120, 80),
+                                    "missing on disk",
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Trash,
+                                28.0,
+                                "Delete repo from list and disk",
+                                false,
+                                true,
+                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                            )
+                            .clicked()
+                            {
+                                delete_it = true;
+                            }
+                        });
+                    });
+                });
+                // Whole card opens the repo; trash is handled separately.
+                if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
+                    open_it = true;
+                }
+                ui.add_space(8.0);
+            } else {
+                Self::chrome_card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(14.0));
+                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Trash,
+                                24.0,
+                                "Delete repo from list and disk",
+                                false,
+                                true,
+                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                            )
+                            .clicked()
+                            {
+                                delete_it = true;
+                            }
+                            if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
+                                open_it = true;
+                            }
+                        });
                     });
                 });
                 ui.add_space(8.0);
-                continue;
             }
-            Self::chrome_card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(&name).strong().size(14.0));
-                        ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").clicked() {
-                            self.prefs.recent_repos.retain(|p| p != &path);
-                            let _ = self.prefs.save();
-                        }
-                        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                            self.try_open_path(PathBuf::from(&path));
-                        }
-                    });
-                });
-            });
-            ui.add_space(8.0);
+            if open_it {
+                self.try_open_path(PathBuf::from(&path));
+            }
+            if delete_it {
+                self.delete_repo_from_list_and_disk(&path);
+            }
         }
     }
 
@@ -4564,17 +5314,35 @@ impl QuickGitApp {
     fn ui_search(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
         ui.label(
-            egui::RichText::new("Search GitHub")
+            egui::RichText::new("Search")
                 .size(18.0)
                 .strong()
                 .color(pal.text),
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, label) in ["Users", "Repositories", "Organizations"]
-                .iter()
-                .enumerate()
-            {
+            for (i, label) in ["GitHub", "GitLab"].iter().enumerate() {
+                let sel = self.search_provider == i;
+                let resp = if sel {
+                    Self::chip_selected(ui, label)
+                } else {
+                    Self::chip_outline(ui, label)
+                };
+                if resp.clicked() {
+                    self.search_provider = i;
+                    self.search_gl_users.clear();
+                    self.search_gl_projects.clear();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let modes: &[&str] = if self.search_provider == 0 {
+                &["Users", "Repositories", "Organizations"]
+            } else {
+                &["Users", "Projects"]
+            };
+            for (i, label) in modes.iter().enumerate() {
                 let sel = self.search_mode == i;
                 let resp = if sel {
                     Self::chip_selected(ui, label)
@@ -4587,50 +5355,101 @@ impl QuickGitApp {
             }
         });
         ui.add_space(10.0);
-        let hint = match self.search_mode {
-            1 => "Repository name or keywords",
-            2 => "Organization name",
+        let hint = match (self.search_provider, self.search_mode) {
+            (0, 1) => "Repository name or keywords",
+            (0, 2) => "Organization name",
+            (1, 1) => "Project name or keywords",
             _ => "Username or name",
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search_query)
-                    .desired_width(ui.available_width() - 160.0)
+                    .desired_width(if ui.available_width() < 420.0 {
+                        // Phone: the field gets a full line, the buttons wrap under it.
+                        f32::INFINITY
+                    } else {
+                        ui.available_width() - 160.0
+                    })
                     .hint_text(hint)
                     .margin(egui::vec2(12.0, 10.0)),
             );
             let q = self.search_query.trim().to_string();
             if Self::primary_button(ui, "Search").clicked() && !q.is_empty() {
-                match self.search_mode {
-                    0 | 2 => {
-                        // Exact username / org: open via get_user and show on Profiles.
-                        if let Some(client) = self.github_client() {
-                            match client.get_user(&q) {
-                                Ok(user) => {
-                                    self.profile_user = Some(user);
-                                    self.panel = Panel::Profile;
-                                    self.set_status(format!("Opened @{q}"));
+                if self.search_provider == 0 {
+                    match self.search_mode {
+                        0 | 2 => {
+                            if let Some(client) = self.github_client() {
+                                match client.get_user(&q) {
+                                    Ok(user) => {
+                                        self.profile_user = Some(user);
+                                        self.profile_gl_user = None;
+                                        self.panel = Panel::Profile;
+                                        self.set_status(format!("Opened GitHub @{q}"));
+                                    }
+                                    Err(e) => self.set_error(e.to_string()),
                                 }
-                                Err(e) => self.set_error(e.to_string()),
+                            } else {
+                                self.set_error("Sign in to GitHub under Credentials first.");
                             }
-                        } else {
-                            self.set_error("Sign in under Credentials first.");
+                        }
+                        _ => {
+                            self.browse_filter = q.clone();
+                            self.browse_source = BrowseSource::Personal;
+                            self.panel = Panel::Browse;
+                            self.set_status("Filtered GitHub Browse by search query.");
                         }
                     }
-                    _ => {
-                        // Repo keyword: fall through to Browse with filter.
-                        self.browse_filter = q.clone();
-                        self.panel = Panel::Browse;
-                        self.set_status("Filtered Browse by search query.");
+                } else {
+                    // GitLab
+                    let Some(client) = self.gitlab_client() else {
+                        self.set_error("Sign in to GitLab under Credentials first.");
+                        return;
+                    };
+                    match self.search_mode {
+                        0 => match client.search_users(&q) {
+                            Ok(users) => {
+                                self.search_gl_users = users;
+                                self.search_gl_projects.clear();
+                                self.set_status(format!(
+                                    "Found {} GitLab user(s).",
+                                    self.search_gl_users.len()
+                                ));
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        },
+                        _ => match client.search_projects(&q) {
+                            Ok(projects) => {
+                                self.search_gl_projects = projects;
+                                self.search_gl_users.clear();
+                                self.set_status(format!(
+                                    "Found {} GitLab project(s).",
+                                    self.search_gl_projects.len()
+                                ));
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        },
                     }
                 }
             }
             if Self::outline_button(ui, "Open").clicked() && !q.is_empty() {
-                if let Some(client) = self.github_client() {
+                if self.search_provider == 0 {
+                    if let Some(client) = self.github_client() {
+                        match client.get_user(&q) {
+                            Ok(user) => {
+                                self.profile_user = Some(user);
+                                self.profile_gl_user = None;
+                                self.panel = Panel::Profile;
+                            }
+                            Err(e) => self.set_error(e.to_string()),
+                        }
+                    }
+                } else if let Some(client) = self.gitlab_client() {
                     match client.get_user(&q) {
                         Ok(user) => {
-                            self.profile_user = Some(user);
+                            self.profile_gl_user = Some(user);
+                            self.profile_user = None;
                             self.panel = Panel::Profile;
+                            self.profile_loaded = false;
                         }
                         Err(e) => self.set_error(e.to_string()),
                     }
@@ -4639,10 +5458,35 @@ impl QuickGitApp {
         });
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new("Search for a user, or type an exact username and press Open.")
-                .size(12.0)
-                .color(pal.muted),
+            egui::RichText::new(
+                "GitHub: exact user/org open on Profiles, or filter Browse. GitLab: search users and projects.",
+            )
+            .size(12.0)
+            .color(pal.muted),
         );
+        if self.search_provider == 1 {
+            ui.add_space(10.0);
+            if !self.search_gl_users.is_empty() {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for u in self.search_gl_users.clone() {
+                            ui.horizontal(|ui| {
+                                ui.strong(format!("@{}", u.username));
+                                if let Some(n) = &u.name {
+                                    ui.label(n);
+                                }
+                                if ui.small_button("Profile").clicked() {
+                                    self.profile_gl_user = Some(u.clone());
+                                    self.profile_user = None;
+                                    self.panel = Panel::Profile;
+                                    self.profile_loaded = false;
+                                }
+                            });
+                        }
+                    });
+            }
+        }
     }
 
     fn ui_files(&mut self, ui: &mut egui::Ui) {
@@ -4669,8 +5513,8 @@ impl QuickGitApp {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                // Built-in device file manager on Android; rfd on desktop.
-                if Self::outline_button(ui, "↑ Upload").clicked() {
+                // Upload: multi-select on device; same names overwrite in this folder.
+                if Self::outline_button(ui, "Upload").clicked() {
                     self.fm_import_file();
                 }
                 if Self::outline_button(ui, "Folder").clicked() {
@@ -4679,15 +5523,12 @@ impl QuickGitApp {
                 if Self::outline_button(ui, "File").clicked() {
                     self.file_create_new();
                 }
-                if Self::outline_button(ui, if self.phone { "Up" } else { "↑ Up" }).clicked() {
+                if Self::outline_button(ui, "Up").clicked() {
                     self.fm_go_up();
                 }
             });
             if self.phone {
                 ui.horizontal(|ui| {
-                    if Self::outline_button(ui, "Overwrite").clicked() {
-                        self.fm_overwrite_from_local();
-                    }
                     if Self::outline_button(ui, "Select all").clicked() {
                         self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
                     }
@@ -4695,12 +5536,15 @@ impl QuickGitApp {
                         self.fm_selected.clear();
                         self.fm_preview.clear();
                     }
+                    if Self::outline_button(ui, "Delete").clicked() {
+                        self.fm_delete_selected();
+                    }
                 });
             }
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Open a folder, or select a file to view / edit. Use Upload / Folder to add local files or folders (multi-select supported).",
+                    "Upload multi-selects device files/folders into this directory; matching names are overwritten. Tap a folder to open it, or a file to edit.",
                 )
                 .size(12.0)
                 .color(crate::ui::theme::current().muted),
@@ -4726,15 +5570,7 @@ impl QuickGitApp {
                 if ui.button("Import folder…").clicked() {
                     self.fm_import_folder();
                 }
-                if ui
-                    .button("Overwrite selected…")
-                    .on_hover_text(
-                        "One item: pick matching local file/folder. Multiple: pick a folder by basename.",
-                    )
-                    .clicked()
-                {
-                    self.fm_overwrite_from_local();
-                }
+                // Prefer Import file/folder — they overwrite by basename automatically.
                 if ui.button("Delete selected").clicked() {
                     self.fm_delete_selected();
                 }
@@ -4767,77 +5603,88 @@ impl QuickGitApp {
                     col.set_min_width(220.0);
                     col.label("Browser");
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("fm_list")
-                    .max_height(if stacked { 320.0 } else { f32::INFINITY })
-                    .show(col, |ui| {
-                        if self.fm_entries.is_empty() {
-                            ui.label("(empty folder)");
-                        }
-                        let mut toggle = None;
-                        let mut enter = None;
-                        let mut edit = None;
-                        let rows: Vec<_> = self
-                            .fm_entries
-                            .iter()
-                            .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
-                            .collect();
-                        for (is_dir, name, path) in rows {
-                            let is_sel = self.fm_selected.contains(&path);
-                            ui.horizontal(|ui| {
-                                let mut checked = is_sel;
-                                if ui.checkbox(&mut checked, "").changed() {
-                                    toggle = Some(path.clone());
-                                }
-                                let label = if is_dir {
-                                    format!("📁 {name}/")
-                                } else {
-                                    format!("📄 {name}")
-                                };
-                                let resp = ui.selectable_label(is_sel, label);
-                                if resp.clicked() {
-                                    toggle = Some(path.clone());
-                                }
-                                if is_dir
-                                    && (resp.double_clicked() || ui.small_button("Open").clicked())
-                                {
+                // On phone the page ScrollArea already scrolls — avoid a nested
+                // scroller (double scroll + clipped edges). Desktop keeps its own.
+                let mut list_body = |ui: &mut egui::Ui| {
+                    if self.fm_entries.is_empty() {
+                        ui.label("(empty folder)");
+                    }
+                    let mut toggle = None;
+                    let mut enter = None;
+                    let mut edit = None;
+                    let rows: Vec<_> = self
+                        .fm_entries
+                        .iter()
+                        .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
+                        .collect();
+                    for (is_dir, name, path) in rows {
+                        let is_sel = self.fm_selected.contains(&path);
+                        ui.horizontal(|ui| {
+                            let mut checked = is_sel;
+                            if ui.checkbox(&mut checked, "").changed() {
+                                toggle = Some(path.clone());
+                            }
+                            let label = if is_dir {
+                                format!("[dir]  {name}/")
+                            } else {
+                                format!("[file] {name}")
+                            };
+                            let resp = ui.selectable_label(is_sel, label);
+                            // Tap folder to enter; tap file toggles selection (Edit still available).
+                            if resp.clicked() {
+                                if is_dir {
                                     enter = Some(name.clone());
+                                } else {
+                                    toggle = Some(path.clone());
                                 }
-                                if !is_dir && ui.small_button("Edit").clicked() {
-                                    edit = Some(path.clone());
-                                }
-                            });
-                        }
-                        if let Some(p) = toggle {
-                            self.fm_toggle_select(p);
-                        }
-                        if let Some(name) = enter {
-                            self.fm_enter_dir(&name);
-                        }
-                        if let Some(p) = edit {
-                            self.file_open_editor(p);
-                        }
-                    });
+                            }
+                            if !is_dir && ui.small_button("Edit").clicked() {
+                                edit = Some(path.clone());
+                            }
+                        });
+                    }
+                    if let Some(p) = toggle {
+                        self.fm_toggle_select(p);
+                    }
+                    if let Some(name) = enter {
+                        self.fm_enter_dir(&name);
+                    }
+                    if let Some(p) = edit {
+                        self.file_open_editor(p);
+                    }
+                };
+                if stacked {
+                    list_body(col);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("fm_list")
+                        .auto_shrink([false, false])
+                        .show(col, |ui| list_body(ui));
+                }
             }
             1 => {
                 if stacked && self.fm_selected.is_empty() {
                     return;
                 }
                 col.label("Preview");
-                egui::ScrollArea::both()
-                    .id_salt("fm_preview")
-                    .max_height(if stacked { 240.0 } else { f32::INFINITY })
-                    .show(col, |ui| {
-                        if self.fm_selected.is_empty() {
-                            ui.label("Select or Edit a file.");
-                        } else {
-                            for p in self.fm_selected.iter().take(12) {
-                                ui.monospace(p.display().to_string());
-                            }
-                            ui.separator();
-                            ui.monospace(&self.fm_preview);
+                let preview_body = |ui: &mut egui::Ui| {
+                    if self.fm_selected.is_empty() {
+                        ui.label("Select or Edit a file.");
+                    } else {
+                        for p in self.fm_selected.iter().take(12) {
+                            ui.monospace(p.display().to_string());
                         }
-                    });
+                        ui.separator();
+                        ui.monospace(&self.fm_preview);
+                    }
+                };
+                if stacked {
+                    preview_body(col);
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt("fm_preview")
+                        .show(col, |ui| preview_body(ui));
+                }
             }
             _ => {
                 if stacked && self.file_edit_path.is_none() {
@@ -4867,19 +5714,32 @@ impl QuickGitApp {
                         self.file_edit_dirty = false;
                     }
                 });
-                egui::ScrollArea::both()
-                    .id_salt("fm_editor")
-                    .show(col, |ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.file_edit_buf)
-                                .code_editor()
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(if stacked { 14 } else { 28 }),
-                        );
-                        if resp.changed() {
-                            self.file_edit_dirty = true;
-                        }
-                    });
+                if stacked {
+                    // Single page scroll — no nested ScrollArea on phone.
+                    let resp = col.add(
+                        egui::TextEdit::multiline(&mut self.file_edit_buf)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16),
+                    );
+                    if resp.changed() {
+                        self.file_edit_dirty = true;
+                    }
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt("fm_editor")
+                        .show(col, |ui| {
+                            let resp = ui.add(
+                                egui::TextEdit::multiline(&mut self.file_edit_buf)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(28),
+                            );
+                            if resp.changed() {
+                                self.file_edit_dirty = true;
+                            }
+                        });
+                }
             }
         });
     }
@@ -4889,90 +5749,6 @@ impl QuickGitApp {
 
         if self.prefs.chromebook_mode {
             Self::chrome_dialog(ui, "Credentials", 560.0, |ui| {
-                // Commit identity
-                ui.label(
-                    egui::RichText::new("Commit identity")
-                        .size(15.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.label(
-                    egui::RichText::new("Used as the author name and email on local commits.")
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Name").size(12.0).color(pal.muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_git_name_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Name")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Email").size(12.0).color(pal.muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_git_email_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Email")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                ui.add_space(10.0);
-                if Self::primary_button(ui, "Save author").clicked() {
-                    self.save_git_identity_from_inputs();
-                }
-
-                ui.add_space(18.0);
-                ui.separator();
-                ui.add_space(12.0);
-
-                // Signing (layout parity with Kotlin; storage wired when prefs support GPG)
-                ui.label(
-                    egui::RichText::new("Signing")
-                        .size(15.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "GPG commit signing uses the secret key and passphrase stored here. The author email should match a UID on the key.",
-                    )
-                    .size(12.0)
-                    .color(pal.muted),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    // Display parity; GPG key storage is not persisted in Rust prefs yet.
-                    let mut sign = false;
-                    let _ = ui.checkbox(&mut sign, "Sign commits with GPG");
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("GPG secret key (ASCII-armored)")
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                // Placeholder field area matching Kotlin height
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 100.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_stroke(
-                    rect,
-                    egui::Rounding::same(8.0),
-                    egui::Stroke::new(1.0_f32, pal.border),
-                );
-                ui.add_space(8.0);
-                if Self::primary_button(ui, "Save GPG signing").clicked() {
-                    self.set_status(
-                        "GPG signing UI is shown for parity; full key storage lands with prefs support.",
-                    );
-                }
-
-                ui.add_space(18.0);
-                ui.separator();
-                ui.add_space(12.0);
-
                 // Connected accounts
                 ui.label(
                     egui::RichText::new("Connected accounts")
@@ -5057,11 +5833,12 @@ impl QuickGitApp {
                     .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_username_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Username")
-                        .margin(egui::vec2(12.0, 10.0)),
+                Self::paste_field(
+                    ui,
+                    &self.clipboard,
+                    &mut self.cred_username_input,
+                    &mut self.status_msg,
+                    |edit| edit.hint_text("Username").margin(egui::vec2(12.0, 10.0)),
                 );
                 ui.add_space(8.0);
                 // The button shares the field's row: anything placed below it is
@@ -5104,6 +5881,91 @@ impl QuickGitApp {
                 {
                     self.save_credentials_from_inputs();
                 }
+                self.ui_provider_account_forms(ui);
+
+                // Commit identity
+                ui.label(
+                    egui::RichText::new("Commit identity")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new("Used as the author name and email on local commits.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Name").size(12.0).color(pal.muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cred_git_name_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Name")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Email").size(12.0).color(pal.muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cred_git_email_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Email")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+                ui.add_space(10.0);
+                if Self::primary_button(ui, "Save author").clicked() {
+                    self.save_git_identity_from_inputs();
+                }
+
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(12.0);
+
+                // Signing (layout parity with Kotlin; storage wired when prefs support GPG)
+                ui.label(
+                    egui::RichText::new("Signing")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "GPG commit signing uses the secret key and passphrase stored here. The author email should match a UID on the key.",
+                    )
+                    .size(12.0)
+                    .color(pal.muted),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // Display parity; GPG key storage is not persisted in Rust prefs yet.
+                    let mut sign = false;
+                    let _ = ui.checkbox(&mut sign, "Sign commits with GPG");
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("GPG secret key (ASCII-armored)")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                // Placeholder field area matching Kotlin height
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 100.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::Rounding::same(8.0),
+                    egui::Stroke::new(1.0_f32, pal.border),
+                );
+                ui.add_space(8.0);
+                if Self::primary_button(ui, "Save GPG signing").clicked() {
+                    self.set_status(
+                        "GPG signing UI is shown for parity; full key storage lands with prefs support.",
+                    );
+                }
+
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(12.0);
             });
             return;
         }
@@ -5117,18 +5979,21 @@ impl QuickGitApp {
         ui.add_space(12.0);
 
         ui.label("Username");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_username_input)
-                .desired_width(320.0_f32)
-                .hint_text("your-github-username"),
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_username_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("your-github-username"),
         );
         ui.add_space(6.0);
         ui.label("Personal Access Token");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_token_input)
-                .password(true)
-                .desired_width(400.0_f32)
-                .hint_text("ghp_… or github_pat_…"),
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_token_input,
+            &mut self.status_msg,
+            |edit| edit.password(true).hint_text("ghp_… or github_pat_…"),
         );
         ui.add_space(10.0);
 
@@ -5215,12 +6080,14 @@ impl QuickGitApp {
             }
         });
 
+        self.ui_provider_account_forms(ui);
+
         ui.add_space(16.0);
         ui.separator();
         ui.label(format!("Config file: {}", Prefs::path().display()));
         ui.colored_label(
             egui::Color32::from_rgb(180, 140, 80),
-            "Username, token, and git identity are stored in prefs.json. Keep that directory private.",
+            "Tokens and git identity are stored in prefs.json. Keep that directory private.",
         );
         if ui.link("Open token settings on GitHub").clicked() {
             let _ = open::that("https://github.com/settings/tokens");
@@ -5278,41 +6145,321 @@ impl QuickGitApp {
         }
     }
 
+    fn try_gitlab_login(&mut self) {
+        let host = self.cred_gitlab_host_input.trim().to_string();
+        let token = self.cred_gitlab_token_input.trim().to_string();
+        let username_in = self.cred_gitlab_username_input.trim().to_string();
+        if token.is_empty() {
+            self.error_msg = "Enter a GitLab personal access token.".into();
+            return;
+        }
+        let client = GitLabClient::new(&host, &token);
+        match client.whoami() {
+            Ok(user) => {
+                self.prefs.gitlab_host = Some(if host.is_empty() {
+                    "https://gitlab.com".into()
+                } else {
+                    host
+                });
+                self.prefs.gitlab_token = Some(token);
+                let login = if !user.username.is_empty() {
+                    user.username.clone()
+                } else if !username_in.is_empty() {
+                    username_in
+                } else {
+                    user.username.clone()
+                };
+                self.prefs.gitlab_username = Some(login.clone());
+                let _ = self.prefs.save();
+                self.cred_gitlab_username_input = login.clone();
+                self.cred_gitlab_token_input.clear();
+                self.profile_gl_user = Some(user);
+                self.status_msg = format!("GitLab signed in as @{login}");
+                self.error_msg.clear();
+                self.browse_loaded = false;
+            }
+            Err(e) => self.error_msg = format!("GitLab sign-in failed: {e}"),
+        }
+    }
+
+    fn try_gerrit_login(&mut self) {
+        let host = self.cred_gerrit_host_input.trim().to_string();
+        let user = self.cred_gerrit_username_input.trim().to_string();
+        let pass = self.cred_gerrit_password_input.trim().to_string();
+        if host.is_empty() || user.is_empty() || pass.is_empty() {
+            self.error_msg = "Enter Gerrit host, username, and HTTP password.".into();
+            return;
+        }
+        let client = GerritClient::new(&host, &user, &pass);
+        match client.whoami() {
+            Ok(acct) => {
+                self.prefs.gerrit_host = Some(host);
+                self.prefs.gerrit_username = Some(user.clone());
+                self.prefs.gerrit_password = Some(pass);
+                let _ = self.prefs.save();
+                self.cred_gerrit_password_input.clear();
+                let label = acct.username.or(acct.name).unwrap_or(user);
+                self.status_msg = format!("Gerrit signed in as {label}");
+                self.error_msg.clear();
+                self.browse_loaded = false;
+            }
+            Err(e) => self.error_msg = format!("Gerrit sign-in failed: {e}"),
+        }
+    }
+
+    fn ui_provider_account_forms(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::theme::current();
+
+        // —— GitLab ——
+        ui.add_space(18.0);
+        ui.separator();
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new("GitLab")
+                .size(15.0)
+                .strong()
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Username, personal access token (api scope), and host. Host defaults to https://gitlab.com for gitlab.com; set your self-hosted origin otherwise.",
+            )
+            .size(12.0)
+            .color(pal.muted),
+        );
+        ui.add_space(8.0);
+        if self.prefs.is_gitlab_logged_in() {
+            let u = self
+                .prefs
+                .gitlab_username
+                .clone()
+                .unwrap_or_else(|| "(token)".into());
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "GitLab · active  @{u}  ·  {}",
+                        self.prefs.gitlab_host_effective()
+                    ))
+                    .size(13.0)
+                    .color(pal.text),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        self.prefs.clear_gitlab();
+                        self.profile_gl_user = None;
+                        self.profile_gl_projects.clear();
+                        self.browse_gl_projects.clear();
+                        self.status_msg = "GitLab credentials cleared.".into();
+                    }
+                    if ui.button("View profile").clicked() {
+                        self.panel = Panel::Profile;
+                        self.profile_loaded = false;
+                        self.profile_user = None;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_host_input,
+            &mut self.status_msg,
+            |edit| {
+                edit.hint_text("https://gitlab.com")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
+        );
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_username_input,
+            &mut self.status_msg,
+            |edit| {
+                edit.hint_text("GitLab username")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Personal access token")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_token_input,
+            &mut self.status_msg,
+            |edit| {
+                edit.password(true)
+                    .hint_text("glpat-…")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
+        );
+        ui.add_space(10.0);
+        if Self::primary_button(ui, "Add GitLab account").clicked() {
+            self.try_gitlab_login();
+        }
+
+        // —— Gerrit ——
+        ui.add_space(18.0);
+        ui.separator();
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new("Gerrit")
+                .size(15.0)
+                .strong()
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new(
+                "HTTP password from Gerrit → Settings → HTTP Credentials (not your account password).",
+            )
+            .size(12.0)
+            .color(pal.muted),
+        );
+        ui.add_space(8.0);
+        if self.prefs.is_gerrit_logged_in() {
+            let u = self
+                .prefs
+                .gerrit_username
+                .clone()
+                .unwrap_or_else(|| "(user)".into());
+            let h = self.prefs.gerrit_host.clone().unwrap_or_default();
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Gerrit · active  {u}  ·  {h}"))
+                        .size(13.0)
+                        .color(pal.text),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        self.prefs.clear_gerrit();
+                        self.browse_gerrit_projects.clear();
+                        self.status_msg = "Gerrit credentials cleared.".into();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_host_input,
+            &mut self.status_msg,
+            |edit| {
+                edit.hint_text("https://gerrit.example.com")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
+        );
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_username_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("Username").margin(egui::vec2(12.0, 10.0)),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("HTTP password")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_password_input,
+            &mut self.status_msg,
+            |edit| {
+                edit.password(true)
+                    .hint_text("HTTP password")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
+        );
+        ui.add_space(10.0);
+        if Self::primary_button(ui, "Add Gerrit account").clicked() {
+            self.try_gerrit_login();
+        }
+        ui.add_space(8.0);
+    }
+
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
         if self.prefs.chromebook_mode {
             self.ui_browse_chromebook(ui);
             return;
         }
 
-        Self::page_title(ui, "Browse GitHub", self.prefs.dark);
-        if !self.prefs.is_github_logged_in() {
-            ui.label("You are not logged in.");
+        Self::page_title(ui, "Browse", self.prefs.dark);
+        if !(self.prefs.is_github_logged_in()
+            || self.prefs.is_gitlab_logged_in()
+            || self.prefs.is_gerrit_logged_in())
+        {
+            ui.label("Sign in under Credentials (GitHub, GitLab, or Gerrit).");
             if ui.button("Go to Credentials").clicked() {
                 self.panel = Panel::Credentials;
             }
             return;
         }
 
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(
-                    self.browse_source == BrowseSource::Personal,
-                    "Personal / all",
-                )
-                .clicked()
-            {
-                self.browse_source = BrowseSource::Personal;
-                self.browse_page = 1;
-                self.load_browse_repos();
-            }
-            if ui
-                .selectable_label(self.browse_source == BrowseSource::Org, "Organization")
-                .clicked()
-            {
-                self.browse_source = BrowseSource::Org;
-                if self.browse_orgs.is_empty() {
-                    self.load_orgs();
+        ui.horizontal_wrapped(|ui| {
+            if self.prefs.is_github_logged_in() {
+                if ui
+                    .selectable_label(
+                        self.browse_source == BrowseSource::Personal,
+                        "GitHub · personal",
+                    )
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::Personal;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
                 }
+                if ui
+                    .selectable_label(self.browse_source == BrowseSource::Org, "GitHub · org")
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::Org;
+                    self.browse_page = 1;
+                    if self.browse_orgs.is_empty() {
+                        self.load_orgs();
+                    }
+                }
+            }
+            if self.prefs.is_gitlab_logged_in() {
+                if ui
+                    .selectable_label(self.browse_source == BrowseSource::GitLab, "GitLab")
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::GitLab;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
+                }
+                if ui
+                    .selectable_label(
+                        self.browse_source == BrowseSource::GitLabGroup,
+                        "GitLab · group",
+                    )
+                    .clicked()
+                {
+                    self.browse_source = BrowseSource::GitLabGroup;
+                    self.browse_page = 1;
+                    self.load_browse_repos();
+                }
+            }
+            if self.prefs.is_gerrit_logged_in()
+                && ui
+                    .selectable_label(self.browse_source == BrowseSource::Gerrit, "Gerrit")
+                    .clicked()
+            {
+                self.browse_source = BrowseSource::Gerrit;
+                self.load_browse_repos();
             }
             if ui.button("↻ Reload").clicked() {
                 if self.browse_source == BrowseSource::Org {
@@ -5376,62 +6523,203 @@ impl QuickGitApp {
         }
 
         let filter = self.browse_filter.to_lowercase();
-        let repos: Vec<_> = self
-            .browse_repos
-            .iter()
-            .filter(|r| {
-                filter.is_empty()
-                    || r.full_name.to_lowercase().contains(&filter)
-                    || r.description
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&filter)
-            })
-            .cloned()
-            .collect();
 
-        if repos.is_empty() {
-            ui.label("(no repositories — try another page or org, or check token scopes)");
-            return;
+        // GitLab group picker
+        if self.browse_source == BrowseSource::GitLabGroup {
+            ui.horizontal(|ui| {
+                ui.label("Group");
+                egui::ComboBox::from_id_salt("browse_gl_group")
+                    .selected_text(
+                        self.browse_selected_gl_group
+                            .clone()
+                            .unwrap_or_else(|| "(select)".into()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for g in self.browse_gl_groups.clone() {
+                            let path = g.full_path.clone().unwrap_or(g.path.clone());
+                            if ui
+                                .selectable_label(
+                                    self.browse_selected_gl_group.as_deref() == Some(path.as_str()),
+                                    &path,
+                                )
+                                .clicked()
+                            {
+                                self.browse_selected_gl_group = Some(path);
+                                self.browse_page = 1;
+                                self.load_browse_repos();
+                            }
+                        }
+                    });
+            });
         }
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for r in repos {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(&r.full_name);
-                        if r.private {
-                            ui.colored_label(egui::Color32::from_rgb(200, 160, 80), "private");
-                        }
-                        if r.fork {
-                            ui.label("fork");
-                        }
-                        if let Some(lang) = &r.language {
-                            ui.label(lang);
-                        }
-                        if let Some(stars) = r.stargazers_count {
-                            ui.label(format!("★ {stars}"));
-                        }
-                    });
-                    if let Some(desc) = &r.description {
-                        ui.label(desc);
+        match self.browse_source {
+            BrowseSource::Personal | BrowseSource::Org => {
+                let repos: Vec<_> = self
+                    .browse_repos
+                    .iter()
+                    .filter(|r| {
+                        filter.is_empty()
+                            || r.full_name.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if repos.is_empty() {
+                    ui.label("(no repositories — try another page or org, or check token scopes)");
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in repos {
+                        ui.group(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(&r.full_name);
+                                if r.private {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(200, 160, 80),
+                                        "private",
+                                    );
+                                }
+                                if r.fork {
+                                    ui.label("fork");
+                                }
+                                if let Some(lang) = &r.language {
+                                    ui.label(lang);
+                                }
+                                if let Some(stars) = r.stargazers_count {
+                                    ui.label(format!("★ {stars}"));
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    self.clone_github_repo(&r, false);
+                                }
+                                if ui.button("Clone (SSH)").clicked() {
+                                    self.clone_github_repo(&r, true);
+                                }
+                                if ui.small_button("Open on GitHub").clicked() {
+                                    let _ = open::that(&r.html_url);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Clone (HTTPS)").clicked() {
-                            self.clone_github_repo(&r, false);
-                        }
-                        if ui.button("Clone (SSH)").clicked() {
-                            self.clone_github_repo(&r, true);
-                        }
-                        if ui.small_button("Open on GitHub").clicked() {
-                            let _ = open::that(&r.html_url);
-                        }
-                    });
                 });
-                ui.add_space(4.0);
             }
-        });
+            BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                let projects: Vec<_> = self
+                    .browse_gl_projects
+                    .iter()
+                    .filter(|r| {
+                        filter.is_empty()
+                            || r.path_with_namespace.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if projects.is_empty() {
+                    ui.label("(no GitLab projects — check token scopes or group selection)");
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in projects {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&r.path_with_namespace);
+                                if let Some(v) = &r.visibility {
+                                    ui.label(v);
+                                }
+                                if let Some(stars) = r.star_count {
+                                    ui.label(format!("★ {stars}"));
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    if let Some(url) = r.http_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.button("Clone (SSH)").clicked() {
+                                    if let Some(url) = r.ssh_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.small_button("Open on GitLab").clicked() {
+                                    let _ = open::that(&r.web_url);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+            BrowseSource::Gerrit => {
+                let projects: Vec<_> = self
+                    .browse_gerrit_projects
+                    .iter()
+                    .filter(|r| {
+                        let name = r.name.as_deref().unwrap_or("");
+                        filter.is_empty()
+                            || name.to_lowercase().contains(&filter)
+                            || r.description
+                                .as_ref()
+                                .map(|d| d.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if projects.is_empty() {
+                    ui.label("(no Gerrit projects — check host credentials)");
+                    return;
+                }
+                let host = self.prefs.gerrit_host.clone().unwrap_or_default();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for r in projects {
+                        let name = r.name.clone().unwrap_or_else(|| "(project)".into());
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&name);
+                                if let Some(s) = &r.state {
+                                    ui.label(s);
+                                }
+                            });
+                            if let Some(desc) = &r.description {
+                                ui.label(desc);
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone (HTTPS)").clicked() {
+                                    let url = if host.is_empty() {
+                                        name.clone()
+                                    } else {
+                                        format!("{}/{name}", host.trim_end_matches('/'))
+                                    };
+                                    self.clone_url = url;
+                                    self.panel = Panel::Clone;
+                                }
+                                if ui.small_button("Copy name").clicked() {
+                                    ui.ctx().copy_text(name.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+        }
     }
 
     /// Resolve clone destination: absolute path as-is; relative folder name under
@@ -5489,22 +6777,54 @@ impl QuickGitApp {
         );
         ui.add_space(10.0);
 
-        // Provider tabs (GitHub active; GitLab/Gerrit shown as off until supported)
+        // Provider tabs
         ui.horizontal(|ui| {
-            let _ = Self::chip_selected(ui, "GitHub");
-            let _ = Self::chip_outline(ui, "GitLab · off");
-            let _ = Self::chip_outline(ui, "Gerrit · off");
+            let gh = matches!(
+                self.browse_source,
+                BrowseSource::Personal | BrowseSource::Org
+            );
+            let gl = matches!(
+                self.browse_source,
+                BrowseSource::GitLab | BrowseSource::GitLabGroup
+            );
+            let gr = self.browse_source == BrowseSource::Gerrit;
+            let resp = if gh {
+                Self::chip_selected(ui, "GitHub")
+            } else {
+                Self::chip_outline(ui, "GitHub")
+            };
+            if resp.clicked() && self.prefs.is_github_logged_in() {
+                self.browse_source = BrowseSource::Personal;
+                self.load_browse_repos();
+            }
+            let resp = if gl {
+                Self::chip_selected(ui, "GitLab")
+            } else {
+                Self::chip_outline(ui, "GitLab")
+            };
+            if resp.clicked() && self.prefs.is_gitlab_logged_in() {
+                self.browse_source = BrowseSource::GitLab;
+                self.load_browse_repos();
+            }
+            let resp = if gr {
+                Self::chip_selected(ui, "Gerrit")
+            } else {
+                Self::chip_outline(ui, "Gerrit")
+            };
+            if resp.clicked() && self.prefs.is_gerrit_logged_in() {
+                self.browse_source = BrowseSource::Gerrit;
+                self.load_browse_repos();
+            }
         });
-        // Underline accent under GitHub
-        ui.add_space(2.0);
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(72.0, 2.0), egui::Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, pal.accent);
         ui.add_space(10.0);
 
-        if !gh_ok {
+        let any_ok = gh_ok || self.prefs.is_gitlab_logged_in() || self.prefs.is_gerrit_logged_in();
+        if !any_ok {
             ui.label(
-                egui::RichText::new("Add a GitHub token under Credentials to browse repositories.")
-                    .color(pal.muted),
+                egui::RichText::new(
+                    "Add GitHub, GitLab, or Gerrit under Credentials to browse repositories.",
+                )
+                .color(pal.muted),
             );
             if Self::primary_button(ui, "Open Credentials").clicked() {
                 self.panel = Panel::Credentials;
@@ -5529,7 +6849,7 @@ impl QuickGitApp {
             };
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
-                .width(ui.available_width().clamp(160.0, 280.0))
+                .width((ui.available_width() - 64.0).clamp(160.0, 280.0))
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
@@ -5578,6 +6898,69 @@ impl QuickGitApp {
 
         if self.browse_repos.is_empty() {
             self.load_browse_repos();
+        }
+
+        // Non-GitHub providers: compact list (shared with desktop semantics).
+        if matches!(
+            self.browse_source,
+            BrowseSource::GitLab | BrowseSource::GitLabGroup | BrowseSource::Gerrit
+        ) {
+            let filter = self.browse_filter.to_lowercase();
+            match self.browse_source {
+                BrowseSource::GitLab | BrowseSource::GitLabGroup => {
+                    for r in self.browse_gl_projects.clone() {
+                        if !filter.is_empty()
+                            && !r.path_with_namespace.to_lowercase().contains(&filter)
+                        {
+                            continue;
+                        }
+                        Self::chrome_card(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&r.path_with_namespace)
+                                    .strong()
+                                    .size(15.0),
+                            );
+                            if let Some(d) = &r.description {
+                                ui.label(egui::RichText::new(d).size(12.5).color(pal.muted));
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Clone").clicked() {
+                                    if let Some(url) = r.http_url_to_repo.clone() {
+                                        self.clone_url = url;
+                                        self.panel = Panel::Clone;
+                                    }
+                                }
+                                if ui.small_button("Open").clicked() {
+                                    let _ = open::that(&r.web_url);
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                    }
+                }
+                BrowseSource::Gerrit => {
+                    let host = self.prefs.gerrit_host.clone().unwrap_or_default();
+                    for r in self.browse_gerrit_projects.clone() {
+                        let name = r.name.clone().unwrap_or_default();
+                        if !filter.is_empty() && !name.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        Self::chrome_card(ui, |ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(15.0));
+                            if let Some(d) = &r.description {
+                                ui.label(egui::RichText::new(d).size(12.5).color(pal.muted));
+                            }
+                            if ui.button("Clone").clicked() {
+                                self.clone_url = format!("{}/{name}", host.trim_end_matches('/'));
+                                self.panel = Panel::Clone;
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                }
+                _ => {}
+            }
+            return;
         }
 
         let filter = self.browse_filter.to_lowercase();
@@ -5946,15 +7329,33 @@ impl QuickGitApp {
                             .as_ref()
                             .map(|u| format!("{u}@users.noreply.github.com"))
                     });
+                    let mut msg = self.commit_message.clone();
+                    let cos = self.co_authors_input.trim();
+                    if !cos.is_empty() {
+                        if !msg.is_empty() && !msg.ends_with('\n') {
+                            msg.push('\n');
+                        }
+                        msg.push('\n');
+                        for part in cos.split(&[',', '\n'][..]) {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            msg.push_str("Co-authored-by: ");
+                            msg.push_str(p);
+                            msg.push('\n');
+                        }
+                    }
                     match CommitService::commit(
                         &repo,
-                        &self.commit_message,
+                        &msg,
                         name_owned.as_deref(),
                         email_owned.as_deref(),
                     ) {
                         Ok(id) => {
                             self.status_msg = format!("Committed {id}");
                             self.commit_message.clear();
+                            self.co_authors_input.clear();
                             self.error_msg.clear();
                             self.refresh_after_worktree_change();
                             self.refresh_stash();
@@ -5980,11 +7381,29 @@ impl QuickGitApp {
                     self.refresh_stash();
                 }
             });
-            ui.add(
-                egui::TextEdit::multiline(&mut self.commit_message)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
+            Self::paste_field(
+                ui,
+                &self.clipboard,
+                &mut self.co_authors_input,
+                &mut self.status_msg,
+                |edit| edit.hint_text("Co-authors: Name <email>"),
             );
+            ui.label("Co-authors");
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    Self::paste_button(
+                        ui,
+                        &self.clipboard,
+                        &mut self.commit_message,
+                        &mut self.status_msg,
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.commit_message)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(2),
+                    );
+                });
+            });
             ui.label("Commit message");
             ui.horizontal(|ui| {
                 if ui.button("Stage all").clicked() {
@@ -6081,81 +7500,108 @@ impl QuickGitApp {
             );
             ui.add_space(8.0);
             ui.add_enabled_ui(idle, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Check,
-                        "Stage all",
-                    )
-                    .clicked()
-                    {
-                        match CommitService::stage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg = "Staged all.".into();
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
+                // Title row: actions on the left, refresh icon on the right (phone).
+                ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Check,
+                            "Stage all",
+                        )
+                        .clicked()
+                        {
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Staging all", move || {
+                                CommitService::stage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Staged all.".into())
+                            });
                         }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Plus,
-                        "Stage",
-                    )
-                    .clicked()
-                    {
-                        if let Some(st) = &self.status {
-                            let paths: Vec<&str> =
-                                st.entries.iter().map(|e| e.path.as_str()).collect();
-                            if !paths.is_empty() {
-                                match CommitService::stage_paths(repo, &paths) {
-                                    Ok(()) => {
-                                        self.status_msg = "Staged selected.".into();
-                                        self.refresh_after_worktree_change();
-                                    }
-                                    Err(e) => self.error_msg = e.to_string(),
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Plus,
+                            "Stage",
+                        )
+                        .clicked()
+                        {
+                            if let Some(st) = &self.status {
+                                let paths: Vec<String> =
+                                    st.entries.iter().map(|e| e.path.clone()).collect();
+                                if !paths.is_empty() {
+                                    let repo = repo.clone();
+                                    let ctx = ui.ctx().clone();
+                                    self.start_local_git(&ctx, "Staging", move || {
+                                        let refs: Vec<&str> =
+                                            paths.iter().map(|s| s.as_str()).collect();
+                                        CommitService::stage_paths(&repo, &refs)
+                                            .map_err(|e| e.to_string())?;
+                                        Ok("Staged selected.".into())
+                                    });
                                 }
                             }
                         }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Close,
-                        "Unstage",
-                    )
-                    .clicked()
-                    {
-                        match CommitService::unstage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg = "Unstaged all.".into();
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Close,
+                            "Unstage",
+                        )
+                        .clicked()
+                        {
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Unstaging", move || {
+                                CommitService::unstage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Unstaged all.".into())
+                            });
                         }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Trash,
-                        "Discard",
-                    )
-                    .clicked()
-                    {
-                        // discard is path-based; unstage_all as safe fallback if no selection API
-                        match CommitService::unstage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg =
-                                    "Unstaged (discard selection via file row).".into();
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Trash,
+                            "Discard",
+                        )
+                        .clicked()
+                        {
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Unstaging", move || {
+                                CommitService::unstage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Unstaged (discard selection via file row).".into())
+                            });
                         }
-                    }
-                    if Self::outline_button(ui, "Refresh").clicked() {
-                        self.refresh_after_worktree_change();
+                        if !self.phone && Self::outline_button(ui, "Refresh").clicked() {
+                            let ctx = ui.ctx().clone();
+                            let repo = repo.clone();
+                            self.start_local_git(&ctx, "Refreshing status", move || {
+                                StatusService::snapshot(&repo).map_err(|e| e.to_string())?;
+                                Ok("Refreshed.".into())
+                            });
+                        }
+                    });
+                    if self.phone {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Refresh,
+                                28.0,
+                                "Refresh",
+                                false,
+                                true,
+                                pal.accent,
+                            )
+                            .clicked()
+                            {
+                                let ctx = ui.ctx().clone();
+                                let repo = repo.clone();
+                                self.start_local_git(&ctx, "Refreshing status", move || {
+                                    StatusService::snapshot(&repo).map_err(|e| e.to_string())?;
+                                    Ok("Refreshed.".into())
+                                });
+                            }
+                        });
                     }
                 });
             });
@@ -6177,53 +7623,49 @@ impl QuickGitApp {
                     ui.add_space(24.0);
                 });
             } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("status_cb_files")
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        for e in &entries {
-                            // A phone has no room for the path and both buttons on one line.
-                            let phone = self.phone;
-                            let layout = if phone {
-                                egui::Layout::top_down(egui::Align::Min)
-                            } else {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            };
-                            ui.with_layout(layout, |ui| {
-                                ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                                let actions = if phone {
-                                    egui::Layout::left_to_right(egui::Align::Center)
-                                } else {
-                                    egui::Layout::right_to_left(egui::Align::Center)
-                                };
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), 28.0),
-                                    actions,
-                                    |ui| {
-                                        if ui.small_button("Unstage").clicked() {
-                                            match CommitService::unstage_paths(repo, &[&e.path]) {
-                                                Ok(()) => {
-                                                    self.status_msg =
-                                                        format!("Unstaged {}", e.path);
-                                                    self.refresh_after_worktree_change();
-                                                }
-                                                Err(err) => self.error_msg = err.to_string(),
-                                            }
+                // No scroll area of its own: the page already scrolls, and a nested one
+                // gives a second scroll bar that captures swipes meant for the page.
+                for e in &entries {
+                    // A phone has no room for the path and both buttons on one line.
+                    let phone = self.phone;
+                    let layout = if phone {
+                        egui::Layout::top_down(egui::Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                        let actions = if phone {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        } else {
+                            egui::Layout::right_to_left(egui::Align::Center)
+                        };
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 28.0),
+                            actions,
+                            |ui| {
+                                if ui.small_button("Unstage").clicked() {
+                                    match CommitService::unstage_paths(repo, &[&e.path]) {
+                                        Ok(()) => {
+                                            self.status_msg = format!("Unstaged {}", e.path);
+                                            self.refresh_after_worktree_change();
                                         }
-                                        if ui.small_button("Stage").clicked() {
-                                            match CommitService::stage_paths(repo, &[&e.path]) {
-                                                Ok(()) => {
-                                                    self.status_msg = format!("Staged {}", e.path);
-                                                    self.refresh_after_worktree_change();
-                                                }
-                                                Err(err) => self.error_msg = err.to_string(),
-                                            }
+                                        Err(err) => self.error_msg = err.to_string(),
+                                    }
+                                }
+                                if ui.small_button("Stage").clicked() {
+                                    match CommitService::stage_paths(repo, &[&e.path]) {
+                                        Ok(()) => {
+                                            self.status_msg = format!("Staged {}", e.path);
+                                            self.refresh_after_worktree_change();
                                         }
-                                    },
-                                );
-                            });
-                        }
+                                        Err(err) => self.error_msg = err.to_string(),
+                                    }
+                                }
+                            },
+                        );
                     });
+                }
             }
         });
 
@@ -6239,26 +7681,35 @@ impl QuickGitApp {
             );
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Message").size(12.0).color(pal.muted));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.commit_message)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Message"),
-            );
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    Self::paste_button(
+                        ui,
+                        &self.clipboard,
+                        &mut self.commit_message,
+                        &mut self.status_msg,
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.commit_message)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .hint_text("Message"),
+                    );
+                });
+            });
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("Co-authors")
                     .size(12.0)
                     .color(pal.muted),
             );
-            // Layout parity with Kotlin; trailer can be typed into the message body.
-            let mut co_authors = String::new();
-            ui.add(
-                egui::TextEdit::singleline(&mut co_authors)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Co-authors"),
+            Self::paste_field(
+                ui,
+                &self.clipboard,
+                &mut self.co_authors_input,
+                &mut self.status_msg,
+                |edit| edit.hint_text("Name <email>, …"),
             );
-            let _ = co_authors;
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -6272,21 +7723,33 @@ impl QuickGitApp {
                 {
                     let name = self.prefs.git_user_name.clone();
                     let email = self.prefs.git_user_email.clone();
-                    match CommitService::commit(
-                        repo,
-                        &self.commit_message,
-                        name.as_deref(),
-                        email.as_deref(),
-                    ) {
-                        Ok(id) => {
-                            self.status_msg = format!("Committed {id}");
-                            self.commit_message.clear();
-                            self.error_msg.clear();
-                            self.refresh_after_worktree_change();
-                            self.refresh_stash();
+                    let mut msg = self.commit_message.clone();
+                    let cos = self.co_authors_input.trim();
+                    if !cos.is_empty() {
+                        if !msg.is_empty() && !msg.ends_with('\n') {
+                            msg.push('\n');
                         }
-                        Err(e) => self.error_msg = e.to_string(),
+                        msg.push('\n');
+                        for part in cos.split(&[',', '\n'][..]) {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            msg.push_str("Co-authored-by: ");
+                            msg.push_str(p);
+                            msg.push('\n');
+                        }
                     }
+                    let repo = repo.clone();
+                    let ctx = ui.ctx().clone();
+                    self.commit_message.clear();
+                    self.co_authors_input.clear();
+                    self.start_local_git(&ctx, "Committing", move || {
+                        let id =
+                            CommitService::commit(&repo, &msg, name.as_deref(), email.as_deref())
+                                .map_err(|e| e.to_string())?;
+                        Ok(format!("Committed {id}"))
+                    });
                 }
                 if Self::phone_outline_action(
                     ui,
@@ -6296,14 +7759,47 @@ impl QuickGitApp {
                 )
                 .clicked()
                 {
-                    match StashService::push(repo, Some("QuickGitNext stash")) {
-                        Ok(()) => {
-                            self.set_status("Stash saved.");
-                            self.refresh_stash();
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                    let repo = repo.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_local_git(&ctx, "Stashing", move || {
+                        StashService::push(&repo, Some("QuickGitNext stash"))
+                            .map_err(|e| e.to_string())?;
+                        Ok("Stash saved.".into())
+                    });
+                }
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Push,
+                    "Push",
+                )
+                .clicked()
+                {
+                    let repo = repo.clone();
+                    let token = self.prefs.github_token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, "Pushing…", true, move || {
+                        RemoteService::push(&repo, "origin", token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        Ok("Push OK".into())
+                    });
+                }
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Upload,
+                    "Force push",
+                )
+                .clicked()
+                {
+                    let repo = repo.clone();
+                    let token = self.prefs.github_token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, "Force pushing…", true, move || {
+                        RemoteService::push_force(&repo, "origin", token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        Ok("Force push OK".into())
+                    });
                 }
             });
         });
@@ -6314,22 +7810,8 @@ impl QuickGitApp {
         let pal = crate::ui::theme::current();
         let mut close = false;
         let mut do_add = false;
-        let screen = ui.ctx().screen_rect();
 
-        egui::Area::new(egui::Id::new("add_remote_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                ui.painter()
-                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
-                let resp = ui.allocate_rect(screen, egui::Sense::click());
-                if resp.clicked() {
-                    close = true;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("add_remote_modal"))
+        let modal_resp = egui::Area::new(egui::Id::new("add_remote_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -6401,7 +7883,13 @@ impl QuickGitApp {
                 }
             }
         }
-        if close {
+        if close || self.modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
+        {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             self.show_add_remote = false;
         }
     }
@@ -6419,6 +7907,7 @@ impl QuickGitApp {
             // Centered Add remote dialog (name + URL).
             if self.show_add_remote {
                 self.ui_add_remote_dialog(ui);
+                return;
             }
 
             if !self.remotes_loaded {
@@ -6496,6 +7985,7 @@ impl QuickGitApp {
                 .clicked()
                 {
                     self.show_add_remote = true;
+                    self.modal_suppress_outside = true;
                     if self.new_remote_name.is_empty() {
                         self.new_remote_name = "origin".into();
                     }
@@ -6727,23 +8217,19 @@ impl QuickGitApp {
                     .selected_text(&selected_label)
                     .show_ui(ui, |ui| {
                         let current = self.history_log_ref.is_none();
-                        if ui
-                            .selectable_label(current, "Current branch")
-                            .clicked()
+                        if ui.selectable_label(current, "Current branch").clicked()
+                            && self.history_log_ref.is_some()
                         {
-                            if self.history_log_ref.is_some() {
-                                self.history_log_ref = None;
-                                self.refresh_log();
-                            }
+                            self.history_log_ref = None;
+                            self.refresh_log();
                         }
                         for b in self.branches.clone() {
-                            let sel =
-                                self.history_log_ref.as_deref() == Some(b.name.as_str());
-                            if ui.selectable_label(sel, &b.name).clicked() {
-                                if self.history_log_ref.as_deref() != Some(b.name.as_str()) {
-                                    self.history_log_ref = Some(b.name.clone());
-                                    self.refresh_log();
-                                }
+                            let sel = self.history_log_ref.as_deref() == Some(b.name.as_str());
+                            if ui.selectable_label(sel, &b.name).clicked()
+                                && self.history_log_ref.as_deref() != Some(b.name.as_str())
+                            {
+                                self.history_log_ref = Some(b.name.clone());
+                                self.refresh_log();
                             }
                         }
                     });
@@ -7579,7 +9065,7 @@ impl QuickGitApp {
                         .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if Self::primary_button(ui, "Check for updates").clicked() {
                         let _ = open::that(
                             "https://github.com/QuickGitNEXT/QuickGit-NEXT_Rust/releases",
@@ -7773,12 +9259,69 @@ impl QuickGitApp {
     }
 
     fn ui_profile(&mut self, ui: &mut egui::Ui) {
-        if !self.prefs.is_github_logged_in() {
-            ui.label("Sign in on the Credentials page first.");
+        if !self.prefs.is_github_logged_in() && !self.prefs.is_gitlab_logged_in() {
+            ui.label("Sign in on the Credentials page first (GitHub or GitLab).");
             if Self::primary_button(ui, "Go to Credentials").clicked() {
                 self.panel = Panel::Credentials;
             }
             return;
+        }
+
+        // GitLab account card (Profiles supports GitLab in addition to GitHub).
+        if let Some(u) = self.profile_gl_user.clone() {
+            let pal = crate::ui::theme::current();
+            ui.label(
+                egui::RichText::new("GitLab")
+                    .size(16.0)
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "@{}{}",
+                    u.username,
+                    u.name
+                        .as_ref()
+                        .map(|n| format!(" · {n}"))
+                        .unwrap_or_default()
+                ))
+                .size(15.0)
+                .strong(),
+            );
+            if let Some(bio) = &u.bio {
+                ui.label(bio);
+            }
+            ui.horizontal(|ui| {
+                if let Some(url) = &u.web_url {
+                    if ui.small_button("Open on GitLab").clicked() {
+                        let _ = open::that(url);
+                    }
+                }
+                ui.label(self.prefs.gitlab_host_effective());
+            });
+            if !self.profile_gl_projects.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Projects")
+                        .size(14.0)
+                        .strong()
+                        .color(pal.muted),
+                );
+                for r in self.profile_gl_projects.iter().take(12) {
+                    ui.horizontal(|ui| {
+                        ui.label(&r.path_with_namespace);
+                        if ui.small_button("Clone").clicked() {
+                            if let Some(url) = r.http_url_to_repo.clone() {
+                                self.clone_url = url;
+                                self.panel = Panel::Clone;
+                            }
+                        }
+                    });
+                }
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
         }
 
         if self.prefs.chromebook_mode {
@@ -7803,7 +9346,7 @@ impl QuickGitApp {
                     ui.label(egui::RichText::new(bio).size(12.5).color(pal.muted));
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{} public repos", u.public_repos.unwrap_or(0)));
                     ui.label(format!("{} followers", u.followers.unwrap_or(0)));
                     ui.label(format!("{} following", u.following.unwrap_or(0)));
@@ -7826,25 +9369,24 @@ impl QuickGitApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for r in self.profile_repos.clone() {
                     Self::chrome_card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&r.name).strong());
-                                if let Some(d) = &r.description {
-                                    ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
-                                }
-                                let lang = r.language.as_deref().unwrap_or("");
-                                ui.label(
-                                    egui::RichText::new(format!("{} · {}", lang, r.full_name))
-                                        .size(11.5)
-                                        .color(pal.muted),
-                                );
-                            });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&r.name).strong());
                             if r.private {
                                 ui.colored_label(pal.danger, "private");
                             } else if r.fork {
                                 ui.label(egui::RichText::new("fork").size(11.5).color(pal.muted));
                             }
                         });
+                        // Outside any row, so that long text wraps at the card edge.
+                        if let Some(d) = &r.description {
+                            ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
+                        }
+                        let lang = r.language.as_deref().unwrap_or("");
+                        ui.label(
+                            egui::RichText::new(format!("{} · {}", lang, r.full_name))
+                                .size(11.5)
+                                .color(pal.muted),
+                        );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if Self::primary_button(ui, "Clone").clicked() {
@@ -8583,12 +10125,14 @@ impl QuickGitApp {
             return;
         }
 
-        // Run workflow centered dialog.
+        // Run workflow centered dialog — return so list UI under the dim
+        // cannot steal focus or leave the shield stuck.
         if self.show_run_workflow {
             self.ui_run_workflow_dialog(ui);
+            return;
         }
 
-        // Workflow filter as a drop-down (chips overflow on phone).
+        // Status filters + workflow dropdown + Run/Refresh on one compact toolbar.
         let selected_wf_label = if let Some(id) = self.workflow_selected {
             self.workflows
                 .iter()
@@ -8598,37 +10142,6 @@ impl QuickGitApp {
         } else {
             "All workflows".into()
         };
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Workflow").size(13.0).color(pal.muted));
-            egui::ComboBox::from_id_salt("actions_wf_picker")
-                .selected_text(selected_wf_label)
-                .width(ui.available_width().clamp(140.0, 320.0))
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.workflow_selected.is_none(), "All workflows")
-                        .clicked()
-                    {
-                        self.workflow_selected = None;
-                    }
-                    let wfs: Vec<(u64, String)> = self
-                        .workflows
-                        .iter()
-                        .map(|w| (w.id, w.name.clone()))
-                        .collect();
-                    for (id, name) in wfs {
-                        if ui
-                            .selectable_label(self.workflow_selected == Some(id), &name)
-                            .clicked()
-                        {
-                            self.workflow_selected = Some(id);
-                        }
-                    }
-                });
-        });
-
-        ui.add_space(6.0);
-
-        // Status filters wrap on narrow screens; actions on their own row on phone.
         ui.horizontal_wrapped(|ui| {
             for (id, label) in [
                 ("all", "All"),
@@ -8651,37 +10164,70 @@ impl QuickGitApp {
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if Self::phone_primary_action(
-                ui,
-                self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Play,
-                "Run workflow…",
-            )
-            .clicked()
-            {
-                if self.workflow_selected.is_none() {
-                    if let Some(first) = self.workflows.first() {
-                        self.workflow_selected = Some(first.id);
+        ui.add_space(4.0);
+        // Dropdown sits next to the action buttons (no "Workflow" label).
+        ui.horizontal(|ui| {
+            let combo_w = if self.phone {
+                (ui.available_width() - 100.0).clamp(120.0, 280.0)
+            } else {
+                ui.available_width().clamp(160.0, 320.0).min(240.0)
+            };
+            egui::ComboBox::from_id_salt("actions_wf_picker")
+                .selected_text(selected_wf_label)
+                .width(combo_w)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.workflow_selected.is_none(), "All workflows")
+                        .clicked()
+                    {
+                        self.workflow_selected = None;
                     }
+                    let wfs: Vec<(u64, String)> = self
+                        .workflows
+                        .iter()
+                        .map(|w| (w.id, w.name.clone()))
+                        .collect();
+                    for (id, name) in wfs {
+                        if ui
+                            .selectable_label(self.workflow_selected == Some(id), &name)
+                            .clicked()
+                        {
+                            self.workflow_selected = Some(id);
+                        }
+                    }
+                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Refresh,
+                    32.0,
+                    "Refresh",
+                    false,
+                    true,
+                    pal.accent,
+                )
+                .clicked()
+                {
+                    self.load_actions();
                 }
-                self.load_workflow_inputs_for_selected();
-                self.show_run_workflow = true;
-            }
-            if crate::ui::chrome_icons::chrome_icon_button(
-                ui,
-                crate::ui::chrome_icons::ChromeIcon::Refresh,
-                36.0,
-                "Refresh",
-                false,
-                true,
-                pal.accent,
-            )
-            .clicked()
-            {
-                self.load_actions();
-            }
+                if Self::phone_primary_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Play,
+                    "Run",
+                )
+                .clicked()
+                {
+                    if self.workflow_selected.is_none() {
+                        if let Some(first) = self.workflows.first() {
+                            self.workflow_selected = Some(first.id);
+                        }
+                    }
+                    self.load_workflow_inputs_for_selected();
+                    self.show_run_workflow = true;
+                    self.modal_suppress_outside = true;
+                }
+            });
         });
 
         ui.add_space(8.0);
@@ -8852,8 +10398,164 @@ impl QuickGitApp {
         }
     }
 
-    /// Kotlin-style workflow run detail: jobs + steps, Open live run / Re-run.
+    /// Full job log viewer with copy / download / refresh (Kotlin JobLogContent).
+    fn ui_job_log_viewer(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::theme::current();
+        let title = if self.job_log_name.is_empty() {
+            "Job log".to_string()
+        } else {
+            self.job_log_name.clone()
+        };
+        let subtitle = if self.job_log_watching {
+            "Live log · updating…".to_string()
+        } else if !self.job_log_status.is_empty() {
+            format!("Full workflow log · {}", self.job_log_status)
+        } else {
+            "Full workflow log".to_string()
+        };
+
+        // Chromebook/phone top bar already has Back + title while a job log is open.
+        // Skip the in-page Back so mobile does not show two back buttons.
+        let title_in_top_bar = self.prefs.chromebook_mode
+            && self.repo.is_some()
+            && Self::is_repo_panel(self.panel);
+        if title_in_top_bar {
+            ui.label(egui::RichText::new(subtitle).size(12.0).color(pal.muted));
+        } else {
+            ui.horizontal(|ui| {
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Back,
+                    32.0,
+                    "Back",
+                    false,
+                    true,
+                    pal.accent,
+                )
+                .clicked()
+                {
+                    self.close_job_log();
+                    return;
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(title)
+                            .size(16.0)
+                            .strong()
+                            .color(pal.text),
+                    );
+                    ui.label(egui::RichText::new(subtitle).size(12.0).color(pal.muted));
+                });
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("↻ Refresh").clicked() {
+                self.refresh_job_log();
+            }
+            if ui
+                .add_enabled(
+                    self.job_log_text
+                        .as_ref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
+                    egui::Button::new("Copy log"),
+                )
+                .clicked()
+            {
+                if let Some(text) = &self.job_log_text {
+                    ui.ctx().copy_text(text.clone());
+                    self.set_status("Log copied to clipboard.");
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.job_log_text
+                        .as_ref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
+                    egui::Button::new("Download"),
+                )
+                .on_hover_text("Save log to the public Downloads folder")
+                .clicked()
+            {
+                self.save_job_log();
+            }
+        });
+        ui.add_space(8.0);
+        if self.job_log_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading log…");
+            });
+        }
+        match &self.job_log_text {
+            Some(text) if !text.is_empty() => {
+                let mono = egui::TextStyle::Monospace;
+                egui::ScrollArea::both()
+                    .id_salt("job_log_scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(self.job_log_watching)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text.as_str())
+                                    .text_style(mono)
+                                    .size(12.0)
+                                    .color(pal.text),
+                            )
+                            .selectable(true),
+                        );
+                    });
+            }
+            _ if !self.job_log_loading => {
+                let msg = if self.job_log_watching {
+                    "Waiting for log output… GitHub only publishes logs after the runner starts writing them. Pull to refresh or wait — this will update when you refresh."
+                } else {
+                    "No log text available for this job. Logs may still be uploading, may have expired, or the job never produced output."
+                };
+                ui.label(egui::RichText::new(msg).size(13.0).color(pal.muted));
+            }
+            _ => {}
+        }
+
+        // While the run is live, gently refresh the log so new output appears.
+        if self.job_log_watching {
+            let still_live = self.watched_jobs.iter().any(|j| {
+                Some(j.id) == self.job_log_id
+                    && matches!(
+                        j.status.as_deref().map(|s| s.to_lowercase()).as_deref(),
+                        Some("in_progress" | "queued" | "waiting" | "pending" | "requested")
+                    )
+            });
+            if !still_live {
+                // Job finished — one last fetch, then stop auto-refresh.
+                if self.job_log_watching {
+                    self.job_log_watching = false;
+                    if !self.job_log_loading {
+                        self.refresh_job_log();
+                    }
+                }
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(4));
+                let due = self
+                    .job_log_last_fetch
+                    .map(|t| t.elapsed() >= std::time::Duration::from_secs(4))
+                    .unwrap_or(true);
+                if due && !self.job_log_loading {
+                    self.refresh_job_log();
+                }
+            }
+        }
+    }
+
     fn ui_actions_run_detail_chromebook(&mut self, ui: &mut egui::Ui) {
+        if self.job_log_id.is_some() {
+            self.ui_job_log_viewer(ui);
+            return;
+        }
+
         let pal = crate::ui::theme::current();
         let success_c = egui::Color32::from_rgb(0x2E, 0xA0, 0x43);
         let fail_c = egui::Color32::from_rgb(0xDA, 0x36, 0x33);
@@ -8875,9 +10577,11 @@ impl QuickGitApp {
         let event = run.event.clone().unwrap_or_else(|| "—".into());
         let finished = status == "completed";
 
-        // On Chromebook/phone the back arrow + workflow name live on the top bar
-        // next to History; only repeat them here on desktop / non-chrome layouts.
-        if !(self.prefs.chromebook_mode && self.phone) {
+        // Top bar already shows back + name while watching in chromebook mode
+        // (phone and desktop). Only draw that header when the top bar is not used.
+        let title_in_top_bar =
+            self.prefs.chromebook_mode && self.repo.is_some() && Self::is_repo_panel(self.panel);
+        if !title_in_top_bar {
             ui.horizontal(|ui| {
                 if crate::ui::chrome_icons::chrome_icon_button(
                     ui,
@@ -8893,6 +10597,7 @@ impl QuickGitApp {
                     self.watched_run_id = None;
                     self.watched_run = None;
                     self.watched_jobs.clear();
+                    self.close_job_log();
                     return;
                 }
                 ui.add(
@@ -8911,12 +10616,12 @@ impl QuickGitApp {
             if Self::phone_outline_action(
                 ui,
                 self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Files,
-                "Open live run",
+                crate::ui::chrome_icons::ChromeIcon::Cloud,
+                "Live",
             )
             .clicked()
             {
-                let _ = open::that(&html_url);
+                self.open_in_app_browser("Workflow run", &html_url);
             }
             if Self::phone_outline_action(
                 ui,
@@ -9033,13 +10738,18 @@ impl QuickGitApp {
                                     ui,
                                     self.phone,
                                     crate::ui::chrome_icons::ChromeIcon::Files,
-                                    "View log",
+                                    if matches!(
+                                        job.status.as_deref().map(|s| s.to_lowercase()).as_deref(),
+                                        Some("in_progress" | "queued" | "waiting" | "pending")
+                                    ) {
+                                        "Log (when ready)"
+                                    } else {
+                                        "View full log"
+                                    },
                                 )
                                 .clicked()
                                 {
-                                    if let Some(url) = &job.html_url {
-                                        let _ = open::that(url);
-                                    }
+                                    self.open_job_log(job.id, &job.name, job.status.as_deref());
                                 }
                                 if crate::ui::chrome_icons::chrome_icon_button(
                                     ui,
@@ -9137,7 +10847,6 @@ impl QuickGitApp {
         let pal = crate::ui::theme::current();
         let mut close = false;
         let mut do_run = false;
-        let screen = ui.ctx().screen_rect();
 
         let wf_name = self
             .workflows
@@ -9146,19 +10855,7 @@ impl QuickGitApp {
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "workflow".into());
 
-        egui::Area::new(egui::Id::new("run_wf_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                ui.painter()
-                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
-                if ui.allocate_rect(screen, egui::Sense::click()).clicked() {
-                    close = true;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("run_wf_modal"))
+        let modal_resp = egui::Area::new(egui::Id::new("run_wf_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -9274,7 +10971,12 @@ impl QuickGitApp {
                 self.error_msg = "Select a workflow and ensure GitHub remote/token are set.".into();
             }
         }
-        if close {
+        if close || self.modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect) {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             self.show_run_workflow = false;
         }
     }
@@ -9432,6 +11134,12 @@ impl QuickGitApp {
 
                 ui.add_space(8.0);
 
+                // ---- Job log viewer (in-app, Kotlin parity) ----
+                if self.job_log_id.is_some() {
+                    self.ui_job_log_viewer(ui);
+                    return;
+                }
+
                 // ---- Live progress ----
                 if self.watched_run.is_some() {
                     egui::Frame::group(ui.style())
@@ -9568,6 +11276,7 @@ impl QuickGitApp {
                                 .iter()
                                 .map(|j| {
                                     (
+                                        j.id,
                                         j.name.clone(),
                                         j.status.clone(),
                                         j.conclusion.clone(),
@@ -9575,7 +11284,7 @@ impl QuickGitApp {
                                     )
                                 })
                                 .collect();
-                            for (name, status, conclusion, steps) in job_rows {
+                            for (job_id, name, status, conclusion, steps) in job_rows {
                                 let job_bg = crate::ui::theme::current().card;
                                 egui::Frame::none()
                                     .fill(job_bg)
@@ -9597,6 +11306,35 @@ impl QuickGitApp {
                                                 ui,
                                                 status.as_deref(),
                                                 conclusion.as_deref(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let live = matches!(
+                                                        status
+                                                            .as_deref()
+                                                            .map(|s| s.to_lowercase())
+                                                            .as_deref(),
+                                                        Some(
+                                                            "in_progress"
+                                                                | "queued"
+                                                                | "waiting"
+                                                                | "pending",
+                                                        )
+                                                    );
+                                                    let label = if live {
+                                                        "Log (when ready)"
+                                                    } else {
+                                                        "View full log"
+                                                    };
+                                                    if ui.button(label).clicked() {
+                                                        self.open_job_log(
+                                                            job_id,
+                                                            &name,
+                                                            status.as_deref(),
+                                                        );
+                                                    }
+                                                },
                                             );
                                         });
                                         ui.add_space(6.0);
@@ -9673,7 +11411,7 @@ impl QuickGitApp {
                             status_l.as_str(),
                             "completed" | "cancelled" | "failure" | "success" | "timed_out" | "neutral"
                         ) || conclusion.is_some();
-                        ui.group(|ui| {
+                        let card = ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(title);
                                 if let Some(n) = run_number {
@@ -9687,11 +11425,8 @@ impl QuickGitApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if ui.small_button("Open").clicked() {
+                                if ui.small_button("Browser").clicked() {
                                     open_url = Some(html_url.clone());
-                                }
-                                if ui.small_button("Watch progress").clicked() {
-                                    watch_id = Some(i);
                                 }
                                 if in_progress
                                     && ui
@@ -9718,7 +11453,12 @@ impl QuickGitApp {
                                     rerun_failed_id = Some(id);
                                 }
                             });
-                        });
+                        })
+                        .response;
+                        // Tap the whole run card to open/watch it in-app.
+                        if card.interact(egui::Sense::click()).clicked() {
+                            watch_id = Some(i);
+                        }
                     }
                     if let Some(url) = open_url {
                         let _ = open::that(url);

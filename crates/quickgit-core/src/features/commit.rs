@@ -11,6 +11,13 @@ impl CommitService {
         repo.stage_paths(paths)
     }
 
+    pub fn stage_uploaded(
+        repo: &OpenRepo,
+        files: &[std::path::PathBuf],
+    ) -> Result<usize, RepoError> {
+        repo.stage_uploaded(files)
+    }
+
     pub fn unstage_paths(repo: &OpenRepo, paths: &[&str]) -> Result<(), RepoError> {
         repo.unstage_paths(paths)
     }

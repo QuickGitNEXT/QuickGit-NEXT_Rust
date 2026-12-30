@@ -140,6 +140,8 @@ pub fn title_bar(
     let pal = theme::current();
     let mut out = None;
     let width = ui.available_width();
+    // The accent edge sits directly under the tabs, with no gap.
+    ui.spacing_mut().item_spacing.y = 0.0;
     let height = if phone { 48.0 } else { BAR_HEIGHT };
     let (bar, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -164,7 +166,16 @@ pub fn title_bar(
     let right = egui::Rect::from_min_max(egui::pos2(bar.right() - right_width, bar.top()), bar.max);
     let target = if phone { 44.0 } else { 40.0 };
     let left = egui::Rect::from_min_max(
-        egui::pos2(bar.left() + 6.0, bar.top() + 4.0),
+        // Phone rows are 40pt tall with the 36pt tab centred in them, so start
+        // 38pt above the bottom to make the tab meet the accent edge.
+        egui::pos2(
+            bar.left() + 6.0,
+            if phone {
+                bar.bottom() - 38.0
+            } else {
+                bar.top() + 4.0
+            },
+        ),
         egui::pos2(right.left() - 4.0, bar.bottom()),
     );
 

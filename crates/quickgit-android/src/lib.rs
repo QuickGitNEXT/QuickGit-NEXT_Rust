@@ -59,6 +59,24 @@ fn android_main(app: android_activity::AndroidApp) {
                     tracing::warn!("requesting all-files access failed: {e}");
                 }
             }));
+            // MediaStore can list files that plain readdir hides without all-files access.
+            let list_app = insets_app.clone();
+            inner.set_device_dir_supplement(Box::new(move |dir: &std::path::Path| {
+                media_store_list_dir(&list_app, dir).unwrap_or_else(|e| {
+                    tracing::debug!("MediaStore list failed: {e}");
+                    Vec::new()
+                })
+            }));
+            let open_app = insets_app.clone();
+            inner.set_url_opener(Box::new(move |url: &str| {
+                if let Err(e) = open_url_in_app(&open_app, url) {
+                    tracing::warn!("in-app browser failed: {e}");
+                }
+            }));
+            let save_app = insets_app.clone();
+            inner.set_download_saver(Box::new(move |name: &str, bytes: &[u8]| {
+                save_to_downloads(&save_app, name, bytes).map_err(|e| e.to_string())
+            }));
             Ok(Box::new(AndroidShell {
                 android: insets_app,
                 inner,
@@ -303,11 +321,159 @@ fn clipboard_text(app: &android_activity::AndroidApp) -> jni::errors::Result<Opt
     result
 }
 
+/// List immediate children of `dir` via MediaStore (surfaces files readdir may hide).
+#[cfg(all(target_os = "android", feature = "android"))]
+fn media_store_list_dir(
+    app: &android_activity::AndroidApp,
+    dir: &std::path::Path,
+) -> jni::errors::Result<Vec<(std::path::PathBuf, String, bool)>> {
+    use jni::objects::{JObject, JString, JValue};
+    use std::path::PathBuf;
+
+    let dir_str = dir.to_string_lossy();
+    // Normalize without trailing slash for LIKE prefix matching.
+    let base = dir_str.trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(32, |env| -> jni::errors::Result<Vec<(PathBuf, String, bool)>> {
+        let resolver = env
+            .call_method(
+                &activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+
+        // MediaStore.Files.getContentUri("external")
+        let files_class = env.find_class("android/provider/MediaStore$Files")?;
+        let volume = env.new_string("external")?;
+        let uri = env
+            .call_static_method(
+                files_class,
+                "getContentUri",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&volume)],
+            )?
+            .l()?;
+
+        // _data, _display_name, media_type
+        let col_data = env.new_string("_data")?;
+        let col_name = env.new_string("_display_name")?;
+        let col_type = env.new_string("media_type")?;
+        let projection = env.new_object_array(3, "java/lang/String", &col_data)?;
+        env.set_object_array_element(&projection, 0, &col_data)?;
+        env.set_object_array_element(&projection, 1, &col_name)?;
+        env.set_object_array_element(&projection, 2, &col_type)?;
+
+        // Direct children only: _data LIKE 'base/%' AND _data NOT LIKE 'base/%/%'
+        let like = format!("{base}/%");
+        let not_like = format!("{base}/%/%");
+        let selection = env.new_string("_data LIKE ? AND _data NOT LIKE ?")?;
+        let arg0 = env.new_string(&like)?;
+        let arg1 = env.new_string(&not_like)?;
+        let args = env.new_object_array(2, "java/lang/String", &arg0)?;
+        env.set_object_array_element(&args, 0, &arg0)?;
+        env.set_object_array_element(&args, 1, &arg1)?;
+
+        let cursor = env
+            .call_method(
+                &resolver,
+                "query",
+                "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+                &[
+                    JValue::Object(&uri),
+                    JValue::Object(&JObject::from(projection)),
+                    JValue::Object(&selection),
+                    JValue::Object(&JObject::from(args)),
+                    JValue::Object(&JObject::null()),
+                ],
+            )?
+            .l()?;
+
+        if cursor.is_null() {
+            return Ok(Vec::new());
+        }
+
+        let mut out = Vec::new();
+        loop {
+            let moved = env
+                .call_method(&cursor, "moveToNext", "()Z", &[])?
+                .z()?;
+            if !moved {
+                break;
+            }
+            let data_idx = env
+                .call_method(
+                    &cursor,
+                    "getColumnIndex",
+                    "(Ljava/lang/String;)I",
+                    &[JValue::Object(&col_data)],
+                )?
+                .i()?;
+            let name_idx = env
+                .call_method(
+                    &cursor,
+                    "getColumnIndex",
+                    "(Ljava/lang/String;)I",
+                    &[JValue::Object(&col_name)],
+                )?
+                .i()?;
+            if data_idx < 0 {
+                continue;
+            }
+            let data_j = env
+                .call_method(&cursor, "getString", "(I)Ljava/lang/String;", &[JValue::Int(data_idx)])?
+                .l()?;
+            if data_j.is_null() {
+                continue;
+            }
+            let data: String = env.get_string(&JString::from(data_j))?.into();
+            let path = PathBuf::from(&data);
+            let name = if name_idx >= 0 {
+                let nj = env
+                    .call_method(
+                        &cursor,
+                        "getString",
+                        "(I)Ljava/lang/String;",
+                        &[JValue::Int(name_idx)],
+                    )?
+                    .l()?;
+                if nj.is_null() {
+                    path.file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| data.clone())
+                } else {
+                    env.get_string(&JString::from(nj))?.into()
+                }
+            } else {
+                path.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| data.clone())
+            };
+            // media_type 0 / missing often means non-media file; directories rarely appear.
+            let is_dir = path.is_dir();
+            out.push((path, name, is_dir));
+        }
+        let _ = env.call_method(&cursor, "close", "()V", &[]);
+        Ok(out)
+    });
+
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
+}
 
 /// True when the app holds MANAGE_EXTERNAL_STORAGE (All files access).
 #[cfg(all(target_os = "android", feature = "android"))]
 fn has_all_files_access_app(app: &android_activity::AndroidApp) -> bool {
-    use jni::objects::JValue;
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
         return false;
     };
@@ -385,6 +551,248 @@ fn request_all_files_access(app: &android_activity::AndroidApp) -> jni::errors::
     });
     if result.is_err() {
         env.exception_clear()?;
+    }
+    result
+}
+
+/// Open a URL with Chrome Custom Tabs (in-app browser) when available, else ACTION_VIEW.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn open_url_in_app(app: &android_activity::AndroidApp, url: &str) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(24, |env| -> jni::errors::Result<()> {
+        let url_j = env.new_string(url)?;
+        let uri_class = env.find_class("android/net/Uri")?;
+        let uri = env
+            .call_static_method(
+                uri_class,
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&url_j)],
+            )?
+            .l()?;
+
+        let intent_class = env.find_class("android/content/Intent")?;
+        let action_view = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            intent_class,
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action_view), JValue::Object(&uri)],
+        )?;
+
+        // Prefer Chrome Custom Tabs so the page stays in our task stack.
+        let extra_session = env.new_string("android.support.customtabs.extra.SESSION")?;
+        // putExtra(SESSION, null) marks this as a Custom Tab intent.
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Landroid/os/IBinder;)Landroid/content/Intent;",
+            &[
+                JValue::Object(&extra_session),
+                JValue::Object(&JObject::null()),
+            ],
+        )?;
+        let extra_toolbar = env.new_string("android.support.customtabs.extra.TOOLBAR_COLOR")?;
+        let color: i32 = 0xFF_1A_73_E8u32 as i32; // accent-ish blue
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;I)Landroid/content/Intent;",
+            &[JValue::Object(&extra_toolbar), JValue::Int(color)],
+        )?;
+        // Keep our package as the referring app.
+        let pkg = env
+            .call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let extra_app = env.new_string("com.android.browser.application_id")?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&extra_app), JValue::Object(&pkg)],
+        )?;
+
+        env.call_method(
+            &activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    });
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
+}
+
+/// Save bytes into the public Downloads folder via MediaStore so Files shows them.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn save_to_downloads(
+    app: &android_activity::AndroidApp,
+    file_name: &str,
+    bytes: &[u8],
+) -> jni::errors::Result<std::path::PathBuf> {
+    use jni::objects::{JObject, JValue};
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(64, |env| -> jni::errors::Result<std::path::PathBuf> {
+        let resolver = env
+            .call_method(
+                &activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+
+        let values_class = env.find_class("android/content/ContentValues")?;
+        let values = env.new_object(&values_class, "()V", &[])?;
+        let put_string = |env: &mut jni::JNIEnv, values: &JObject, key: &str, val: &str| {
+            let k = env.new_string(key)?;
+            let v = env.new_string(val)?;
+            env.call_method(
+                values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&k), JValue::Object(&v)],
+            )?;
+            Ok::<(), jni::errors::Error>(())
+        };
+        let put_int = |env: &mut jni::JNIEnv, values: &JObject, key: &str, val: i32| {
+            let k = env.new_string(key)?;
+            // ContentValues.put(String, Integer)
+            let integer_class = env.find_class("java/lang/Integer")?;
+            let boxed = env.call_static_method(
+                integer_class,
+                "valueOf",
+                "(I)Ljava/lang/Integer;",
+                &[JValue::Int(val)],
+            )?;
+            let boxed = boxed.l()?;
+            env.call_method(
+                values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/Integer;)V",
+                &[JValue::Object(&k), JValue::Object(&boxed)],
+            )?;
+            Ok::<(), jni::errors::Error>(())
+        };
+
+        // Put the file in the top-level Download folder so the system Files app
+        // lists it under Downloads without digging into a private subfolder.
+        put_string(env, &values, "_display_name", file_name)?;
+        put_string(env, &values, "mime_type", "text/plain")?;
+        let _ = put_string(env, &values, "relative_path", "Download/");
+        // IS_PENDING=1 until the stream is closed (API 29+); ignore failure on older.
+        let _ = put_int(env, &values, "is_pending", 1);
+
+        let volume = env.new_string("external")?;
+        let downloads_uri = match env.call_static_method(
+            "android/provider/MediaStore$Downloads",
+            "getContentUri",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[JValue::Object(&volume)],
+        ) {
+            Ok(v) => v.l()?,
+            Err(_) => {
+                let _ = env.exception_clear();
+                env.call_static_method(
+                    "android/provider/MediaStore$Files",
+                    "getContentUri",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&volume)],
+                )?
+                .l()?
+            }
+        };
+
+        let inserted = env
+            .call_method(
+                &resolver,
+                "insert",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+                &[JValue::Object(&downloads_uri), JValue::Object(&values)],
+            )?
+            .l()?;
+        if inserted.is_null() {
+            return Err(jni::errors::Error::NullPtr(
+                "MediaStore insert returned null",
+            ));
+        }
+
+        let stream = env
+            .call_method(
+                &resolver,
+                "openOutputStream",
+                "(Landroid/net/Uri;)Ljava/io/OutputStream;",
+                &[JValue::Object(&inserted)],
+            )?
+            .l()?;
+        if stream.is_null() {
+            return Err(jni::errors::Error::NullPtr(
+                "openOutputStream returned null",
+            ));
+        }
+
+        const CHUNK: usize = 64 * 1024;
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let end = (offset + CHUNK).min(bytes.len());
+            let slice = &bytes[offset..end];
+            let arr = env.byte_array_from_slice(slice)?;
+            env.call_method(&stream, "write", "([B)V", &[JValue::Object(&arr)])?;
+            offset = end;
+        }
+        env.call_method(&stream, "flush", "()V", &[])?;
+        env.call_method(&stream, "close", "()V", &[])?;
+
+        // Clear IS_PENDING so Files / Downloads index the item.
+        let done = env.new_object(&values_class, "()V", &[])?;
+        let _ = put_int(env, &done, "is_pending", 0);
+        let _ = env.call_method(
+            &resolver,
+            "update",
+            "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+            &[
+                JValue::Object(&inserted),
+                JValue::Object(&done),
+                JValue::Object(&JObject::null()),
+                JValue::Object(&JObject::null()),
+            ],
+        );
+        let _ = env.exception_clear();
+
+        // Also try a media scan so older devices refresh the Downloads view.
+        let path_str = format!("/storage/emulated/0/Download/{file_name}");
+        let path_j = env.new_string(&path_str)?;
+        let arr = env.new_object_array(1, "java/lang/String", &path_j)?;
+        env.set_object_array_element(&arr, 0, &path_j)?;
+        let arr_obj: JObject = arr.into();
+        let _ = env.call_static_method(
+            "android/media/MediaScannerConnection",
+            "scanFile",
+            "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
+            &[
+                JValue::Object(&activity),
+                JValue::Object(&arr_obj),
+                JValue::Object(&JObject::null()),
+                JValue::Object(&JObject::null()),
+            ],
+        );
+        let _ = env.exception_clear();
+
+        Ok(std::path::PathBuf::from(path_str))
+    });
+    if result.is_err() {
+        let _ = env.exception_clear();
     }
     result
 }

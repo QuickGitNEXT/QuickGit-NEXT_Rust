@@ -372,18 +372,68 @@ impl OpenRepo {
     pub fn stage_paths(&self, paths: &[&str]) -> Result<(), RepoError> {
         let repo = self.repo()?;
         let mut index = repo.index()?;
+        // Paths from status are relative to the workdir. On Android (and any
+        // host where process CWD is not the repo root), Path::exists() on a
+        // relative path is wrong and would stage a deletion instead of an add.
+        let workdir = self.path.as_path();
         for p in paths {
-            // Untracked / modified: add_path; deleted paths need remove
-            let path = Path::new(p);
-            if path.exists() {
-                index.add_path(path)?;
+            let rel = Path::new(p);
+            let abs = if rel.is_absolute() {
+                rel.to_path_buf()
             } else {
-                // stage deletion
-                let _ = index.remove_path(path);
+                workdir.join(rel)
+            };
+            if abs.exists() {
+                // git2 add_path expects a path relative to the workdir
+                let for_index = if rel.is_absolute() {
+                    abs.strip_prefix(workdir).unwrap_or(rel)
+                } else {
+                    rel
+                };
+                index.add_path(for_index)?;
+            } else {
+                // stage deletion (path relative to workdir)
+                let for_index = if rel.is_absolute() {
+                    abs.strip_prefix(workdir).unwrap_or(rel)
+                } else {
+                    rel
+                };
+                let _ = index.remove_path(for_index);
             }
         }
         index.write()?;
         Ok(())
+    }
+
+    /// Stage files that were just copied into the work tree.
+    ///
+    /// Ignored files that Git does not already track stay unstaged, so that
+    /// uploading hidden files cannot silently commit something like `.env`.
+    /// Returns how many were left out for that reason.
+    pub fn stage_uploaded(&self, files: &[std::path::PathBuf]) -> Result<usize, RepoError> {
+        let repo = self.repo()?;
+        let mut index = repo.index()?;
+        // The last commit counts as tracked too: a staged deletion has already
+        // left the index, and re-uploading that file must bring it back.
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let workdir = self.path.as_path();
+        let mut ignored = 0;
+        for file in files {
+            // git2 requires a workdir-relative path. On Windows, temp paths can
+            // mix short (RUNNER~1) and long forms so strip_prefix alone fails —
+            // fall back to component-wise relative conversion.
+            let rel_buf = relative_to_workdir(workdir, file);
+            let rel = rel_buf.as_path();
+            let tracked = index.get_path(rel, 0).is_some()
+                || head.as_ref().is_some_and(|t| t.get_path(rel).is_ok());
+            if !tracked && repo.is_path_ignored(rel)? {
+                ignored += 1;
+                continue;
+            }
+            index.add_path(rel)?;
+        }
+        index.write()?;
+        Ok(ignored)
     }
 
     pub fn unstage_paths(&self, paths: &[&str]) -> Result<(), RepoError> {
@@ -805,6 +855,31 @@ impl OpenRepo {
         let repo = self.repo()?;
         repo.remote_delete(name.trim())?;
         Ok(())
+    }
+}
+
+/// Path relative to `workdir` for git2 index APIs (must not be absolute).
+/// Handles Windows short/long path prefix mismatches that break `strip_prefix`.
+fn relative_to_workdir(workdir: &Path, file: &Path) -> PathBuf {
+    if let Ok(rel) = file.strip_prefix(workdir) {
+        return rel.to_path_buf();
+    }
+    // Normalize both sides and try again (Windows drive letter / UNC casing).
+    let wd = workdir
+        .canonicalize()
+        .unwrap_or_else(|_| workdir.to_path_buf());
+    let f = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    if let Ok(rel) = f.strip_prefix(&wd) {
+        return rel.to_path_buf();
+    }
+    // Last resort: if still absolute, use the file name only so we never feed
+    // a drive-prefixed path to git2 (which panics on Windows).
+    if f.is_absolute() {
+        f.file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| f.to_path_buf())
+    } else {
+        f
     }
 }
 

@@ -32,6 +32,10 @@ tempfile = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = { workspace = true }
 
+# Embed app icon into the Windows .exe (taskbar / explorer / Alt-Tab).
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
 [package.metadata.deb]
 name = "quickgitnext"
 maintainer = "QuickGitNEXT <noreply@users.noreply.github.com>"
@@ -42,7 +46,9 @@ depends = "$auto"
 section = "devel"
 priority = "optional"
 assets = [
-    ["target/release/quickgitnext", "usr/bin/", "755"],
+    ["target/x86_64-unknown-linux-gnu/release/quickgitnext", "usr/bin/", "755"],
+    ["assets/quickgitnext.desktop", "usr/share/applications/", "644"],
+    ["assets/icon-rust.png", "usr/share/icons/hicolor/256x256/apps/quickgitnext.png", "644"],
     ["../../README.md", "usr/share/doc/quickgitnext/README", "644"],
 ]
 
@@ -51,6 +57,8 @@ name = "quickgitnext"
 license = "MIT"
 summary = "QuickGitNext desktop Git client"
 assets = [
-    { source = "target/release/quickgitnext", dest = "/usr/bin/quickgitnext", mode = "755" },
+    { source = "target/x86_64-unknown-linux-gnu/release/quickgitnext", dest = "/usr/bin/quickgitnext", mode = "755" },
+    { source = "assets/quickgitnext.desktop", dest = "/usr/share/applications/quickgitnext.desktop", mode = "644" },
+    { source = "assets/icon-rust.png", dest = "/usr/share/icons/hicolor/256x256/apps/quickgitnext.png", mode = "644" },
 ]
 
