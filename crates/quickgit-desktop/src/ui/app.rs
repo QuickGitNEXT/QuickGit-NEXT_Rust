@@ -2431,6 +2431,47 @@ impl QuickGitApp {
         });
     }
 
+
+    /// Full-screen dim behind a modal card. Blocks interaction with widgets
+    /// underneath (Middle layer) without competing with the Foreground card.
+    /// Returns true when the user clicked outside the given card rect or pressed Escape.
+    fn modal_dim_wants_close(ctx: &egui::Context, id: &str, card_rect: egui::Rect) -> bool {
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new(id))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
+                // Absorb pointer hits so widgets under the modal stay inert.
+                let _ = ui.allocate_rect(screen, egui::Sense::click());
+            });
+
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .map(|p| !card_rect.contains(p))
+                    .unwrap_or(false)
+        });
+        if escape || outside {
+            // Drop text-field focus so the next screen is not stuck "active".
+            ctx.memory_mut(|m| m.surrender_focus());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_modal_overlays(&mut self) {
+        self.git_actions_step = None;
+        self.show_run_workflow = false;
+        self.show_add_remote = false;
+        self.show_new_repo = false;
+    }
+
     fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str, dark: bool) -> egui::Response {
         let accent = Self::accent_color(dark);
         let full = ui.available_width();
@@ -3408,6 +3449,9 @@ impl QuickGitApp {
         if self.panel == self.nav_current {
             return;
         }
+        // Leaving a screen must dismiss any dimmed modal; otherwise the dim
+        // layer can stick until the process is restarted.
+        self.clear_modal_overlays();
         self.nav_history.push(self.nav_current);
         if self.nav_history.len() > NAV_HISTORY_LIMIT {
             self.nav_history.remove(0);
@@ -4258,24 +4302,9 @@ impl QuickGitApp {
         };
         let card_w = 420.0_f32.min(ui.ctx().screen_rect().width() - 64.0);
 
-        // Full-screen dim + centered card (viewport center, independent of
-        // leftover central-panel height after the page content).
-        let screen = ui.ctx().screen_rect();
-        egui::Area::new(egui::Id::new("git_actions_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                let dim = egui::Color32::from_black_alpha(140);
-                ui.painter().rect_filled(screen, 0.0, dim);
-                // Click outside closes the sheet.
-                let resp = ui.allocate_rect(screen, egui::Sense::click());
-                if resp.clicked() {
-                    pending = Pending::Close;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("git_actions_modal"))
+        // Centered card on a Middle-layer dim so outside clicks cannot leave
+        // a stuck Foreground shield over the whole app.
+        let modal_resp = egui::Area::new(egui::Id::new("git_actions_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -4399,6 +4428,10 @@ impl QuickGitApp {
             return;
         };
         let token = self.token_opt().map(|s| s.to_string());
+        if Self::modal_dim_wants_close(ui.ctx(), "git_actions_dim", modal_resp.response.rect) {
+            pending = Pending::Close;
+        }
+
         match pending {
             Pending::None => {}
             Pending::NavRoot => self.git_actions_step = Some("root".into()),
@@ -7080,22 +7113,8 @@ impl QuickGitApp {
         let pal = crate::ui::theme::current();
         let mut close = false;
         let mut do_add = false;
-        let screen = ui.ctx().screen_rect();
 
-        egui::Area::new(egui::Id::new("add_remote_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                ui.painter()
-                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
-                let resp = ui.allocate_rect(screen, egui::Sense::click());
-                if resp.clicked() {
-                    close = true;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("add_remote_modal"))
+        let modal_resp = egui::Area::new(egui::Id::new("add_remote_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -7167,7 +7186,10 @@ impl QuickGitApp {
                 }
             }
         }
-        if close {
+        if close
+            || Self::modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
+        {
+            ui.ctx().memory_mut(|m| m.surrender_focus());
             self.show_add_remote = false;
         }
     }
@@ -7185,6 +7207,7 @@ impl QuickGitApp {
             // Centered Add remote dialog (name + URL).
             if self.show_add_remote {
                 self.ui_add_remote_dialog(ui);
+                return;
             }
 
             if !self.remotes_loaded {
@@ -9401,9 +9424,11 @@ impl QuickGitApp {
             return;
         }
 
-        // Run workflow centered dialog.
+        // Run workflow centered dialog — return so list UI under the dim
+        // cannot steal focus or leave the shield stuck.
         if self.show_run_workflow {
             self.ui_run_workflow_dialog(ui);
+            return;
         }
 
         // Workflow filter as a drop-down (chips overflow on phone).
@@ -9955,7 +9980,6 @@ impl QuickGitApp {
         let pal = crate::ui::theme::current();
         let mut close = false;
         let mut do_run = false;
-        let screen = ui.ctx().screen_rect();
 
         let wf_name = self
             .workflows
@@ -9964,19 +9988,7 @@ impl QuickGitApp {
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "workflow".into());
 
-        egui::Area::new(egui::Id::new("run_wf_dim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                ui.painter()
-                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
-                if ui.allocate_rect(screen, egui::Sense::click()).clicked() {
-                    close = true;
-                }
-            });
-
-        egui::Area::new(egui::Id::new("run_wf_modal"))
+        let modal_resp = egui::Area::new(egui::Id::new("run_wf_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(true)
@@ -10092,7 +10104,10 @@ impl QuickGitApp {
                 self.error_msg = "Select a workflow and ensure GitHub remote/token are set.".into();
             }
         }
-        if close {
+        if close
+            || Self::modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect)
+        {
+            ui.ctx().memory_mut(|m| m.surrender_focus());
             self.show_run_workflow = false;
         }
     }
