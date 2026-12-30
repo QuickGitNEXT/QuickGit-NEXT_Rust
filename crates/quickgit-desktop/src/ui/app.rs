@@ -69,12 +69,6 @@ enum DevicePickerKind {
     OpenRepo,
     ImportFile,
     ImportFolder,
-    /// Overwrite a single selected file in the repo.
-    OverwriteFile,
-    /// Overwrite a single selected folder in the repo.
-    OverwriteFolder,
-    /// Multi overwrite: pick a folder; match by basename.
-    OverwriteMulti,
 }
 
 struct DevicePicker {
@@ -2078,127 +2072,6 @@ impl QuickGitApp {
         }
     }
 
-    /// Overwrite each selected path. For multiple selections, pick a source
-    /// directory and match files by name, or pick one file if a single file is selected.
-    fn fm_overwrite_from_local(&mut self) {
-        if self.fm_selected.is_empty() {
-            self.error_msg = "Select one or more files/folders in the repo first.".into();
-            return;
-        }
-        let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
-        let only_files = targets.iter().all(|p| p.is_file());
-        let only_dirs = targets.iter().all(|p| p.is_dir());
-
-        if targets.len() == 1 {
-            let target = &targets[0];
-            if target.is_dir() {
-                if let Some(src) = native_dialogs::pick_folder(
-                    "Choose local folder to copy over the selected folder",
-                ) {
-                    match copy_dir_recursive(&src, target) {
-                        Ok(()) => {
-                            self.status_msg = format!(
-                                "Overwrote folder {} with {}",
-                                target.display(),
-                                src.display()
-                            );
-                            self.error_msg.clear();
-                            self.refresh_fm();
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.error_msg = e,
-                    }
-                } else {
-                    self.open_device_picker(
-                        DevicePickerKind::OverwriteFolder,
-                        "Choose local folder to overwrite selected folder",
-                    );
-                }
-            } else if let Some(src) =
-                native_dialogs::pick_file("Choose local file to overwrite the selected file")
-            {
-                match fs::copy(&src, target) {
-                    Ok(_) => {
-                        self.status_msg =
-                            format!("Overwrote {} with {}", target.display(), src.display());
-                        self.error_msg.clear();
-                        self.fm_load_preview(target);
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e.to_string(),
-                }
-            } else {
-                self.open_device_picker(
-                    DevicePickerKind::OverwriteFile,
-                    "Choose local file to overwrite selected file",
-                );
-            }
-            return;
-        }
-
-        // Multi-select: pick a local directory; overwrite each selected item by basename.
-        if let Some(src_root) = native_dialogs::pick_folder(
-            "Choose local folder — matching names overwrite selected items",
-        ) {
-            let mut ok = 0usize;
-            let mut errors = Vec::new();
-            for target in &targets {
-                let name = target
-                    .file_name()
-                    .map(|s| s.to_os_string())
-                    .unwrap_or_default();
-                let src = src_root.join(&name);
-                if !src.exists() {
-                    errors.push(format!("missing source: {}", src.display()));
-                    continue;
-                }
-                if target.is_dir() || src.is_dir() {
-                    if let Err(e) = copy_dir_recursive(&src, target) {
-                        errors.push(format!("{}: {e}", target.display()));
-                    } else {
-                        ok += 1;
-                    }
-                } else {
-                    match fs::copy(&src, target) {
-                        Ok(_) => ok += 1,
-                        Err(e) => errors.push(format!("{}: {e}", target.display())),
-                    }
-                }
-            }
-            let total = targets.len();
-            if ok == 0 {
-                self.status_msg.clear();
-                self.error_msg = format!(
-                    "Overwrite failed (0/{total}). Pick the folder that contains the matching names. {}",
-                    errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
-                );
-            } else if errors.is_empty() {
-                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                self.error_msg.clear();
-            } else {
-                self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
-            }
-            self.refresh_fm();
-            self.refresh_after_worktree_change();
-            let _ = (only_files, only_dirs);
-        } else {
-            let _ = (only_files, only_dirs);
-            let names: Vec<String> = targets
-                .iter()
-                .filter_map(|t| t.file_name().map(|s| s.to_string_lossy().into_owned()))
-                .collect();
-            let hint = format!(
-                "Need these names in the folder you pick: {}",
-                names.join(", ")
-            );
-            self.open_device_picker_with_hint(
-                DevicePickerKind::OverwriteMulti,
-                "Choose the folder that contains matching names",
-                &hint,
-            );
-        }
-    }
 
     fn fm_import_file(&mut self) {
         let Some(dest_dir) = self.fm_abs() else {
@@ -3174,117 +3047,6 @@ impl QuickGitApp {
                 self.refresh_fm();
                 self.refresh_after_worktree_change();
             }
-            DevicePickerKind::OverwriteFile => {
-                let Some(src) = picker
-                    .selected
-                    .iter()
-                    .find(|p| p.is_file())
-                    .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
-                else {
-                    self.error_msg = "Select a local file to overwrite with.".into();
-                    return;
-                };
-                let Some(target) = self.fm_selected.iter().find(|p| p.is_file()).cloned() else {
-                    self.error_msg = "No file selected in the repository.".into();
-                    return;
-                };
-                match fs::copy(&src, &target) {
-                    Ok(_) => {
-                        self.status_msg =
-                            format!("Overwrote {} with {}", target.display(), src.display());
-                        self.error_msg.clear();
-                        self.fm_load_preview(&target);
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e.to_string(),
-                }
-            }
-            DevicePickerKind::OverwriteFolder => {
-                let Some(src) = picker
-                    .selected
-                    .iter()
-                    .find(|p| p.is_dir())
-                    .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_dir()))
-                    .or(Some(picker.cwd.clone()))
-                else {
-                    self.error_msg = "Select a local folder to overwrite with.".into();
-                    return;
-                };
-                let Some(target) = self.fm_selected.iter().find(|p| p.is_dir()).cloned() else {
-                    self.error_msg = "No folder selected in the repository.".into();
-                    return;
-                };
-                match copy_dir_recursive(&src, &target) {
-                    Ok(()) => {
-                        self.status_msg = format!(
-                            "Overwrote folder {} with {}",
-                            target.display(),
-                            src.display()
-                        );
-                        self.error_msg.clear();
-                        self.refresh_fm();
-                        self.refresh_after_worktree_change();
-                    }
-                    Err(e) => self.error_msg = e,
-                }
-            }
-            DevicePickerKind::OverwriteMulti => {
-                // 1) Explicit multi-select in the device browser wins (match by basename).
-                // 2) Else use the chosen folder (cwd / single selected dir) as the root
-                //    and look up each target by basename under it.
-                let src_root = {
-                    // Prefer cwd when the user is "using this folder" (cursor == cwd).
-                    if picker.cursor.as_ref() == Some(&picker.cwd) {
-                        picker.cwd.clone()
-                    } else if picker.selected.iter().any(|p| p.is_file() || p.is_dir())
-                        && !picker
-                            .selected
-                            .iter()
-                            .any(|p| p.is_dir() && p != &picker.cwd)
-                        && picker
-                            .selected
-                            .iter()
-                            .all(|p| p.parent().map(|par| par == picker.cwd).unwrap_or(false))
-                    {
-                        // All selected items live directly in cwd — use cwd as root.
-                        picker.cwd.clone()
-                    } else {
-                        let from_cursor = picker.cursor.as_ref().filter(|p| p.is_dir()).cloned();
-                        let from_sel = picker.selected.iter().find(|p| p.is_dir()).cloned();
-                        from_cursor
-                            .or(from_sel)
-                            .unwrap_or_else(|| picker.cwd.clone())
-                    }
-                };
-                let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
-                let mut ok = 0usize;
-                let mut errors = Vec::new();
-                for target in &targets {
-                    let src = Self::resolve_overwrite_source(&src_root, &picker.selected, target);
-                    match Self::apply_overwrite_pair(target, &src) {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(e),
-                    }
-                }
-                let total = targets.len();
-                if ok == 0 {
-                    self.status_msg.clear();
-                    self.error_msg = format!(
-                        "Overwrite failed (0/{total}). Open the folder that contains the matching names (not a subfolder). {}",
-                        errors.into_iter().take(5).collect::<Vec<_>>().join(" · ")
-                    );
-                } else if errors.is_empty() {
-                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                    self.error_msg.clear();
-                } else {
-                    self.status_msg = format!("Overwrote {ok} of {total} selected item(s).");
-                    self.error_msg = errors.into_iter().take(8).collect::<Vec<_>>().join(" · ");
-                }
-                self.refresh_fm();
-                self.refresh_after_worktree_change();
-            }
         }
     }
 
@@ -3463,7 +3225,6 @@ impl QuickGitApp {
                                     picker.kind,
                                     DevicePickerKind::ImportFile
                                         | DevicePickerKind::ImportFolder
-                                        | DevicePickerKind::OverwriteMulti
                                 );
                                 let list_h = (safe.height() - 260.0).max(140.0);
 
@@ -3538,8 +3299,6 @@ impl QuickGitApp {
                                     picker.kind,
                                     DevicePickerKind::OpenRepo
                                         | DevicePickerKind::ImportFolder
-                                        | DevicePickerKind::OverwriteFolder
-                                        | DevicePickerKind::OverwriteMulti
                                 );
 
                                 if narrow {
@@ -3574,8 +3333,6 @@ impl QuickGitApp {
                                                     || matches!(
                                                         picker.kind,
                                                         DevicePickerKind::OpenRepo
-                                                            | DevicePickerKind::OverwriteFile
-                                                            | DevicePickerKind::OverwriteFolder
                                                     ),
                                                 egui::Button::new(&action_label)
                                                     .min_size(egui::vec2(140.0, 36.0)),
@@ -5146,7 +4903,7 @@ impl QuickGitApp {
                 if Self::outline_button(ui, "File").clicked() {
                     self.file_create_new();
                 }
-                if Self::outline_button(ui, if self.phone { "Up" } else { "Up" }).clicked() {
+                if Self::outline_button(ui, "Up").clicked() {
                     self.fm_go_up();
                 }
             });
@@ -5290,7 +5047,7 @@ impl QuickGitApp {
                     return;
                 }
                 col.label("Preview");
-                let mut preview_body = |ui: &mut egui::Ui| {
+                let preview_body = |ui: &mut egui::Ui| {
                     if self.fm_selected.is_empty() {
                         ui.label("Select or Edit a file.");
                     } else {
@@ -6123,14 +5880,13 @@ impl QuickGitApp {
                     self.load_browse_repos();
                 }
             }
-            if self.prefs.is_gerrit_logged_in() {
-                if ui
+            if self.prefs.is_gerrit_logged_in()
+                && ui
                     .selectable_label(self.browse_source == BrowseSource::Gerrit, "Gerrit")
                     .clicked()
-                {
-                    self.browse_source = BrowseSource::Gerrit;
-                    self.load_browse_repos();
-                }
+            {
+                self.browse_source = BrowseSource::Gerrit;
+                self.load_browse_repos();
             }
             if ui.button("↻ Reload").clicked() {
                 if self.browse_source == BrowseSource::Org {
@@ -7847,19 +7603,19 @@ impl QuickGitApp {
                     .selected_text(&selected_label)
                     .show_ui(ui, |ui| {
                         let current = self.history_log_ref.is_none();
-                        if ui.selectable_label(current, "Current branch").clicked() {
-                            if self.history_log_ref.is_some() {
-                                self.history_log_ref = None;
-                                self.refresh_log();
-                            }
+                        if ui.selectable_label(current, "Current branch").clicked()
+                            && self.history_log_ref.is_some()
+                        {
+                            self.history_log_ref = None;
+                            self.refresh_log();
                         }
                         for b in self.branches.clone() {
                             let sel = self.history_log_ref.as_deref() == Some(b.name.as_str());
-                            if ui.selectable_label(sel, &b.name).clicked() {
-                                if self.history_log_ref.as_deref() != Some(b.name.as_str()) {
-                                    self.history_log_ref = Some(b.name.clone());
-                                    self.refresh_log();
-                                }
+                            if ui.selectable_label(sel, &b.name).clicked()
+                                && self.history_log_ref.as_deref() != Some(b.name.as_str())
+                            {
+                                self.history_log_ref = Some(b.name.clone());
+                                self.refresh_log();
                             }
                         }
                     });
