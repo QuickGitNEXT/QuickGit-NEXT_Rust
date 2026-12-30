@@ -405,6 +405,14 @@ pub struct QuickGitApp {
     watched_run: Option<GitHubWorkflowRun>,
     watch_last_poll: Option<Instant>,
     watched_jobs: Vec<GitHubJob>,
+    /// Currently open Actions job log (Kotlin JobLogContent parity).
+    job_log_id: Option<u64>,
+    job_log_name: String,
+    job_log_status: String,
+    job_log_text: Option<String>,
+    job_log_loading: bool,
+    job_log_watching: bool,
+    job_log_last_fetch: Option<Instant>,
     /// Background network results (workflow watch, etc.).
     bg_rx: Option<Receiver<BgEvent>>,
     /// True while a background workflow poll is in flight.
