@@ -591,7 +591,10 @@ fn open_url_in_app(app: &android_activity::AndroidApp, url: &str) -> jni::errors
             &intent,
             "putExtra",
             "(Ljava/lang/String;Landroid/os/IBinder;)Landroid/content/Intent;",
-            &[JValue::Object(&extra_session), JValue::Object(&JObject::null())],
+            &[
+                JValue::Object(&extra_session),
+                JValue::Object(&JObject::null()),
+            ],
         )?;
         let extra_toolbar = env.new_string("android.support.customtabs.extra.TOOLBAR_COLOR")?;
         let color: i32 = 0xFF_1A_73_E8u32 as i32; // accent-ish blue
@@ -695,7 +698,9 @@ fn save_to_downloads(
             )?
             .l()?;
         if inserted.is_null() {
-            return Err(jni::errors::Error::NullPtr("MediaStore insert returned null"));
+            return Err(jni::errors::Error::NullPtr(
+                "MediaStore insert returned null",
+            ));
         }
 
         let stream = env
@@ -707,7 +712,9 @@ fn save_to_downloads(
             )?
             .l()?;
         if stream.is_null() {
-            return Err(jni::errors::Error::NullPtr("openOutputStream returned null"));
+            return Err(jni::errors::Error::NullPtr(
+                "openOutputStream returned null",
+            ));
         }
 
         const CHUNK: usize = 64 * 1024;

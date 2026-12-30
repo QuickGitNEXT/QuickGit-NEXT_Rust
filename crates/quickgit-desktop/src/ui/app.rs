@@ -10022,8 +10022,7 @@ impl QuickGitApp {
                         && !matches!(
                             self.hosted_state.as_str(),
                             "completed" | "in_progress" | "queued"
-                        ))
-                {
+                        )) {
                     Self::chip_selected(ui, label)
                 } else {
                     Self::chip_outline(ui, label)
