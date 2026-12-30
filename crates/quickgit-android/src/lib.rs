@@ -474,7 +474,6 @@ fn media_store_list_dir(
 /// True when the app holds MANAGE_EXTERNAL_STORAGE (All files access).
 #[cfg(all(target_os = "android", feature = "android"))]
 fn has_all_files_access_app(app: &android_activity::AndroidApp) -> bool {
-    use jni::objects::JValue;
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
         return false;
     };
@@ -772,17 +771,16 @@ fn save_to_downloads(
         // Also try a media scan so older devices refresh the Downloads view.
         let path_str = format!("/storage/emulated/0/Download/{file_name}");
         let path_j = env.new_string(&path_str)?;
+        let arr = env.new_object_array(1, "java/lang/String", &path_j)?;
+        env.set_object_array_element(&arr, 0, &path_j)?;
+        let arr_obj: JObject = arr.into();
         let _ = env.call_static_method(
             "android/media/MediaScannerConnection",
             "scanFile",
             "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
             &[
                 JValue::Object(&activity),
-                JValue::Object(&{
-                    let arr = env.new_object_array(1, "java/lang/String", &path_j)?;
-                    env.set_object_array_element(&arr, 0, &path_j)?;
-                    arr
-                }),
+                JValue::Object(&arr_obj),
                 JValue::Object(&JObject::null()),
                 JValue::Object(&JObject::null()),
             ],
