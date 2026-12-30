@@ -128,7 +128,12 @@ jobs:
               "$PKG_ROOT/usr/share/doc/${APP_NAME}" "$PKG_ROOT/DEBIAN"
             cp "target/x86_64-unknown-linux-gnu/release/${APP_NAME}" "$PKG_ROOT/usr/bin/"
             chmod 755 "$PKG_ROOT/usr/bin/${APP_NAME}"
-            cat > "$PKG_ROOT/usr/share/applications/${APP_NAME}.desktop" <<EOF
+            mkdir -p "$PKG_ROOT/usr/share/icons/hicolor/256x256/apps"
+            if [ -f crates/quickgit-desktop/assets/quickgitnext.desktop ]; then
+              cp crates/quickgit-desktop/assets/quickgitnext.desktop \
+                "$PKG_ROOT/usr/share/applications/${APP_NAME}.desktop"
+            else
+              cat > "$PKG_ROOT/usr/share/applications/${APP_NAME}.desktop" <<EOF
           [Desktop Entry]
           Type=Application
           Name=${APP_DISPLAY}
@@ -136,7 +141,13 @@ jobs:
           Icon=${APP_NAME}
           Categories=Development;RevisionControl;
           Terminal=false
+          StartupWMClass=${APP_NAME}
           EOF
+            fi
+            if [ -f crates/quickgit-desktop/assets/icon-rust.png ]; then
+              cp crates/quickgit-desktop/assets/icon-rust.png \
+                "$PKG_ROOT/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
+            fi
             cp LICENSE "$PKG_ROOT/usr/share/doc/${APP_NAME}/copyright" || true
             SIZE_KB=$(du -sk "$PKG_ROOT" | cut -f1)
             cat > "$PKG_ROOT/DEBIAN/control" <<EOF
@@ -159,16 +170,51 @@ jobs:
         run: |
           set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
+          BIN="target/x86_64-unknown-linux-gnu/release/${APP_NAME}"
+          test -x "$BIN"
+
+          # Prefer cargo-generate-rpm (reads package.metadata.generate-rpm).
           cargo generate-rpm -p quickgit-desktop --target x86_64-unknown-linux-gnu \
             --set-metadata "{\"version\": \"${VER}\"}" \
-            --output dist/ 2>/dev/null || true
+            --output dist/ || true
           find target -name '*.rpm' -print -exec cp -v {} dist/ \; || true
+
           if ! ls dist/*.rpm >/dev/null 2>&1; then
-            echo "Assembling minimal .rpm with rpmbuild"
+            echo "Assembling .rpm with rpmbuild (desktop entry + icon)"
             RPMROOT="$HOME/rpmbuild"
+            rm -rf "$RPMROOT"
             mkdir -p "$RPMROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-            BIN="target/x86_64-unknown-linux-gnu/release/${APP_NAME}"
-            install -D -m 755 "$BIN" "$RPMROOT/BUILD/${APP_NAME}"
+            # Stage payload under BUILDROOT-like tree for %install
+            STAGE="$RPMROOT/BUILD/${APP_NAME}-${VER}"
+            mkdir -p "$STAGE/usr/bin" \
+                     "$STAGE/usr/share/applications" \
+                     "$STAGE/usr/share/icons/hicolor/256x256/apps" \
+                     "$STAGE/usr/share/doc/${APP_NAME}"
+            install -m 755 "$BIN" "$STAGE/usr/bin/${APP_NAME}"
+            if [ -f crates/quickgit-desktop/assets/quickgitnext.desktop ]; then
+              install -m 644 crates/quickgit-desktop/assets/quickgitnext.desktop \
+                "$STAGE/usr/share/applications/${APP_NAME}.desktop"
+            else
+              cat > "$STAGE/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=${APP_DISPLAY}
+          Exec=${APP_NAME}
+          Icon=${APP_NAME}
+          Categories=Development;RevisionControl;
+          Terminal=false
+          StartupWMClass=${APP_NAME}
+          EOF
+            fi
+            if [ -f crates/quickgit-desktop/assets/icon-rust.png ]; then
+              install -m 644 crates/quickgit-desktop/assets/icon-rust.png \
+                "$STAGE/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
+            fi
+            if [ -f LICENSE ]; then
+              install -m 644 LICENSE "$STAGE/usr/share/doc/${APP_NAME}/LICENSE"
+            fi
+            # tarball as source so rpmbuild has a clean tree
+            (cd "$RPMROOT/BUILD" && tar -czf "$RPMROOT/SOURCES/${APP_NAME}-${VER}.tar.gz" "${APP_NAME}-${VER}")
             cat > "$RPMROOT/SPECS/${APP_NAME}.spec" <<EOF
           Name:           ${APP_NAME}
           Version:        ${VER}
@@ -176,25 +222,45 @@ jobs:
           Summary:        QuickGitNext desktop Git client
           License:        MIT
           BuildArch:      x86_64
+          Source0:        ${APP_NAME}-${VER}.tar.gz
 
           %description
-          egui-based Git client for desktop.
+          egui-based Git client for desktop (QuickGitNext).
+
+          %prep
+          %setup -q
+
+          %build
+          # prebuilt binary
 
           %install
-          mkdir -p %{buildroot}/usr/bin
-          install -m 755 ${APP_NAME} %{buildroot}/usr/bin/${APP_NAME}
+          rm -rf %{buildroot}
+          mkdir -p %{buildroot}
+          cp -a * %{buildroot}/
 
           %files
           /usr/bin/${APP_NAME}
+          /usr/share/applications/${APP_NAME}.desktop
+          /usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png
+          %doc /usr/share/doc/${APP_NAME}/LICENSE
+
+          %changelog
+          * Wed Dec 30 2026 QuickGitNEXT <noreply@users.noreply.github.com> - ${VER}-1
+          - Packaged ${APP_NAME} ${VER}
           EOF
-            rpmbuild -bb "$RPMROOT/SPECS/${APP_NAME}.spec" || true
-            find "$RPMROOT/RPMS" -name '*.rpm' -exec cp -v {} dist/ \; || true
+            # Doc may be optional if LICENSE missing
+            if [ ! -f "$STAGE/usr/share/doc/${APP_NAME}/LICENSE" ]; then
+              sed -i '/%doc/d' "$RPMROOT/SPECS/${APP_NAME}.spec"
+            fi
+            if [ ! -f "$STAGE/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png" ]; then
+              sed -i "\|/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png|d" "$RPMROOT/SPECS/${APP_NAME}.spec"
+            fi
+            rpmbuild -bb "$RPMROOT/SPECS/${APP_NAME}.spec"
+            find "$RPMROOT/RPMS" -name '*.rpm' -exec cp -v {} dist/ \;
           fi
-          ls -la dist/ || true
-          # Soft-fail if rpm tooling is incomplete; AppImage+deb are the primary Linux packages.
-          if ! ls dist/*.rpm >/dev/null 2>&1; then
-            echo "WARNING: no .rpm produced"
-          fi
+
+          ls -la dist/*.rpm
+          test -n "$(ls dist/*.rpm 2>/dev/null)" || { echo "ERROR: no .rpm produced"; exit 1; }
 
       - name: Build AppImage
         run: |
@@ -351,9 +417,32 @@ jobs:
             Set-Content -Path "installer\LICENSE.txt" -Value "MIT License"
           }
 
+          # Optional app icon for installer + Start Menu / Uninstall entry.
+          $IconPath = $null
+          foreach ($cand in @(
+            "crates\quickgit-desktop\assets\icon-rust.ico",
+            "crates\quickgit-desktop\assets\icon.ico",
+            "assets\icon.ico"
+          )) {
+            if (Test-Path $cand) {
+              Copy-Item -Force $cand "installer\app.ico"
+              $IconPath = "app.ico"
+              break
+            }
+          }
+          # If only PNG is available, still ship it next to the exe for the shell.
+          if (-not $IconPath -and (Test-Path "crates\quickgit-desktop\assets\icon-rust.png")) {
+            Copy-Item -Force "crates\quickgit-desktop\assets\icon-rust.png" "installer\app.png"
+          }
+
           $parts = @($Ver.Split('.'))
           while ($parts.Count -lt 4) { $parts += '0' }
           $FileVer = ($parts[0..3] -join '.')
+
+          $iconSetupLine = if ($IconPath) { "SetupIconFile=$IconPath" } else { "; no SetupIconFile" }
+          $iconUninstallLine = if ($IconPath) { "UninstallDisplayIcon={app}\{#MyAppExeName}" } else { "UninstallDisplayIcon={app}\{#MyAppExeName}" }
+          $iconFileEntry = if ($IconPath) { 'Source: "app.ico"; DestDir: "{app}"; Flags: ignoreversion' } else { '; no ico' }
+          $iconPngEntry = if (Test-Path "installer\app.png") { 'Source: "app.png"; DestDir: "{app}"; Flags: ignoreversion' } else { '; no png' }
 
           $iss = @"
           #define MyAppName "$AppDisplay"
@@ -366,13 +455,15 @@ jobs:
           AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
           AppName={#MyAppName}
           AppVersion={#MyAppVersion}
+          AppVerName={#MyAppName} {#MyAppVersion}
           AppPublisher={#MyAppPublisher}
           AppPublisherURL={#MyAppURL}
           AppSupportURL={#MyAppURL}
           AppUpdatesURL={#MyAppURL}
           DefaultDirName={autopf}\{#MyAppName}
           DefaultGroupName={#MyAppName}
-          DisableProgramGroupPage=yes
+          DisableProgramGroupPage=no
+          AllowNoIcons=no
           LicenseFile=LICENSE.txt
           OutputDir=..\dist
           OutputBaseFilename=$AppName-$Ver-windows-x86_64-setup
@@ -383,30 +474,42 @@ jobs:
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
           UninstallDisplayName={#MyAppName}
+          $iconUninstallLine
+          $iconSetupLine
           VersionInfoVersion=$FileVer
           VersionInfoCompany={#MyAppPublisher}
           VersionInfoProductName={#MyAppName}
+          VersionInfoDescription={#MyAppName} installer
           SetupLogging=yes
+          ChangesAssociations=no
+          CloseApplications=yes
 
           [Languages]
           Name: "english"; MessagesFile: "compiler:Default.isl"
 
           [Tasks]
-          Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+          Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
+          Name: "startmenu"; Description: "Create a Start Menu shortcut"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
           [Files]
           Source: "{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+          $iconFileEntry
+          $iconPngEntry
 
           [Icons]
-          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Comment: "{#MyAppName}"
           Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+          Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: startmenu
+          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
           [Run]
           Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+          [UninstallDelete]
+          Type: filesandordirs; Name: "{app}"
           "@
 
-          $issLines = $iss -split "`n" | ForEach-Object { $_.TrimStart() }
+          $issLines = $iss -split "`n" | ForEach-Object { $_.TrimStart() } | Where-Object { $_ -ne '; no ico' -and $_ -ne '; no png' -and $_ -ne '; no SetupIconFile' }
           Set-Content -Path "installer\setup.iss" -Value ($issLines -join "`r`n") -Encoding ASCII
 
           Write-Host "----- setup.iss -----"

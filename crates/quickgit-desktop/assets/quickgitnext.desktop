@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=QuickGit-NEXT
+Comment=egui-based Git client for desktop
+Exec=quickgitnext
+Icon=quickgitnext
+Categories=Development;RevisionControl;
+Terminal=false
+StartupWMClass=quickgitnext

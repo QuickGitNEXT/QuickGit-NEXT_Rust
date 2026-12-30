@@ -611,7 +611,7 @@ impl GitHubClient {
             Err(ureq::Error::Status(status, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
                 return Err(GitHubError::Api {
-                    status: status as u16,
+                    status: status,
                     message: body,
                 });
             }
