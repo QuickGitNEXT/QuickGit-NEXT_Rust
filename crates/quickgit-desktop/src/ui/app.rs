@@ -410,6 +410,14 @@ pub struct QuickGitApp {
     job_log_last_fetch: Option<Instant>,
     /// Background network results (workflow watch, etc.).
     bg_rx: Option<Receiver<BgEvent>>,
+    /// Background Actions list load (workflows + runs).
+    #[allow(clippy::type_complexity)]
+    pending_actions_rx: Option<
+        Receiver<(
+            Result<Vec<GitHubWorkflow>, String>,
+            Result<Vec<GitHubWorkflowRun>, String>,
+        )>,
+    >,
     /// True while a background workflow poll is in flight.
     bg_watch_busy: bool,
     // workflow_dispatch input key/value rows
@@ -619,6 +627,7 @@ impl Default for QuickGitApp {
             job_log_watching: false,
             job_log_last_fetch: None,
             bg_rx: None,
+            pending_actions_rx: None,
             bg_watch_busy: false,
             workflow_inputs: Vec::new(),
             app_log: Vec::new(),
@@ -1525,16 +1534,53 @@ impl QuickGitApp {
             self.error_msg = "GitHub remote or login required.".into();
             return;
         };
-        match client.list_workflows(&o, &n) {
-            Ok(w) => self.workflows = w,
-            Err(e) => self.error_msg = format!("workflows: {e}"),
+        if self.pending_actions_rx.is_some() {
+            return;
         }
-        match client.list_workflow_runs(&o, &n, self.hosted_page) {
-            Ok(v) => {
-                self.actions = v;
-                self.status_msg = format!("Loaded {} workflow run(s).", self.actions.len());
+        let page = self.hosted_page;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("quickgit-actions".into())
+            .spawn(move || {
+                let workflows = client
+                    .list_workflows(&o, &n)
+                    .map_err(|e| e.to_string());
+                let runs = client
+                    .list_workflow_runs(&o, &n, page)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send((workflows, runs));
+            })
+            .ok();
+        self.status_msg = "Loading actions…".into();
+        self.pending_actions_rx = Some(rx);
+    }
+
+    fn poll_pending_actions(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.pending_actions_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
-            Err(e) => self.error_msg = e.to_string(),
+            Err(TryRecvError::Disconnected) => {
+                self.pending_actions_rx = None;
+            }
+            Ok((workflows, runs)) => {
+                self.pending_actions_rx = None;
+                match workflows {
+                    Ok(w) => self.workflows = w,
+                    Err(e) => self.error_msg = format!("workflows: {e}"),
+                }
+                match runs {
+                    Ok(v) => {
+                        self.actions = v;
+                        self.actions_loaded = true;
+                        self.set_status(format!("Loaded {} workflow run(s).", self.actions.len()));
+                    }
+                    Err(e) => self.error_msg = e,
+                }
+            }
         }
     }
 
@@ -1782,8 +1828,8 @@ impl QuickGitApp {
         }
     }
 
-    /// Run a network git op (push/pull/fetch) on a worker thread so the UI
-    /// does not freeze on Windows during the network round-trip.
+    /// Run a git or network op on a worker thread so the UI stays responsive.
+    /// Button handlers return immediately; results land via `poll_git_net_job`.
     fn start_git_net_job(
         &mut self,
         ctx: &egui::Context,
@@ -1792,23 +1838,39 @@ impl QuickGitApp {
         work: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) {
         if self.git_net_job.is_some() {
-            self.set_error("Another network git operation is already running.");
+            // Queue feels laggy — report busy instead of blocking the click.
+            self.set_status("Working… (previous task still running)");
             return;
         }
         // Also avoid overlapping with an LFS job that mutates the worktree.
         if self.lfs_job.is_some() {
-            self.set_error("Wait for the Git LFS task to finish first.");
+            self.set_status("Wait for the Git LFS task to finish first.");
             return;
         }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let label = label.into();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-            ctx.request_repaint();
-        });
+        // Show feedback before the worker even starts.
+        self.status_msg = format!("{label}…");
+        self.error_msg.clear();
+        std::thread::Builder::new()
+            .name("quickgit-git".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+                ctx.request_repaint();
+            })
+            .ok();
         self.git_net_job = Some(GitNetJob { label, refresh, rx });
-        self.status_msg = format!("{}…", self.git_net_job.as_ref().unwrap().label);
+    }
+
+    /// Local stage/commit/status work — same worker path as network ops.
+    fn start_local_git(
+        &mut self,
+        ctx: &egui::Context,
+        label: impl Into<String>,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        self.start_git_net_job(ctx, label, true, work);
     }
 
     fn poll_git_net_job(&mut self) {
@@ -1819,16 +1881,21 @@ impl QuickGitApp {
         let result = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(result) => result,
-            Err(TryRecvError::Disconnected) => Err("Network git task stopped unexpectedly".into()),
+            Err(TryRecvError::Disconnected) => Err("Git task stopped unexpectedly".into()),
         };
         self.git_net_job = None;
         match result {
             Ok(msg) => {
                 self.set_status(msg);
                 if refresh {
-                    self.refresh_after_worktree_change();
-                    self.refresh_remotes();
-                    self.refresh_log();
+                    // Status only — remotes/history refresh on demand when opened.
+                    self.status_loaded = false;
+                    self.diff_loaded = false;
+                    self.commits_loaded = false;
+                    self.refresh_status();
+                    if self.panel == Panel::History || self.panel == Panel::Status {
+                        self.refresh_diff();
+                    }
                 }
             }
             Err(e) => self.set_error(e),
@@ -4048,6 +4115,7 @@ impl eframe::App for QuickGitApp {
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
         self.poll_git_net_job();
+        self.poll_pending_actions(ctx);
         // Built-in device file manager (Android all-files browser) draws above the app.
         self.ui_device_picker(ctx);
         // In-app browser chrome (Custom Tabs is launched underneath).
@@ -7431,13 +7499,12 @@ impl QuickGitApp {
                         )
                         .clicked()
                         {
-                            match CommitService::stage_all(repo) {
-                                Ok(()) => {
-                                    self.status_msg = "Staged all.".into();
-                                    self.refresh_after_worktree_change();
-                                }
-                                Err(e) => self.error_msg = e.to_string(),
-                            }
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Staging all", move || {
+                                CommitService::stage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Staged all.".into())
+                            });
                         }
                         if Self::phone_outline_action(
                             ui,
@@ -7448,16 +7515,18 @@ impl QuickGitApp {
                         .clicked()
                         {
                             if let Some(st) = &self.status {
-                                let paths: Vec<&str> =
-                                    st.entries.iter().map(|e| e.path.as_str()).collect();
+                                let paths: Vec<String> =
+                                    st.entries.iter().map(|e| e.path.clone()).collect();
                                 if !paths.is_empty() {
-                                    match CommitService::stage_paths(repo, &paths) {
-                                        Ok(()) => {
-                                            self.status_msg = "Staged selected.".into();
-                                            self.refresh_after_worktree_change();
-                                        }
-                                        Err(e) => self.error_msg = e.to_string(),
-                                    }
+                                    let repo = repo.clone();
+                                    let ctx = ui.ctx().clone();
+                                    self.start_local_git(&ctx, "Staging", move || {
+                                        let refs: Vec<&str> =
+                                            paths.iter().map(|s| s.as_str()).collect();
+                                        CommitService::stage_paths(&repo, &refs)
+                                            .map_err(|e| e.to_string())?;
+                                        Ok("Staged selected.".into())
+                                    });
                                 }
                             }
                         }
@@ -7469,13 +7538,12 @@ impl QuickGitApp {
                         )
                         .clicked()
                         {
-                            match CommitService::unstage_all(repo) {
-                                Ok(()) => {
-                                    self.status_msg = "Unstaged all.".into();
-                                    self.refresh_after_worktree_change();
-                                }
-                                Err(e) => self.error_msg = e.to_string(),
-                            }
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Unstaging", move || {
+                                CommitService::unstage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Unstaged all.".into())
+                            });
                         }
                         if Self::phone_outline_action(
                             ui,
@@ -7485,17 +7553,20 @@ impl QuickGitApp {
                         )
                         .clicked()
                         {
-                            match CommitService::unstage_all(repo) {
-                                Ok(()) => {
-                                    self.status_msg =
-                                        "Unstaged (discard selection via file row).".into();
-                                    self.refresh_after_worktree_change();
-                                }
-                                Err(e) => self.error_msg = e.to_string(),
-                            }
+                            let repo = repo.clone();
+                            let ctx = ui.ctx().clone();
+                            self.start_local_git(&ctx, "Unstaging", move || {
+                                CommitService::unstage_all(&repo).map_err(|e| e.to_string())?;
+                                Ok("Unstaged (discard selection via file row).".into())
+                            });
                         }
                         if !self.phone && Self::outline_button(ui, "Refresh").clicked() {
-                            self.refresh_after_worktree_change();
+                            let ctx = ui.ctx().clone();
+                            let repo = repo.clone();
+                            self.start_local_git(&ctx, "Refreshing status", move || {
+                                StatusService::snapshot(&repo).map_err(|e| e.to_string())?;
+                                Ok("Refreshed.".into())
+                            });
                         }
                     });
                     if self.phone {
@@ -7511,7 +7582,12 @@ impl QuickGitApp {
                             )
                             .clicked()
                             {
-                                self.refresh_after_worktree_change();
+                                let ctx = ui.ctx().clone();
+                                let repo = repo.clone();
+                                self.start_local_git(&ctx, "Refreshing status", move || {
+                                    StatusService::snapshot(&repo).map_err(|e| e.to_string())?;
+                                    Ok("Refreshed.".into())
+                                });
                             }
                         });
                     }
@@ -7652,17 +7728,20 @@ impl QuickGitApp {
                             msg.push('\n');
                         }
                     }
-                    match CommitService::commit(repo, &msg, name.as_deref(), email.as_deref()) {
-                        Ok(id) => {
-                            self.status_msg = format!("Committed {id}");
-                            self.commit_message.clear();
-                            self.co_authors_input.clear();
-                            self.error_msg.clear();
-                            self.refresh_after_worktree_change();
-                            self.refresh_stash();
-                        }
-                        Err(e) => self.error_msg = e.to_string(),
-                    }
+                    let repo = repo.clone();
+                    let ctx = ui.ctx().clone();
+                    self.commit_message.clear();
+                    self.co_authors_input.clear();
+                    self.start_local_git(&ctx, "Committing", move || {
+                        let id = CommitService::commit(
+                            &repo,
+                            &msg,
+                            name.as_deref(),
+                            email.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(format!("Committed {id}"))
+                    });
                 }
                 if Self::phone_outline_action(
                     ui,
@@ -7672,14 +7751,13 @@ impl QuickGitApp {
                 )
                 .clicked()
                 {
-                    match StashService::push(repo, Some("QuickGitNext stash")) {
-                        Ok(()) => {
-                            self.set_status("Stash saved.");
-                            self.refresh_stash();
-                            self.refresh_after_worktree_change();
-                        }
-                        Err(e) => self.set_error(e.to_string()),
-                    }
+                    let repo = repo.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_local_git(&ctx, "Stashing", move || {
+                        StashService::push(&repo, Some("QuickGitNext stash"))
+                            .map_err(|e| e.to_string())?;
+                        Ok("Stash saved.".into())
+                    });
                 }
                 if Self::phone_outline_action(
                     ui,
