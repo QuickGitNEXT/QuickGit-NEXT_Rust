@@ -5175,90 +5175,6 @@ impl QuickGitApp {
 
         if self.prefs.chromebook_mode {
             Self::chrome_dialog(ui, "Credentials", 560.0, |ui| {
-                // Commit identity
-                ui.label(
-                    egui::RichText::new("Commit identity")
-                        .size(15.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.label(
-                    egui::RichText::new("Used as the author name and email on local commits.")
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Name").size(12.0).color(pal.muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_git_name_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Name")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Email").size(12.0).color(pal.muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_git_email_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Email")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
-                ui.add_space(10.0);
-                if Self::primary_button(ui, "Save author").clicked() {
-                    self.save_git_identity_from_inputs();
-                }
-
-                ui.add_space(18.0);
-                ui.separator();
-                ui.add_space(12.0);
-
-                // Signing (layout parity with Kotlin; storage wired when prefs support GPG)
-                ui.label(
-                    egui::RichText::new("Signing")
-                        .size(15.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "GPG commit signing uses the secret key and passphrase stored here. The author email should match a UID on the key.",
-                    )
-                    .size(12.0)
-                    .color(pal.muted),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    // Display parity; GPG key storage is not persisted in Rust prefs yet.
-                    let mut sign = false;
-                    let _ = ui.checkbox(&mut sign, "Sign commits with GPG");
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("GPG secret key (ASCII-armored)")
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                // Placeholder field area matching Kotlin height
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 100.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_stroke(
-                    rect,
-                    egui::Rounding::same(8.0),
-                    egui::Stroke::new(1.0_f32, pal.border),
-                );
-                ui.add_space(8.0);
-                if Self::primary_button(ui, "Save GPG signing").clicked() {
-                    self.set_status(
-                        "GPG signing UI is shown for parity; full key storage lands with prefs support.",
-                    );
-                }
-
-                ui.add_space(18.0);
-                ui.separator();
-                ui.add_space(12.0);
-
                 // Connected accounts
                 ui.label(
                     egui::RichText::new("Connected accounts")
@@ -5391,6 +5307,91 @@ impl QuickGitApp {
                     self.save_credentials_from_inputs();
                 }
                 self.ui_provider_account_forms(ui);
+
+                // Commit identity
+                ui.label(
+                    egui::RichText::new("Commit identity")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new("Used as the author name and email on local commits.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Name").size(12.0).color(pal.muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cred_git_name_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Name")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Email").size(12.0).color(pal.muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cred_git_email_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Email")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+                ui.add_space(10.0);
+                if Self::primary_button(ui, "Save author").clicked() {
+                    self.save_git_identity_from_inputs();
+                }
+
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(12.0);
+
+                // Signing (layout parity with Kotlin; storage wired when prefs support GPG)
+                ui.label(
+                    egui::RichText::new("Signing")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "GPG commit signing uses the secret key and passphrase stored here. The author email should match a UID on the key.",
+                    )
+                    .size(12.0)
+                    .color(pal.muted),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // Display parity; GPG key storage is not persisted in Rust prefs yet.
+                    let mut sign = false;
+                    let _ = ui.checkbox(&mut sign, "Sign commits with GPG");
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("GPG secret key (ASCII-armored)")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                // Placeholder field area matching Kotlin height
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 100.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::Rounding::same(8.0),
+                    egui::Stroke::new(1.0_f32, pal.border),
+                );
+                ui.add_space(8.0);
+                if Self::primary_button(ui, "Save GPG signing").clicked() {
+                    self.set_status(
+                        "GPG signing UI is shown for parity; full key storage lands with prefs support.",
+                    );
+                }
+
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(12.0);
+
             });
             return;
         }
@@ -5626,9 +5627,21 @@ impl QuickGitApp {
 
     fn ui_provider_account_forms(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
-        ui.add_space(14.0);
+        let field = |ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool| {
+            let mut edit = egui::TextEdit::singleline(value)
+                .desired_width(f32::INFINITY)
+                .hint_text(hint)
+                .margin(egui::vec2(12.0, 10.0));
+            if password {
+                edit = edit.password(true);
+            }
+            ui.add(edit);
+        };
+
+        // —— GitLab ——
+        ui.add_space(18.0);
         ui.separator();
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         ui.label(
             egui::RichText::new("GitLab")
                 .size(15.0)
@@ -5637,11 +5650,12 @@ impl QuickGitApp {
         );
         ui.label(
             egui::RichText::new(
-                "Personal access token (api scope). Host defaults to https://gitlab.com for gitlab.com; set your self-hosted origin otherwise.",
+                "Personal access token with api scope. Host defaults to https://gitlab.com; set your self-hosted origin otherwise.",
             )
             .size(12.0)
             .color(pal.muted),
         );
+        ui.add_space(8.0);
         if self.prefs.is_gitlab_logged_in() {
             let u = self
                 .prefs
@@ -5649,42 +5663,55 @@ impl QuickGitApp {
                 .clone()
                 .unwrap_or_else(|| "(token)".into());
             ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Signed in as @{u} · {}",
-                    self.prefs.gitlab_host_effective()
-                ));
-                if ui.button("Remove").clicked() {
-                    self.prefs.clear_gitlab();
-                    self.profile_gl_user = None;
-                    self.profile_gl_projects.clear();
-                    self.browse_gl_projects.clear();
-                    self.status_msg = "GitLab credentials cleared.".into();
-                }
-                if ui.button("View profile").clicked() {
-                    self.panel = Panel::Profile;
-                    self.profile_loaded = false;
-                    self.profile_user = None;
-                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "GitLab · active  @{u}  ·  {}",
+                        self.prefs.gitlab_host_effective()
+                    ))
+                    .size(13.0)
+                    .color(pal.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Remove").clicked() {
+                        self.prefs.clear_gitlab();
+                        self.profile_gl_user = None;
+                        self.profile_gl_projects.clear();
+                        self.browse_gl_projects.clear();
+                        self.status_msg = "GitLab credentials cleared.".into();
+                    }
+                    if ui.button("View profile").clicked() {
+                        self.panel = Panel::Profile;
+                        self.profile_loaded = false;
+                        self.profile_user = None;
+                    }
+                });
             });
+            ui.add_space(6.0);
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_gitlab_host_input)
-                .desired_width(f32::INFINITY)
-                .hint_text("Host (https://gitlab.com)"),
+        ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
+        field(
+            ui,
+            &mut self.cred_gitlab_host_input,
+            "https://gitlab.com",
+            false,
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_gitlab_token_input)
-                .desired_width(f32::INFINITY)
-                .password(true)
-                .hint_text("Personal access token"),
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Personal access token").size(12.0).color(pal.muted));
+        field(
+            ui,
+            &mut self.cred_gitlab_token_input,
+            "glpat-…",
+            true,
         );
+        ui.add_space(10.0);
         if Self::primary_button(ui, "Add GitLab account").clicked() {
             self.try_gitlab_login();
         }
 
-        ui.add_space(14.0);
+        // —— Gerrit ——
+        ui.add_space(18.0);
         ui.separator();
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         ui.label(
             egui::RichText::new("Gerrit")
                 .size(15.0)
@@ -5693,11 +5720,12 @@ impl QuickGitApp {
         );
         ui.label(
             egui::RichText::new(
-                "HTTP password from Gerrit Settings → HTTP Credentials (not your account password).",
+                "HTTP password from Gerrit → Settings → HTTP Credentials (not your account password).",
             )
             .size(12.0)
             .color(pal.muted),
         );
+        ui.add_space(8.0);
         if self.prefs.is_gerrit_logged_in() {
             let u = self
                 .prefs
@@ -5706,33 +5734,39 @@ impl QuickGitApp {
                 .unwrap_or_else(|| "(user)".into());
             let h = self.prefs.gerrit_host.clone().unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.label(format!("Signed in as {u} · {h}"));
-                if ui.button("Remove").clicked() {
-                    self.prefs.clear_gerrit();
-                    self.browse_gerrit_projects.clear();
-                    self.status_msg = "Gerrit credentials cleared.".into();
-                }
+                ui.label(
+                    egui::RichText::new(format!("Gerrit · active  {u}  ·  {h}"))
+                        .size(13.0)
+                        .color(pal.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Remove").clicked() {
+                        self.prefs.clear_gerrit();
+                        self.browse_gerrit_projects.clear();
+                        self.status_msg = "Gerrit credentials cleared.".into();
+                    }
+                });
             });
+            ui.add_space(6.0);
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_gerrit_host_input)
-                .desired_width(f32::INFINITY)
-                .hint_text("Host (https://gerrit.example.com)"),
+        ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
+        field(
+            ui,
+            &mut self.cred_gerrit_host_input,
+            "https://gerrit.example.com",
+            false,
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_gerrit_username_input)
-                .desired_width(f32::INFINITY)
-                .hint_text("Username"),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_gerrit_password_input)
-                .desired_width(f32::INFINITY)
-                .password(true)
-                .hint_text("HTTP password"),
-        );
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
+        field(ui, &mut self.cred_gerrit_username_input, "username", false);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("HTTP password").size(12.0).color(pal.muted));
+        field(ui, &mut self.cred_gerrit_password_input, "HTTP password", true);
+        ui.add_space(10.0);
         if Self::primary_button(ui, "Add Gerrit account").clicked() {
             self.try_gerrit_login();
         }
+        ui.add_space(8.0);
     }
 
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
