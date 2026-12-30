@@ -6924,53 +6924,50 @@ impl QuickGitApp {
                     ui.add_space(24.0);
                 });
             } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("status_cb_files")
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        for e in &entries {
-                            // A phone has no room for the path and both buttons on one line.
-                            let phone = self.phone;
-                            let layout = if phone {
-                                egui::Layout::top_down(egui::Align::Min)
-                            } else {
+                // No scroll area of its own: the page already scrolls, and a nested one
+                // gives a second scroll bar that captures swipes meant for the page.
+                    for e in &entries {
+                        // A phone has no room for the path and both buttons on one line.
+                        let phone = self.phone;
+                        let layout = if phone {
+                            egui::Layout::top_down(egui::Align::Min)
+                        } else {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                            let actions = if phone {
                                 egui::Layout::left_to_right(egui::Align::Center)
+                            } else {
+                                egui::Layout::right_to_left(egui::Align::Center)
                             };
-                            ui.with_layout(layout, |ui| {
-                                ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                                let actions = if phone {
-                                    egui::Layout::left_to_right(egui::Align::Center)
-                                } else {
-                                    egui::Layout::right_to_left(egui::Align::Center)
-                                };
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), 28.0),
-                                    actions,
-                                    |ui| {
-                                        if ui.small_button("Unstage").clicked() {
-                                            match CommitService::unstage_paths(repo, &[&e.path]) {
-                                                Ok(()) => {
-                                                    self.status_msg =
-                                                        format!("Unstaged {}", e.path);
-                                                    self.refresh_after_worktree_change();
-                                                }
-                                                Err(err) => self.error_msg = err.to_string(),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 28.0),
+                                actions,
+                                |ui| {
+                                    if ui.small_button("Unstage").clicked() {
+                                        match CommitService::unstage_paths(repo, &[&e.path]) {
+                                            Ok(()) => {
+                                                self.status_msg =
+                                                    format!("Unstaged {}", e.path);
+                                                self.refresh_after_worktree_change();
                                             }
+                                            Err(err) => self.error_msg = err.to_string(),
                                         }
-                                        if ui.small_button("Stage").clicked() {
-                                            match CommitService::stage_paths(repo, &[&e.path]) {
-                                                Ok(()) => {
-                                                    self.status_msg = format!("Staged {}", e.path);
-                                                    self.refresh_after_worktree_change();
-                                                }
-                                                Err(err) => self.error_msg = err.to_string(),
+                                    }
+                                    if ui.small_button("Stage").clicked() {
+                                        match CommitService::stage_paths(repo, &[&e.path]) {
+                                            Ok(()) => {
+                                                self.status_msg = format!("Staged {}", e.path);
+                                                self.refresh_after_worktree_change();
                                             }
+                                            Err(err) => self.error_msg = err.to_string(),
                                         }
-                                    },
-                                );
-                            });
-                        }
-                    });
+                                    }
+                                },
+                            );
+                        });
+                    }
             }
         });
 
