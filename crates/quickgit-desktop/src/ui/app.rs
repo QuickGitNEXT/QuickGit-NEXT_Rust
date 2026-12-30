@@ -451,6 +451,7 @@ pub struct QuickGitApp {
     storage_access_requester: Option<Box<dyn Fn() + Send>>,
     /// Optional Android MediaStore supplement: lists (path, name, is_dir) under a folder
     /// when plain readdir hides files.
+    #[allow(clippy::type_complexity)]
     device_dir_supplement: Option<Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>>,
     /// In-app device filesystem browser (Android / no-native-dialog platforms).
     device_picker: Option<DevicePicker>,
@@ -1623,27 +1624,6 @@ impl QuickGitApp {
             self.error_msg = "No log text to save yet.".into();
             return;
         };
-        let safe_name: String = self
-            .job_log_name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let file_name = format!(
-            "job-log-{}-{}.log",
-            self.job_log_id.unwrap_or(0),
-            if safe_name.is_empty() {
-                "job"
-            } else {
-                &safe_name
-            }
-        );
-
         #[cfg(not(target_os = "android"))]
         {
             let dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -1656,6 +1636,26 @@ impl QuickGitApp {
         }
         #[cfg(target_os = "android")]
         {
+            let safe_name: String = self
+                .job_log_name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let file_name = format!(
+                "job-log-{}-{}.log",
+                self.job_log_id.unwrap_or(0),
+                if safe_name.is_empty() {
+                    "job"
+                } else {
+                    &safe_name
+                }
+            );
             let base = PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT");
             if let Err(e) = std::fs::create_dir_all(&base) {
                 self.error_msg = format!("Could not create Downloads/QuickGitNEXT: {e}");
@@ -2964,6 +2964,7 @@ impl QuickGitApp {
     }
 
     /// Platform MediaStore / SAF-style directory listing to find files readdir misses.
+    #[allow(clippy::type_complexity)]
     pub fn set_device_dir_supplement(
         &mut self,
         lister: Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>,
@@ -3522,8 +3523,6 @@ impl QuickGitApp {
                                                 if resp.clicked() {
                                                     if ent.is_dir {
                                                         enter = Some(ent.path.clone());
-                                                    } else if allow_multi {
-                                                        toggle = Some(ent.path.clone());
                                                     } else {
                                                         toggle = Some(ent.path.clone());
                                                     }
@@ -3573,12 +3572,11 @@ impl QuickGitApp {
                                         confirm = true;
                                     }
                                     ui.add_space(6.0);
-                                    if show_folder_btn {
-                                        if Self::outline_button(ui, "Add this folder").clicked()
-                                        {
-                                            use_cwd = true;
-                                            confirm = true;
-                                        }
+                                    if show_folder_btn
+                                        && Self::outline_button(ui, "Add this folder").clicked()
+                                    {
+                                        use_cwd = true;
+                                        confirm = true;
                                     }
                                 } else {
                                     ui.horizontal(|ui| {
@@ -10090,8 +10088,6 @@ impl QuickGitApp {
             }
         }
     }
-
-    /// Kotlin-style workflow run detail: jobs + steps, Open live run / Re-run.
 
     /// Full job log viewer with copy / download / refresh (Kotlin JobLogContent).
     fn ui_job_log_viewer(&mut self, ui: &mut egui::Ui) {
