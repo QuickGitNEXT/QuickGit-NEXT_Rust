@@ -453,12 +453,25 @@ pub struct QuickGitApp {
     /// when plain readdir hides files.
     #[allow(clippy::type_complexity)]
     device_dir_supplement: Option<Box<dyn Fn(&Path) -> Vec<(PathBuf, String, bool)> + Send>>,
+    /// Platform opens a URL in an in-app browser (Chrome Custom Tabs on Android).
+    url_opener: Option<Box<dyn Fn(&str) + Send>>,
+    /// Platform saves bytes to the public Downloads folder (MediaStore on Android).
+    download_saver: Option<Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>>,
     /// In-app device filesystem browser (Android / no-native-dialog platforms).
     device_picker: Option<DevicePicker>,
+    /// In-app browser overlay (URL currently shown).
+    in_app_browser: Option<InAppBrowser>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
     nav_history: Vec<Panel>,
     /// Panel shown at the end of the previous frame.
     nav_current: Panel,
+}
+
+/// Lightweight in-app browser chrome (Custom Tabs / system browser under the hood).
+#[derive(Clone)]
+pub struct InAppBrowser {
+    pub title: String,
+    pub url: String,
 }
 
 impl Default for QuickGitApp {
@@ -472,7 +485,10 @@ impl Default for QuickGitApp {
             storage_access_checker: None,
             storage_access_requester: None,
             device_dir_supplement: None,
+            url_opener: None,
+            download_saver: None,
             device_picker: None,
+            in_app_browser: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
             panel: Panel::Home,
@@ -1618,12 +1634,47 @@ impl QuickGitApp {
         }
     }
 
-    /// Save the current job log under Downloads/QuickGitNEXT (or a save dialog on desktop).
+    /// Save the current job log under Downloads (or a save dialog on desktop).
     fn save_job_log(&mut self) {
         let Some(text) = self.job_log_text.clone() else {
             self.error_msg = "No log text to save yet.".into();
             return;
         };
+        let safe_name: String = self
+            .job_log_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let file_name = format!(
+            "job-log-{}-{}.log",
+            self.job_log_id.unwrap_or(0),
+            if safe_name.is_empty() {
+                "job"
+            } else {
+                &safe_name
+            }
+        );
+
+        // Prefer the platform MediaStore / Downloads saver when available (Android).
+        if let Some(ref saver) = self.download_saver {
+            match saver(&file_name, text.as_bytes()) {
+                Ok(path) => {
+                    self.set_status(format!("Saved log to {}", path.display()));
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("download_saver failed: {e}");
+                    // Fall through to filesystem attempts.
+                }
+            }
+        }
+
         #[cfg(not(target_os = "android"))]
         {
             let dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -1636,36 +1687,47 @@ impl QuickGitApp {
         }
         #[cfg(target_os = "android")]
         {
-            let safe_name: String = self
-                .job_log_name
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let file_name = format!(
-                "job-log-{}-{}.log",
-                self.job_log_id.unwrap_or(0),
-                if safe_name.is_empty() {
-                    "job"
-                } else {
-                    &safe_name
+            let candidates = [
+                PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT"),
+                PathBuf::from("/storage/emulated/0/Download"),
+                PathBuf::from("/sdcard/Download/QuickGitNEXT"),
+                PathBuf::from("/sdcard/Download"),
+            ];
+            let mut last_err = String::new();
+            for base in &candidates {
+                if let Err(e) = std::fs::create_dir_all(base) {
+                    last_err = format!("create {}: {e}", base.display());
+                    continue;
                 }
+                let path = base.join(&file_name);
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        self.set_status(format!("Saved log to {}", path.display()));
+                        return;
+                    }
+                    Err(e) => last_err = format!("write {}: {e}", path.display()),
+                }
+            }
+            // Last resort: app-private files dir (always writable).
+            if let Ok(home) = std::env::var("HOME") {
+                let base = PathBuf::from(home).join("logs");
+                let _ = std::fs::create_dir_all(&base);
+                let path = base.join(&file_name);
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        self.set_status(format!(
+                            "Saved log to app storage {} (grant All files access to use public Downloads)",
+                            path.display()
+                        ));
+                        return;
+                    }
+                    Err(e) => last_err = format!("write {}: {e}", path.display()),
+                }
+            }
+            self.error_msg = format!(
+                "Could not save log ({last_err}). Grant All files access, then try Download again."
             );
-            let base = PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT");
-            if let Err(e) = std::fs::create_dir_all(&base) {
-                self.error_msg = format!("Could not create Downloads/QuickGitNEXT: {e}");
-                return;
-            }
-            let path = base.join(&file_name);
-            match std::fs::write(&path, text.as_bytes()) {
-                Ok(()) => self.set_status(format!("Saved log to {}", path.display())),
-                Err(e) => self.error_msg = format!("Could not save log: {e}"),
-            }
+            self.request_all_files_access();
         }
     }
 
@@ -2972,6 +3034,36 @@ impl QuickGitApp {
         self.device_dir_supplement = Some(lister);
     }
 
+    /// Open URLs with an in-app browser (Chrome Custom Tabs on Android).
+    pub fn set_url_opener(&mut self, opener: Box<dyn Fn(&str) + Send>) {
+        self.url_opener = Some(opener);
+    }
+
+    /// Save a file into the public Downloads folder (MediaStore on Android).
+    pub fn set_download_saver(
+        &mut self,
+        saver: Box<dyn Fn(&str, &[u8]) -> Result<PathBuf, String> + Send>,
+    ) {
+        self.download_saver = Some(saver);
+    }
+
+    /// Open a URL in the in-app browser overlay (+ platform Custom Tabs when available).
+    fn open_in_app_browser(&mut self, title: &str, url: &str) {
+        if url.is_empty() {
+            self.error_msg = "No URL to open.".into();
+            return;
+        }
+        self.in_app_browser = Some(InAppBrowser {
+            title: title.to_string(),
+            url: url.to_string(),
+        });
+        if let Some(ref opener) = self.url_opener {
+            opener(url);
+        } else {
+            let _ = open::that(url);
+        }
+    }
+
     fn has_all_files_access(&self) -> bool {
         self.storage_access_checker
             .as_ref()
@@ -3268,6 +3360,84 @@ impl QuickGitApp {
         self.error_msg = errors.join("; ");
         self.refresh_fm();
         self.refresh_after_worktree_change();
+    }
+
+    /// In-app browser overlay: shows the live URL chrome and re-opens Custom Tabs.
+    fn ui_in_app_browser(&mut self, ctx: &egui::Context) {
+        let Some(browser) = self.in_app_browser.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut reopen = false;
+        let safe = ctx.available_rect();
+        egui::Area::new(egui::Id::new("in_app_browser"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(safe.min)
+            .constrain_to(safe)
+            .show(ctx, |ui| {
+                ui.set_min_size(safe.size());
+                ui.set_max_size(safe.size());
+                let pal = crate::ui::theme::current();
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Back,
+                                32.0,
+                                "Back",
+                                false,
+                                true,
+                                pal.accent,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&browser.title)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(pal.text),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&browser.url)
+                                        .size(11.5)
+                                        .color(pal.muted),
+                                );
+                            });
+                        });
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Live GitHub Actions page opens in an in-app browser tab. Use Back here when you are done watching.",
+                            )
+                            .size(13.0)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(16.0);
+                        if Self::primary_button(ui, "Open live page").clicked() {
+                            reopen = true;
+                        }
+                        ui.add_space(8.0);
+                        if Self::outline_button(ui, "Close").clicked() {
+                            close = true;
+                        }
+                    });
+            });
+        if reopen {
+            if let Some(ref opener) = self.url_opener {
+                opener(&browser.url);
+            } else {
+                let _ = open::that(&browser.url);
+            }
+        }
+        if close {
+            self.in_app_browser = None;
+        }
     }
 
     /// Draw the full-screen device file manager overlay when open.
@@ -3788,6 +3958,10 @@ impl QuickGitApp {
             self.show_run_workflow = false;
             return true;
         }
+        if self.in_app_browser.is_some() {
+            self.in_app_browser = None;
+            return true;
+        }
         if self.panel == Panel::Actions && self.job_log_id.is_some() {
             self.close_job_log();
             return true;
@@ -3872,6 +4046,8 @@ impl eframe::App for QuickGitApp {
         self.poll_git_net_job();
         // Built-in device file manager (Android all-files browser) draws above the app.
         self.ui_device_picker(ctx);
+        // In-app browser chrome (Custom Tabs is launched underneath).
+        self.ui_in_app_browser(ctx);
         // Keep painting while a network git op runs so the spinner stays live on Windows.
         if self.git_net_job.is_some() || self.lfs_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -9824,7 +10000,7 @@ impl QuickGitApp {
             return;
         }
 
-        // Workflow filter as a drop-down (chips overflow on phone).
+        // Status filters + workflow dropdown + Run/Refresh on one compact toolbar.
         let selected_wf_label = if let Some(id) = self.workflow_selected {
             self.workflows
                 .iter()
@@ -9834,11 +10010,40 @@ impl QuickGitApp {
         } else {
             "All workflows".into()
         };
+        ui.horizontal_wrapped(|ui| {
+            for (id, label) in [
+                ("all", "All"),
+                ("completed", "Completed"),
+                ("in_progress", "In progress"),
+                ("queued", "Queued"),
+            ] {
+                let resp = if self.hosted_state == id
+                    || (id == "all"
+                        && !matches!(
+                            self.hosted_state.as_str(),
+                            "completed" | "in_progress" | "queued"
+                        ))
+                {
+                    Self::chip_selected(ui, label)
+                } else {
+                    Self::chip_outline(ui, label)
+                };
+                if resp.clicked() {
+                    self.hosted_state = id.into();
+                }
+            }
+        });
+        ui.add_space(4.0);
+        // Dropdown sits next to the action buttons (no "Workflow" label).
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Workflow").size(13.0).color(pal.muted));
+            let combo_w = if self.phone {
+                (ui.available_width() - 100.0).clamp(120.0, 280.0)
+            } else {
+                ui.available_width().clamp(160.0, 320.0).min(240.0)
+            };
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
-                .width(ui.available_width().clamp(140.0, 320.0))
+                .width(combo_w)
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
@@ -9860,65 +10065,38 @@ impl QuickGitApp {
                         }
                     }
                 });
-        });
-
-        ui.add_space(6.0);
-
-        // Status filters wrap on narrow screens; actions on their own row on phone.
-        ui.horizontal_wrapped(|ui| {
-            for (id, label) in [
-                ("all", "All"),
-                ("completed", "Completed"),
-                ("in_progress", "In progress"),
-                ("queued", "Queued"),
-            ] {
-                let resp = if self.hosted_state == id
-                    || (id == "all"
-                        && !matches!(
-                            self.hosted_state.as_str(),
-                            "completed" | "in_progress" | "queued"
-                        )) {
-                    Self::chip_selected(ui, label)
-                } else {
-                    Self::chip_outline(ui, label)
-                };
-                if resp.clicked() {
-                    self.hosted_state = id.into();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Refresh,
+                    32.0,
+                    "Refresh",
+                    false,
+                    true,
+                    pal.accent,
+                )
+                .clicked()
+                {
+                    self.load_actions();
                 }
-            }
-        });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if Self::phone_primary_action(
-                ui,
-                self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Play,
-                "Run workflow…",
-            )
-            .clicked()
-            {
-                if self.workflow_selected.is_none() {
-                    if let Some(first) = self.workflows.first() {
-                        self.workflow_selected = Some(first.id);
+                if Self::phone_primary_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Play,
+                    "Run",
+                )
+                .clicked()
+                {
+                    if self.workflow_selected.is_none() {
+                        if let Some(first) = self.workflows.first() {
+                            self.workflow_selected = Some(first.id);
+                        }
                     }
+                    self.load_workflow_inputs_for_selected();
+                    self.show_run_workflow = true;
+                    self.modal_suppress_outside = true;
                 }
-                self.load_workflow_inputs_for_selected();
-                self.show_run_workflow = true;
-                self.modal_suppress_outside = true;
-            }
-            if crate::ui::chrome_icons::chrome_icon_button(
-                ui,
-                crate::ui::chrome_icons::ChromeIcon::Refresh,
-                36.0,
-                "Refresh",
-                false,
-                true,
-                pal.accent,
-            )
-            .clicked()
-            {
-                self.load_actions();
-            }
+            });
         });
 
         ui.add_space(8.0);
@@ -10298,12 +10476,12 @@ impl QuickGitApp {
             if Self::phone_outline_action(
                 ui,
                 self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Files,
-                "Open live run",
+                crate::ui::chrome_icons::ChromeIcon::Cloud,
+                "Live",
             )
             .clicked()
             {
-                let _ = open::that(&html_url);
+                self.open_in_app_browser("Workflow run", &html_url);
             }
             if Self::phone_outline_action(
                 ui,
