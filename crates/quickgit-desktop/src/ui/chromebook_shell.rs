@@ -160,6 +160,8 @@ pub fn title_bar(
     // Right cluster: Home, menu, then (desktop only) window buttons.
     let right_width = if phone {
         44.0 * 2.0 + 4.0
+    } else if cfg!(target_os = "android") {
+        40.0 * 2.0 + 4.0
     } else {
         40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0
     };
@@ -375,7 +377,11 @@ pub fn title_bar_with_header(
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
 
-            const RIGHT: f32 = 40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0;
+            const RIGHT: f32 = if cfg!(target_os = "android") {
+                40.0 * 2.0 + 4.0
+            } else {
+                40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0
+            };
             let right =
                 egui::Rect::from_min_max(egui::pos2(bar.right() - RIGHT, bar.top()), bar.max);
             let left = egui::Rect::from_min_max(

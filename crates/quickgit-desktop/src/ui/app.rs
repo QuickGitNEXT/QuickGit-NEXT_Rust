@@ -7654,17 +7654,17 @@ impl QuickGitApp {
                 if Self::phone_outline_action(
                     ui,
                     self.phone,
-                    crate::ui::chrome_icons::ChromeIcon::Download,
-                    "Stash push",
+                    crate::ui::chrome_icons::ChromeIcon::Pull,
+                    "Pull",
                 )
                 .clicked()
                 {
                     let repo = repo.clone();
+                    let token = self.prefs.github_token.clone();
                     let ctx = ui.ctx().clone();
-                    self.start_local_git(&ctx, "Stashing", move || {
-                        StashService::push(&repo, Some("QuickGitNext stash"))
-                            .map_err(|e| e.to_string())?;
-                        Ok("Stash saved.".into())
+                    self.start_git_net_job(&ctx, "Pulling…", true, move || {
+                        RemoteService::pull(&repo, "origin", token.as_deref())
+                            .map_err(|e| e.to_string())
                     });
                 }
                 if Self::phone_outline_action(
