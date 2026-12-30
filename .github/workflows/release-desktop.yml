@@ -223,6 +223,8 @@ jobs:
           License:        MIT
           BuildArch:      x86_64
           Source0:        ${APP_NAME}-${VER}.tar.gz
+          # Prebuilt stripped binary — skip debuginfo (avoids empty debugfiles.list)
+          %global debug_package %{nil}
 
           %description
           egui-based Git client for desktop (QuickGitNext).

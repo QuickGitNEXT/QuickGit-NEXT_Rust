@@ -3590,32 +3590,24 @@ impl QuickGitApp {
             self.device_picker = None;
             return;
         }
-        if let Some(root) = jump_root {
-            if let Some(picker) = self.device_picker.as_mut() {
+        // Take the picker so reload/go_up/enter can use &self without conflicting
+        // with a mutable borrow of self.device_picker.
+        if let Some(mut picker) = self.device_picker.take() {
+            if let Some(root) = jump_root {
                 picker.cwd = root;
                 picker.selected.clear();
                 picker.cursor = None;
+                self.device_picker_reload(&mut picker);
             }
-            if let Some(picker) = self.device_picker.as_mut() {
-                self.device_picker_reload(picker);
+            if go_up {
+                self.device_picker_go_up(&mut picker);
             }
-        }
-        if go_up {
-            if let Some(picker) = self.device_picker.as_mut() {
-                self.device_picker_go_up(picker);
+            if refresh {
+                self.device_picker_reload(&mut picker);
             }
-        }
-        if refresh {
-            if let Some(picker) = self.device_picker.as_mut() {
-                self.device_picker_reload(picker);
+            if let Some(path) = enter {
+                self.device_picker_enter(&mut picker, path);
             }
-        }
-        if let Some(path) = enter {
-            if let Some(picker) = self.device_picker.as_mut() {
-                self.device_picker_enter(picker, path);
-            }
-        }
-        if let Some(picker) = self.device_picker.as_mut() {
             if select_all {
                 for ent in &picker.entries {
                     picker.selected.insert(ent.path.clone());
@@ -3632,6 +3624,7 @@ impl QuickGitApp {
                     picker.cursor = Some(path);
                 }
             }
+            self.device_picker = Some(picker);
         }
         if confirm {
             if use_cwd {
