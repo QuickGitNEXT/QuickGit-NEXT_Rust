@@ -2578,7 +2578,7 @@ impl QuickGitApp {
         });
         if escape || outside {
             // Drop text-field focus so the next screen is not stuck "active".
-            ctx.memory_mut(|m| m.surrender_focus());
+            ctx.memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
             true
         } else {
             false
@@ -7317,7 +7317,7 @@ impl QuickGitApp {
         if close
             || Self::modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
         {
-            ui.ctx().memory_mut(|m| m.surrender_focus());
+            ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
             self.show_add_remote = false;
         }
     }
@@ -10395,7 +10395,7 @@ impl QuickGitApp {
         if close
             || Self::modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect)
         {
-            ui.ctx().memory_mut(|m| m.surrender_focus());
+            ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
             self.show_run_workflow = false;
         }
     }
