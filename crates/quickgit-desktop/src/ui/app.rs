@@ -2993,12 +2993,6 @@ impl QuickGitApp {
                 // 2) Else use the chosen folder (cwd / single selected dir) as the root
                 //    and look up each target by basename under it.
                 let src_root = {
-                    let from_sel = picker
-                        .selected
-                        .iter()
-                        .find(|p| p.is_dir())
-                        .cloned();
-                    let from_cursor = picker.cursor.filter(|p| p.is_dir());
                     // Prefer cwd when the user is "using this folder" (cursor == cwd).
                     if picker.cursor.as_ref() == Some(&picker.cwd) {
                         picker.cwd.clone()
@@ -3011,6 +3005,16 @@ impl QuickGitApp {
                         // All selected items live directly in cwd — use cwd as root.
                         picker.cwd.clone()
                     } else {
+                        let from_cursor = picker
+                            .cursor
+                            .as_ref()
+                            .filter(|p| p.is_dir())
+                            .cloned();
+                        let from_sel = picker
+                            .selected
+                            .iter()
+                            .find(|p| p.is_dir())
+                            .cloned();
                         from_cursor
                             .or(from_sel)
                             .unwrap_or_else(|| picker.cwd.clone())
