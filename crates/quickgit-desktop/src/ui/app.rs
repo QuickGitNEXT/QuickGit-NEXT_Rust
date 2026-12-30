@@ -10519,42 +10519,8 @@ impl QuickGitApp {
             });
             ui.add_space(6.0);
         }
-        ui.horizontal_wrapped(|ui| {
-            if Self::phone_outline_action(
-                ui,
-                self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Cloud,
-                "Live",
-            )
-            .clicked()
-            {
-                self.open_in_app_browser("Workflow run", &html_url);
-            }
-            if Self::phone_outline_action(
-                ui,
-                self.phone,
-                crate::ui::chrome_icons::ChromeIcon::Refresh,
-                "Re-run",
-            )
-            .clicked()
-            {
-                if let (Some(o), Some(n), Some(client)) = (
-                    self.gh_owner.clone(),
-                    self.gh_name.clone(),
-                    self.github_client(),
-                ) {
-                    match client.rerun_workflow_run(&o, &n, run_id) {
-                        Ok(()) => {
-                            self.status_msg = "Re-run requested.".into();
-                            self.watch_last_poll = None;
-                        }
-                        Err(e) => self.error_msg = e.to_string(),
-                    }
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
+        // Status + trigger/branch on the left; browser + refresh on the right.
+        ui.horizontal(|ui| {
             let st_color = match status.as_str() {
                 "in_progress" | "queued" => progress_c,
                 "completed" => success_c,
@@ -10578,6 +10544,46 @@ impl QuickGitApp {
                     .size(12.0)
                     .color(pal.muted),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Refresh,
+                    "Refresh",
+                )
+                .clicked()
+                {
+                    // Force an immediate re-poll of the watched run.
+                    self.watch_last_poll = None;
+                    if let (Some(o), Some(n), Some(client)) = (
+                        self.gh_owner.clone(),
+                        self.gh_name.clone(),
+                        self.github_client(),
+                    ) {
+                        match client.get_workflow_run(&o, &n, run_id) {
+                            Ok(r) => {
+                                self.watched_run = Some(r);
+                                self.status_msg = "Run refreshed.".into();
+                            }
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                        match client.list_workflow_jobs(&o, &n, run_id) {
+                            Ok(j) => self.watched_jobs = j,
+                            Err(e) => self.error_msg = e.to_string(),
+                        }
+                    }
+                }
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Cloud,
+                    "Browser",
+                )
+                .clicked()
+                {
+                    self.open_in_app_browser("Workflow run", &html_url);
+                }
+            });
         });
         ui.add_space(10.0);
 
