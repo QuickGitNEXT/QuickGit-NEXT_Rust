@@ -4860,7 +4860,6 @@ impl QuickGitApp {
             Pull,
             PullRebase,
             LfsPull,
-            Push,
             ForcePush,
             ForcePushLease,
             ForcePushNoLease,
@@ -5004,14 +5003,6 @@ impl QuickGitApp {
                             s
                         }
                     }))
-                });
-                self.git_actions_step = None;
-            }
-            Pending::Push => {
-                self.start_git_net_job(&ctx, "Pushing…", true, move || {
-                    RemoteService::push(&repo, "origin", token.as_deref())
-                        .map_err(|e| e.to_string())
-                        .map(|_| "Push OK".into())
                 });
                 self.git_actions_step = None;
             }
