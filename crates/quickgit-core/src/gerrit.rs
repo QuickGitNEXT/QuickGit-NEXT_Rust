@@ -62,9 +62,10 @@ impl GerritClient {
         password: impl Into<String>,
     ) -> Self {
         let host = host.as_ref().trim().trim_end_matches('/').to_string();
-        let host = if host.is_empty() {
-            host
-        } else if host.starts_with("http://") || host.starts_with("https://") {
+        let host = if host.is_empty()
+            || host.starts_with("http://")
+            || host.starts_with("https://")
+        {
             host
         } else {
             format!("https://{host}")
@@ -180,7 +181,7 @@ fn base64_basic(user: &str, pass: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let raw = format!("{user}:{pass}");
     let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     let mut i = 0;
     while i < bytes.len() {
         let b0 = bytes[i];
