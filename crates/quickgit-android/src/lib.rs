@@ -49,6 +49,16 @@ fn android_main(app: android_activity::AndroidApp) {
                     tracing::warn!("writing the clipboard failed: {e}");
                 }
             }));
+            let perm_check_app = insets_app.clone();
+            inner.set_storage_access_checker(Box::new(move || {
+                has_all_files_access_app(&perm_check_app)
+            }));
+            let perm_req_app = insets_app.clone();
+            inner.set_storage_access_requester(Box::new(move || {
+                if let Err(e) = request_all_files_access(&perm_req_app) {
+                    tracing::warn!("requesting all-files access failed: {e}");
+                }
+            }));
             Ok(Box::new(AndroidShell {
                 android: insets_app,
                 inner,
@@ -287,6 +297,92 @@ fn clipboard_text(app: &android_activity::AndroidApp) -> jni::errors::Result<Opt
     });
 
     // A pending Java exception would abort the next JNI call.
+    if result.is_err() {
+        env.exception_clear()?;
+    }
+    result
+}
+
+
+/// True when the app holds MANAGE_EXTERNAL_STORAGE (All files access).
+#[cfg(all(target_os = "android", feature = "android"))]
+fn has_all_files_access_app(app: &android_activity::AndroidApp) -> bool {
+    use jni::objects::JValue;
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
+        return false;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return false;
+    };
+    let result = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
+        // android.os.Environment.isExternalStorageManager()
+        let env_class = env.find_class("android/os/Environment")?;
+        let granted = env
+            .call_static_method(env_class, "isExternalStorageManager", "()Z", &[])?
+            .z()?;
+        Ok(granted)
+    });
+    if let Ok(v) = result {
+        return v;
+    }
+    let _ = env.exception_clear();
+    false
+}
+
+/// Open system Settings so the user can grant All files access for this package.
+#[cfg(all(target_os = "android", feature = "android"))]
+fn request_all_files_access(app: &android_activity::AndroidApp) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread()?;
+
+    let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        // Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+        let action = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let intent_class = env.find_class("android/content/Intent")?;
+        let intent = env.new_object(
+            intent_class,
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )?;
+        // data = Uri.parse("package:" + packageName)
+        let pkg = env
+            .call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let prefix = env.new_string("package:")?;
+        let pkg_str = env
+            .call_method(
+                &prefix,
+                "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&pkg)],
+            )?
+            .l()?;
+        let uri_class = env.find_class("android/net/Uri")?;
+        let uri = env
+            .call_static_method(
+                uri_class,
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&pkg_str)],
+            )?
+            .l()?;
+        env.call_method(
+            &intent,
+            "setData",
+            "(Landroid/net/Uri;)Landroid/content/Intent;",
+            &[JValue::Object(&uri)],
+        )?;
+        env.call_method(
+            &activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    });
     if result.is_err() {
         env.exception_clear()?;
     }

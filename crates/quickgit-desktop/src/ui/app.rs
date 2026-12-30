@@ -60,6 +60,40 @@ mod native_dialogs {
     }
 }
 
+/// Built-in filesystem browser used on Android (and as a fallback) when the
+/// platform has no native file dialog. Supports multi-select for upload/overwrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DevicePickerKind {
+    OpenRepo,
+    ImportFile,
+    ImportFolder,
+    /// Overwrite a single selected file in the repo.
+    OverwriteFile,
+    /// Overwrite a single selected folder in the repo.
+    OverwriteFolder,
+    /// Multi overwrite: pick a folder; match by basename.
+    OverwriteMulti,
+}
+
+struct DevicePicker {
+    kind: DevicePickerKind,
+    title: String,
+    cwd: PathBuf,
+    entries: Vec<DeviceFmEntry>,
+    /// Absolute paths currently checked.
+    selected: HashSet<PathBuf>,
+    /// Optional path the user last tapped (for single-pick confirm).
+    cursor: Option<PathBuf>,
+    error: String,
+}
+
+#[derive(Clone)]
+struct DeviceFmEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
     /// Landing: list of local repos + links to app-level tools.
@@ -370,6 +404,12 @@ pub struct QuickGitApp {
     clipboard: Option<ClipboardReader>,
     /// Writes to the system clipboard on Android so Copy/selection reach Gboard.
     clipboard_writer: Option<ClipboardWriter>,
+    /// Returns true when MANAGE_EXTERNAL_STORAGE (all-files) is granted.
+    storage_access_checker: Option<Box<dyn Fn() -> bool + Send>>,
+    /// Opens system Settings for all-files access.
+    storage_access_requester: Option<Box<dyn Fn() + Send>>,
+    /// In-app device filesystem browser (Android / no-native-dialog platforms).
+    device_picker: Option<DevicePicker>,
     /// Panels visited before `nav_current`, oldest first. Drives Android Back.
     nav_history: Vec<Panel>,
     /// Panel shown at the end of the previous frame.
@@ -384,6 +424,9 @@ impl Default for QuickGitApp {
             phone: false,
             clipboard: None,
             clipboard_writer: None,
+            storage_access_checker: None,
+            storage_access_requester: None,
+            device_picker: None,
             nav_history: Vec::new(),
             nav_current: Panel::Home,
             panel: Panel::Home,
@@ -1064,6 +1107,9 @@ impl QuickGitApp {
     fn open_folder_dialog(&mut self) {
         if let Some(path) = native_dialogs::pick_folder("Open Git repository") {
             self.try_open_path(path);
+        } else {
+            // Android / platforms without rfd: built-in file manager.
+            self.open_device_picker(DevicePickerKind::OpenRepo, "Open Git repository");
         }
     }
 
@@ -1875,6 +1921,11 @@ impl QuickGitApp {
                         }
                         Err(e) => self.error_msg = e,
                     }
+                } else {
+                    self.open_device_picker(
+                        DevicePickerKind::OverwriteFolder,
+                        "Choose local folder to overwrite selected folder",
+                    );
                 }
             } else if let Some(src) =
                 native_dialogs::pick_file("Choose local file to overwrite the selected file")
@@ -1889,6 +1940,11 @@ impl QuickGitApp {
                     }
                     Err(e) => self.error_msg = e.to_string(),
                 }
+            } else {
+                self.open_device_picker(
+                    DevicePickerKind::OverwriteFile,
+                    "Choose local file to overwrite selected file",
+                );
             }
             return;
         }
@@ -1931,6 +1987,12 @@ impl QuickGitApp {
             self.refresh_fm();
             self.refresh_after_worktree_change();
             let _ = (only_files, only_dirs);
+        } else {
+            let _ = (only_files, only_dirs);
+            self.open_device_picker(
+                DevicePickerKind::OverwriteMulti,
+                "Choose folder — matching names overwrite selected items",
+            );
         }
     }
 
@@ -1953,6 +2015,12 @@ impl QuickGitApp {
                 }
                 Err(e) => self.error_msg = e.to_string(),
             }
+        } else {
+            let _ = dest_dir;
+            self.open_device_picker(
+                DevicePickerKind::ImportFile,
+                "Import file(s) into repository",
+            );
         }
     }
 
@@ -1975,6 +2043,12 @@ impl QuickGitApp {
                 }
                 Err(e) => self.error_msg = e,
             }
+        } else {
+            let _ = dest_dir;
+            self.open_device_picker(
+                DevicePickerKind::ImportFolder,
+                "Import folder(s) into repository",
+            );
         }
     }
 
@@ -2587,6 +2661,520 @@ impl QuickGitApp {
         self.clipboard_writer = Some(writer);
     }
 
+    /// Platform reports whether All files access is granted (Android).
+    pub fn set_storage_access_checker(&mut self, checker: Box<dyn Fn() -> bool + Send>) {
+        self.storage_access_checker = Some(checker);
+    }
+
+    /// Platform opens Settings for All files access (Android).
+    pub fn set_storage_access_requester(&mut self, requester: Box<dyn Fn() + Send>) {
+        self.storage_access_requester = Some(requester);
+    }
+
+    fn has_all_files_access(&self) -> bool {
+        self.storage_access_checker
+            .as_ref()
+            .map(|f| f())
+            .unwrap_or(true) // desktop: treat as granted
+    }
+
+    fn request_all_files_access(&self) {
+        if let Some(ref req) = self.storage_access_requester {
+            req();
+        }
+    }
+
+    /// Preferred shared-storage root for the device file manager.
+    fn device_storage_root() -> PathBuf {
+        // Common Android shared storage; fall back to HOME or /sdcard.
+        for candidate in [
+            "/storage/emulated/0",
+            "/sdcard",
+            "/storage/self/primary",
+        ] {
+            let p = PathBuf::from(candidate);
+            if p.is_dir() {
+                return p;
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let p = PathBuf::from(home);
+            if p.is_dir() {
+                return p;
+            }
+        }
+        PathBuf::from("/")
+    }
+
+    fn open_device_picker(&mut self, kind: DevicePickerKind, title: &str) {
+        let cwd = Self::device_storage_root();
+        let mut picker = DevicePicker {
+            kind,
+            title: title.to_string(),
+            cwd: cwd.clone(),
+            entries: Vec::new(),
+            selected: HashSet::new(),
+            cursor: None,
+            error: String::new(),
+        };
+        Self::device_picker_load_entries(&mut picker);
+        self.device_picker = Some(picker);
+    }
+
+    fn device_picker_load_entries(picker: &mut DevicePicker) {
+        picker.entries.clear();
+        picker.error.clear();
+        let rd = match fs::read_dir(&picker.cwd) {
+            Ok(rd) => rd,
+            Err(e) => {
+                picker.error = format!(
+                    "Cannot list {}: {e}. Grant All files access if prompted.",
+                    picker.cwd.display()
+                );
+                return;
+            }
+        };
+        let mut entries = Vec::new();
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let is_dir = path.is_dir();
+            entries.push(DeviceFmEntry { path, name, is_dir });
+        }
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
+        picker.entries = entries;
+    }
+
+    fn device_picker_go_up(picker: &mut DevicePicker) {
+        if let Some(parent) = picker.cwd.parent() {
+            if parent.as_os_str().is_empty() {
+                return;
+            }
+            picker.cwd = parent.to_path_buf();
+            picker.selected.clear();
+            picker.cursor = None;
+            Self::device_picker_load_entries(picker);
+        }
+    }
+
+    fn device_picker_enter(picker: &mut DevicePicker, path: PathBuf) {
+        if path.is_dir() {
+            picker.cwd = path;
+            picker.selected.clear();
+            picker.cursor = None;
+            Self::device_picker_load_entries(picker);
+        }
+    }
+
+    /// Confirm the device picker selection and run the pending action.
+    fn device_picker_confirm(&mut self) {
+        let Some(picker) = self.device_picker.take() else {
+            return;
+        };
+        match picker.kind {
+            DevicePickerKind::OpenRepo => {
+                let path = picker
+                    .cursor
+                    .clone()
+                    .or_else(|| picker.selected.iter().next().cloned())
+                    .unwrap_or_else(|| picker.cwd.clone());
+                if path.is_dir() {
+                    self.try_open_path(path);
+                } else {
+                    self.error_msg = "Select a folder that is a Git repository.".into();
+                }
+            }
+            DevicePickerKind::ImportFile => {
+                let Some(src) = picker
+                    .selected
+                    .iter()
+                    .find(|p| p.is_file())
+                    .cloned()
+                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
+                else {
+                    self.error_msg = "Select one or more files to import.".into();
+                    return;
+                };
+                // Multi: import every selected file
+                let files: Vec<PathBuf> = if picker.selected.is_empty() {
+                    vec![src]
+                } else {
+                    picker
+                        .selected
+                        .iter()
+                        .filter(|p| p.is_file())
+                        .cloned()
+                        .collect()
+                };
+                let Some(dest_dir) = self.fm_abs() else {
+                    return;
+                };
+                let mut ok = 0usize;
+                let mut errors = Vec::new();
+                for src in files {
+                    let name = src
+                        .file_name()
+                        .map(|s| s.to_os_string())
+                        .unwrap_or_else(|| "imported".into());
+                    let dest = dest_dir.join(name);
+                    match fs::copy(&src, &dest) {
+                        Ok(_) => ok += 1,
+                        Err(e) => errors.push(format!("{}: {e}", src.display())),
+                    }
+                }
+                self.status_msg = format!("Imported {ok} file(s).");
+                if errors.is_empty() {
+                    self.error_msg.clear();
+                } else {
+                    self.error_msg = errors.join("; ");
+                }
+                self.refresh_fm();
+                self.refresh_after_worktree_change();
+            }
+            DevicePickerKind::ImportFolder => {
+                let folders: Vec<PathBuf> = if !picker.selected.is_empty() {
+                    picker
+                        .selected
+                        .iter()
+                        .filter(|p| p.is_dir())
+                        .cloned()
+                        .collect()
+                } else if let Some(c) = picker.cursor.filter(|p| p.is_dir()) {
+                    vec![c]
+                } else {
+                    // Current directory as the folder to import (if not storage root)
+                    vec![picker.cwd.clone()]
+                };
+                let Some(dest_dir) = self.fm_abs() else {
+                    return;
+                };
+                let mut ok = 0usize;
+                let mut errors = Vec::new();
+                for src in folders {
+                    let name = src
+                        .file_name()
+                        .map(|s| s.to_os_string())
+                        .unwrap_or_else(|| "imported".into());
+                    let dest = dest_dir.join(name);
+                    match copy_dir_recursive(&src, &dest) {
+                        Ok(()) => ok += 1,
+                        Err(e) => errors.push(format!("{}: {e}", src.display())),
+                    }
+                }
+                self.status_msg = format!("Imported {ok} folder(s).");
+                if errors.is_empty() {
+                    self.error_msg.clear();
+                } else {
+                    self.error_msg = errors.join("; ");
+                }
+                self.refresh_fm();
+                self.refresh_after_worktree_change();
+            }
+            DevicePickerKind::OverwriteFile => {
+                let Some(src) = picker
+                    .selected
+                    .iter()
+                    .find(|p| p.is_file())
+                    .cloned()
+                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
+                else {
+                    self.error_msg = "Select a local file to overwrite with.".into();
+                    return;
+                };
+                let Some(target) = self.fm_selected.iter().find(|p| p.is_file()).cloned() else {
+                    self.error_msg = "No file selected in the repository.".into();
+                    return;
+                };
+                match fs::copy(&src, &target) {
+                    Ok(_) => {
+                        self.status_msg =
+                            format!("Overwrote {} with {}", target.display(), src.display());
+                        self.error_msg.clear();
+                        self.fm_load_preview(&target);
+                        self.refresh_after_worktree_change();
+                    }
+                    Err(e) => self.error_msg = e.to_string(),
+                }
+            }
+            DevicePickerKind::OverwriteFolder => {
+                let Some(src) = picker
+                    .selected
+                    .iter()
+                    .find(|p| p.is_dir())
+                    .cloned()
+                    .or_else(|| picker.cursor.filter(|p| p.is_dir()))
+                    .or(Some(picker.cwd.clone()))
+                else {
+                    self.error_msg = "Select a local folder to overwrite with.".into();
+                    return;
+                };
+                let Some(target) = self.fm_selected.iter().find(|p| p.is_dir()).cloned() else {
+                    self.error_msg = "No folder selected in the repository.".into();
+                    return;
+                };
+                match copy_dir_recursive(&src, &target) {
+                    Ok(()) => {
+                        self.status_msg = format!(
+                            "Overwrote folder {} with {}",
+                            target.display(),
+                            src.display()
+                        );
+                        self.error_msg.clear();
+                        self.refresh_fm();
+                        self.refresh_after_worktree_change();
+                    }
+                    Err(e) => self.error_msg = e,
+                }
+            }
+            DevicePickerKind::OverwriteMulti => {
+                let src_root = picker
+                    .cursor
+                    .filter(|p| p.is_dir())
+                    .or_else(|| picker.selected.iter().find(|p| p.is_dir()).cloned())
+                    .unwrap_or(picker.cwd.clone());
+                let targets: Vec<PathBuf> = self.fm_selected.iter().cloned().collect();
+                let mut ok = 0usize;
+                let mut errors = Vec::new();
+                for target in &targets {
+                    let name = target
+                        .file_name()
+                        .map(|s| s.to_os_string())
+                        .unwrap_or_default();
+                    let src = src_root.join(&name);
+                    if !src.exists() {
+                        errors.push(format!("missing source: {}", src.display()));
+                        continue;
+                    }
+                    if target.is_dir() || src.is_dir() {
+                        if let Err(e) = copy_dir_recursive(&src, target) {
+                            errors.push(format!("{}: {e}", target.display()));
+                        } else {
+                            ok += 1;
+                        }
+                    } else {
+                        match fs::copy(&src, target) {
+                            Ok(_) => ok += 1,
+                            Err(e) => errors.push(format!("{}: {e}", target.display())),
+                        }
+                    }
+                }
+                self.status_msg =
+                    format!("Overwrote {ok} of {} selected item(s).", targets.len());
+                if errors.is_empty() {
+                    self.error_msg.clear();
+                } else {
+                    self.error_msg = errors.join("; ");
+                }
+                self.refresh_fm();
+                self.refresh_after_worktree_change();
+            }
+        }
+    }
+
+    /// Draw the full-screen device file manager overlay when open.
+    fn ui_device_picker(&mut self, ctx: &egui::Context) {
+        if self.device_picker.is_none() {
+            return;
+        }
+        let mut close = false;
+        let mut confirm = false;
+        let mut use_cwd = false;
+        let mut go_up = false;
+        let mut enter: Option<PathBuf> = None;
+        let mut toggle: Option<PathBuf> = None;
+        let mut set_cursor: Option<PathBuf> = None;
+        let mut request_perm = false;
+        let mut refresh = false;
+
+        egui::Area::new(egui::Id::new("device_file_manager"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let screen = ctx.screen_rect();
+                ui.set_min_size(screen.size());
+                let pal = crate::ui::theme::current();
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(egui::Margin::same(12.0))
+                    .show(ui, |ui| {
+                        let Some(picker) = self.device_picker.as_ref() else {
+                            return;
+                        };
+                        ui.horizontal(|ui| {
+                            ui.heading(&picker.title);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Cancel").clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            egui::RichText::new(picker.cwd.display().to_string())
+                                .size(12.0)
+                                .color(pal.muted),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("↑ Up").clicked() {
+                                go_up = true;
+                            }
+                            if ui.button("↻ Refresh").clicked() {
+                                refresh = true;
+                            }
+                            if !self.has_all_files_access() {
+                                if ui
+                                    .button("Grant All files access…")
+                                    .on_hover_text(
+                                        "Opens system Settings so QuickGitNext can read and write shared storage.",
+                                    )
+                                    .clicked()
+                                {
+                                    request_perm = true;
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("All files access: granted")
+                                        .size(12.0)
+                                        .color(pal.muted),
+                                );
+                            }
+                        });
+                        if !picker.error.is_empty() {
+                            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &picker.error);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Tap to select · double-tap / Open to enter folders · multi-select with checkboxes",
+                            )
+                            .size(11.5)
+                            .color(pal.muted),
+                        );
+                        ui.separator();
+                        let allow_multi = matches!(
+                            picker.kind,
+                            DevicePickerKind::ImportFile
+                                | DevicePickerKind::ImportFolder
+                                | DevicePickerKind::OverwriteMulti
+                        );
+                        egui::ScrollArea::vertical()
+                            .max_height(screen.height() - 180.0)
+                            .show(ui, |ui| {
+                                for ent in &picker.entries {
+                                    let is_sel = picker.selected.contains(&ent.path)
+                                        || picker.cursor.as_ref() == Some(&ent.path);
+                                    ui.horizontal(|ui| {
+                                        if allow_multi {
+                                            let mut checked = picker.selected.contains(&ent.path);
+                                            if ui.checkbox(&mut checked, "").changed() {
+                                                toggle = Some(ent.path.clone());
+                                            }
+                                        }
+                                        let label = if ent.is_dir {
+                                            format!("📁 {}/", ent.name)
+                                        } else {
+                                            format!("📄 {}", ent.name)
+                                        };
+                                        let resp = ui.selectable_label(is_sel, label);
+                                        if resp.clicked() {
+                                            set_cursor = Some(ent.path.clone());
+                                            if allow_multi {
+                                                toggle = Some(ent.path.clone());
+                                            }
+                                        }
+                                        if ent.is_dir
+                                            && (resp.double_clicked()
+                                                || ui.small_button("Open").clicked())
+                                        {
+                                            enter = Some(ent.path.clone());
+                                        }
+                                    });
+                                }
+                            });
+                        ui.separator();
+                        let n = picker.selected.len();
+                        let status = if n > 0 {
+                            format!("{n} selected")
+                        } else if let Some(ref c) = picker.cursor {
+                            format!("Current: {}", c.display())
+                        } else {
+                            format!("Folder: {}", picker.cwd.display())
+                        };
+                        ui.label(egui::RichText::new(status).size(12.0).color(pal.muted));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new("Use selection")
+                                        .min_size(egui::vec2(140.0, 36.0)),
+                                )
+                                .clicked()
+                            {
+                                confirm = true;
+                            }
+                            if matches!(
+                                picker.kind,
+                                DevicePickerKind::OpenRepo
+                                    | DevicePickerKind::ImportFolder
+                                    | DevicePickerKind::OverwriteFolder
+                                    | DevicePickerKind::OverwriteMulti
+                            ) && ui
+                                .button("Use this folder")
+                                .on_hover_text("Use the current directory without selecting a child")
+                                .clicked()
+                            {
+                                // Flag: confirm uses cwd when cursor/selection empty.
+                                use_cwd = true;
+                                confirm = true;
+                            }
+                        });
+                    });
+            });
+
+        if request_perm {
+            self.request_all_files_access();
+        }
+        if close {
+            self.device_picker = None;
+            return;
+        }
+        if let Some(picker) = self.device_picker.as_mut() {
+            if go_up {
+                Self::device_picker_go_up(picker);
+            }
+            if refresh {
+                Self::device_picker_load_entries(picker);
+            }
+            if let Some(path) = enter {
+                Self::device_picker_enter(picker, path);
+            }
+            if let Some(path) = set_cursor {
+                picker.cursor = Some(path);
+            }
+            if let Some(path) = toggle {
+                if picker.selected.contains(&path) {
+                    picker.selected.remove(&path);
+                } else {
+                    picker.selected.insert(path);
+                }
+            }
+        }
+        if use_cwd {
+            if let Some(picker) = self.device_picker.as_mut() {
+                picker.cursor = Some(picker.cwd.clone());
+            }
+        }
+        if confirm {
+            self.device_picker_confirm();
+        }
+    }
+
     /// Push egui's `copied_text` to the system clipboard (Android).
     ///
     /// Call after the UI has been built for the frame so selection Copy /
@@ -2653,6 +3241,12 @@ impl QuickGitApp {
     /// screen), so the platform shell can leave the app.
     pub fn handle_back(&mut self, ctx: &egui::Context) -> bool {
         ctx.request_repaint();
+
+        // Close the built-in device file manager first.
+        if self.device_picker.is_some() {
+            self.device_picker = None;
+            return true;
+        }
 
         // Title bar menu and other egui popups.
         if ctx.memory(|m| m.any_popup_open()) {
@@ -2755,6 +3349,8 @@ impl eframe::App for QuickGitApp {
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
         self.poll_git_net_job();
+        // Built-in device file manager (Android all-files browser) draws above the app.
+        self.ui_device_picker(ctx);
         // Keep painting while a network git op runs so the spinner stays live on Windows.
         if self.git_net_job.is_some() || self.lfs_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3810,8 +4406,8 @@ impl QuickGitApp {
                     self.new_repo_branch = "main".into();
                 }
             }
-            // Android has no native file dialog, so this would do nothing there.
-            if !self.phone && Self::outline_button(ui, "Open…").clicked() {
+            // Desktop: native dialog. Android: built-in device file manager.
+            if Self::outline_button(ui, "Open…").clicked() {
                 self.open_folder_dialog();
             }
             if Self::outline_button(ui, "Clone…").clicked() {
@@ -3990,30 +4586,38 @@ impl QuickGitApp {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                // These three need a native file dialog, which Android lacks.
-                if !self.phone {
-                    if Self::outline_button(ui, "↑ Upload").clicked() {
-                        self.fm_import_file();
-                    }
-                    if Self::outline_button(ui, "Folder").clicked() {
-                        self.fm_import_folder();
-                    }
-                    if Self::outline_button(ui, "File").clicked() {
-                        self.file_create_new();
-                    }
+                // Built-in device file manager on Android; rfd on desktop.
+                if Self::outline_button(ui, "↑ Upload").clicked() {
+                    self.fm_import_file();
+                }
+                if Self::outline_button(ui, "Folder").clicked() {
+                    self.fm_import_folder();
+                }
+                if Self::outline_button(ui, "File").clicked() {
+                    self.file_create_new();
                 }
                 if Self::outline_button(ui, if self.phone { "Up" } else { "↑ Up" }).clicked() {
                     self.fm_go_up();
                 }
             });
+            if self.phone {
+                ui.horizontal(|ui| {
+                    if Self::outline_button(ui, "Overwrite").clicked() {
+                        self.fm_overwrite_from_local();
+                    }
+                    if Self::outline_button(ui, "Select all").clicked() {
+                        self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
+                    }
+                    if Self::outline_button(ui, "Clear").clicked() {
+                        self.fm_selected.clear();
+                        self.fm_preview.clear();
+                    }
+                });
+            }
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    if self.phone {
-                        "Open a folder, or select a file to view / edit."
-                    } else {
-                        "Open a folder, or select a file to view / edit. Use Upload to add local files or folders."
-                    },
+                    "Open a folder, or select a file to view / edit. Use Upload / Folder to add local files or folders (multi-select supported).",
                 )
                 .size(12.0)
                 .color(crate::ui::theme::current().muted),

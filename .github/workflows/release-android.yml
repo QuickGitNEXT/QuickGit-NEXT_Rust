@@ -218,13 +218,16 @@ jobs:
       - name: List release assets
         run: ls -la release-assets/
 
+      # Use a distinct tag so this release never shares assets with the desktop
+      # workflow (same v* tag would merge APK + all desktop packages into one release).
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}-android
           name: Android ${{ steps.ver.outputs.tag }}
           files: release-assets/*
           generate_release_notes: true
           fail_on_unmatched_files: false
+          make_latest: false
           prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease == 'true' }}
           draft: false
         env:

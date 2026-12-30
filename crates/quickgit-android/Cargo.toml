@@ -67,6 +67,11 @@ max_sdk_version = 28
 name = "android.permission.READ_EXTERNAL_STORAGE"
 max_sdk_version = 32
 
+# All-files access (Android 11+). Required for the in-app file manager to read
+# and write arbitrary paths under shared storage (upload / overwrite / open repo).
+[[package.metadata.android.uses_permission]]
+name = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
 # Stable signing key (checked into the repo) so sideloaded APKs update
 # in place without uninstalling. Not for Play Store distribution.
 [package.metadata.android.signing.release]
