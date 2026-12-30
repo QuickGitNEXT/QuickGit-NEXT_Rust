@@ -105,10 +105,7 @@ impl GerritClient {
             .get(&url)
             .set(
                 "Authorization",
-                &format!(
-                    "Basic {}",
-                    base64_basic(&self.username, &self.password)
-                ),
+                &format!("Basic {}", base64_basic(&self.username, &self.password)),
             )
             .set("Accept", "application/json")
             .call()

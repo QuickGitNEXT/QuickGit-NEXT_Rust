@@ -5,6 +5,7 @@ use crate::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,
     StashService, StatusService, TagService,
 };
+use crate::gerrit::{GerritClient, GerritProject};
 use crate::git::{
     install_lfs_local, lfs_available, lfs_cached_availability, lfs_install, lfs_ls_files, lfs_pull,
     lfs_push, lfs_push_branch, lfs_reset_detection, lfs_track, repo_uses_lfs, BranchInfo,
@@ -16,7 +17,6 @@ use crate::github::{
     GitHubWorkflowRun,
 };
 use crate::gitlab::{GitLabClient, GitLabGroup, GitLabProject, GitLabUser};
-use crate::gerrit::{GerritClient, GerritProject};
 use crate::prefs::Prefs;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -2911,11 +2911,7 @@ impl QuickGitApp {
     /// All readable storage roots (primary + secondary volumes), Kotlin parity.
     fn device_storage_roots() -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        let candidates = [
-            "/storage/emulated/0",
-            "/sdcard",
-            "/storage/self/primary",
-        ];
+        let candidates = ["/storage/emulated/0", "/sdcard", "/storage/self/primary"];
         for c in candidates {
             let p = PathBuf::from(c);
             if p.is_dir() && !roots.iter().any(|r| r == &p) {
@@ -2980,7 +2976,10 @@ impl QuickGitApp {
             .file_name()
             .map(|s| s.to_os_string())
             .unwrap_or_default();
-        if let Some(src) = selected.iter().find(|p| p.file_name() == Some(name.as_os_str())) {
+        if let Some(src) = selected
+            .iter()
+            .find(|p| p.file_name() == Some(name.as_os_str()))
+        {
             return src.clone();
         }
         src_root.join(name)
@@ -3244,24 +3243,20 @@ impl QuickGitApp {
                     if picker.cursor.as_ref() == Some(&picker.cwd) {
                         picker.cwd.clone()
                     } else if picker.selected.iter().any(|p| p.is_file() || p.is_dir())
-                        && !picker.selected.iter().any(|p| p.is_dir() && p != &picker.cwd)
-                        && picker.selected.iter().all(|p| {
-                            p.parent().map(|par| par == picker.cwd).unwrap_or(false)
-                        })
+                        && !picker
+                            .selected
+                            .iter()
+                            .any(|p| p.is_dir() && p != &picker.cwd)
+                        && picker
+                            .selected
+                            .iter()
+                            .all(|p| p.parent().map(|par| par == picker.cwd).unwrap_or(false))
                     {
                         // All selected items live directly in cwd — use cwd as root.
                         picker.cwd.clone()
                     } else {
-                        let from_cursor = picker
-                            .cursor
-                            .as_ref()
-                            .filter(|p| p.is_dir())
-                            .cloned();
-                        let from_sel = picker
-                            .selected
-                            .iter()
-                            .find(|p| p.is_dir())
-                            .cloned();
+                        let from_cursor = picker.cursor.as_ref().filter(|p| p.is_dir()).cloned();
+                        let from_sel = picker.selected.iter().find(|p| p.is_dir()).cloned();
                         from_cursor
                             .or(from_sel)
                             .unwrap_or_else(|| picker.cwd.clone())
@@ -3271,11 +3266,7 @@ impl QuickGitApp {
                 let mut ok = 0usize;
                 let mut errors = Vec::new();
                 for target in &targets {
-                    let src = Self::resolve_overwrite_source(
-                        &src_root,
-                        &picker.selected,
-                        target,
-                    );
+                    let src = Self::resolve_overwrite_source(&src_root, &picker.selected, target);
                     match Self::apply_overwrite_pair(target, &src) {
                         Ok(()) => ok += 1,
                         Err(e) => errors.push(e),
@@ -5104,45 +5095,24 @@ impl QuickGitApp {
         if self.search_provider == 1 {
             ui.add_space(10.0);
             if !self.search_gl_users.is_empty() {
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for u in self.search_gl_users.clone() {
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("@{}", u.username));
-                            if let Some(n) = &u.name {
-                                ui.label(n);
-                            }
-                            if ui.small_button("Profile").clicked() {
-                                self.profile_gl_user = Some(u.clone());
-                                self.profile_user = None;
-                                self.panel = Panel::Profile;
-                                self.profile_loaded = false;
-                            }
-                        });
-                    }
-                });
-            }
-            if !self.search_gl_projects.is_empty() {
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for r in self.search_gl_projects.clone() {
-                        ui.group(|ui| {
-                            ui.strong(&r.path_with_namespace);
-                            if let Some(d) = &r.description {
-                                ui.label(d);
-                            }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for u in self.search_gl_users.clone() {
                             ui.horizontal(|ui| {
-                                if ui.button("Clone (HTTPS)").clicked() {
-                                    if let Some(url) = r.http_url_to_repo.clone() {
-                                        self.clone_url = url;
-                                        self.panel = Panel::Clone;
-                                    }
+                                ui.strong(format!("@{}", u.username));
+                                if let Some(n) = &u.name {
+                                    ui.label(n);
                                 }
-                                if ui.small_button("Open on GitLab").clicked() {
-                                    let _ = open::that(&r.web_url);
+                                if ui.small_button("Profile").clicked() {
+                                    self.profile_gl_user = Some(u.clone());
+                                    self.profile_user = None;
+                                    self.panel = Panel::Profile;
+                                    self.profile_loaded = false;
                                 }
                             });
-                        });
-                    }
-                });
+                        }
+                    });
             }
         }
     }
@@ -5877,10 +5847,7 @@ impl QuickGitApp {
                 self.prefs.gerrit_password = Some(pass);
                 let _ = self.prefs.save();
                 self.cred_gerrit_password_input.clear();
-                let label = acct
-                    .username
-                    .or(acct.name)
-                    .unwrap_or(user);
+                let label = acct.username.or(acct.name).unwrap_or(user);
                 self.status_msg = format!("Gerrit signed in as {label}");
                 self.error_msg.clear();
                 self.browse_loaded = false;
@@ -6072,7 +6039,11 @@ impl QuickGitApp {
             );
         });
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("HTTP password").size(12.0).color(pal.muted));
+        ui.label(
+            egui::RichText::new("HTTP password")
+                .size(12.0)
+                .color(pal.muted),
+        );
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.cred_gerrit_password_input)
@@ -6412,10 +6383,7 @@ impl QuickGitApp {
                                     let url = if host.is_empty() {
                                         name.clone()
                                     } else {
-                                        format!(
-                                            "{}/{name}",
-                                            host.trim_end_matches('/')
-                                        )
+                                        format!("{}/{name}", host.trim_end_matches('/'))
                                     };
                                     self.clone_url = url;
                                     self.panel = Panel::Clone;
@@ -6528,9 +6496,7 @@ impl QuickGitApp {
         });
         ui.add_space(10.0);
 
-        let any_ok = gh_ok
-            || self.prefs.is_gitlab_logged_in()
-            || self.prefs.is_gerrit_logged_in();
+        let any_ok = gh_ok || self.prefs.is_gitlab_logged_in() || self.prefs.is_gerrit_logged_in();
         if !any_ok {
             ui.label(
                 egui::RichText::new(
@@ -6663,10 +6629,7 @@ impl QuickGitApp {
                                 ui.label(egui::RichText::new(d).size(12.5).color(pal.muted));
                             }
                             if ui.button("Clone").clicked() {
-                                self.clone_url = format!(
-                                    "{}/{name}",
-                                    host.trim_end_matches('/')
-                                );
+                                self.clone_url = format!("{}/{name}", host.trim_end_matches('/'));
                                 self.panel = Panel::Clone;
                             }
                         });
@@ -7440,12 +7403,7 @@ impl QuickGitApp {
                             msg.push('\n');
                         }
                     }
-                    match CommitService::commit(
-                        repo,
-                        &msg,
-                        name.as_deref(),
-                        email.as_deref(),
-                    ) {
+                    match CommitService::commit(repo, &msg, name.as_deref(), email.as_deref()) {
                         Ok(id) => {
                             self.status_msg = format!("Committed {id}");
                             self.commit_message.clear();
@@ -7896,18 +7854,14 @@ impl QuickGitApp {
                     .selected_text(&selected_label)
                     .show_ui(ui, |ui| {
                         let current = self.history_log_ref.is_none();
-                        if ui
-                            .selectable_label(current, "Current branch")
-                            .clicked()
-                        {
+                        if ui.selectable_label(current, "Current branch").clicked() {
                             if self.history_log_ref.is_some() {
                                 self.history_log_ref = None;
                                 self.refresh_log();
                             }
                         }
                         for b in self.branches.clone() {
-                            let sel =
-                                self.history_log_ref.as_deref() == Some(b.name.as_str());
+                            let sel = self.history_log_ref.as_deref() == Some(b.name.as_str());
                             if ui.selectable_label(sel, &b.name).clicked() {
                                 if self.history_log_ref.as_deref() != Some(b.name.as_str()) {
                                     self.history_log_ref = Some(b.name.clone());
