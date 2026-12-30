@@ -236,16 +236,19 @@ pub fn title_bar(
             if phone {
                 return;
             }
-            ui.add_space(4.0);
-            let ctx = ui.ctx().clone();
-            if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-            if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            }
-            if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            #[cfg(not(target_os = "android"))]
+            {
+                ui.add_space(4.0);
+                let ctx = ui.ctx().clone();
+                if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         },
     );
@@ -449,16 +452,19 @@ pub fn title_bar_with_header(
                             }
                         },
                     );
-                    ui.add_space(4.0);
-                    let ctx = ui.ctx().clone();
-                    if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                    if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                    }
-                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ui.add_space(4.0);
+                        let ctx = ui.ctx().clone();
+                        if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                 },
             );
