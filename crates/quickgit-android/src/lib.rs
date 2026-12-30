@@ -303,7 +303,6 @@ fn clipboard_text(app: &android_activity::AndroidApp) -> jni::errors::Result<Opt
     result
 }
 
-
 /// True when the app holds MANAGE_EXTERNAL_STORAGE (All files access).
 #[cfg(all(target_os = "android", feature = "android"))]
 fn has_all_files_access_app(app: &android_activity::AndroidApp) -> bool {

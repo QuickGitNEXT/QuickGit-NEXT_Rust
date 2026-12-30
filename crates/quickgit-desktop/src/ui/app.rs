@@ -1,5 +1,6 @@
 //! QuickGitNext graphical application — main windows and feature panels.
 
+use super::app_version;
 use crate::features::{
     BranchService, CloneService, CommitService, DiffService, HistoryService, RemoteService,
     StashService, StatusService, TagService,
@@ -20,7 +21,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use super::app_version;
 use std::time::{Duration, Instant};
 
 /// Native file dialogs — unavailable on Android (rfd has no backend there).
@@ -2706,11 +2706,7 @@ impl QuickGitApp {
     /// Preferred shared-storage root for the device file manager.
     fn device_storage_root() -> PathBuf {
         // Common Android shared storage; fall back to HOME or /sdcard.
-        for candidate in [
-            "/storage/emulated/0",
-            "/sdcard",
-            "/storage/self/primary",
-        ] {
+        for candidate in ["/storage/emulated/0", "/sdcard", "/storage/self/primary"] {
             let p = PathBuf::from(candidate);
             if p.is_dir() {
                 return p;
@@ -3445,20 +3441,14 @@ impl eframe::App for QuickGitApp {
         // TextEdit receives real text without an in-app Paste button.
         if let Some(ref read) = self.clipboard {
             let needs_fill = ctx.input(|i| {
-                let paste_event = i
-                    .events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Paste(_)));
+                let paste_event = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
                 paste_event
                     || (i.modifiers.command && i.key_pressed(egui::Key::V))
                     || (i.modifiers.ctrl && i.key_pressed(egui::Key::V))
                     || (i.modifiers.shift && i.key_pressed(egui::Key::Insert))
             });
             if needs_fill {
-                if let Some(text) = read()
-                    .map(|t| t.to_string())
-                    .filter(|t| !t.is_empty())
-                {
+                if let Some(text) = read().map(|t| t.to_string()).filter(|t| !t.is_empty()) {
                     ctx.input_mut(|i| {
                         // Drop empty Paste events; keep non-empty ones.
                         i.events

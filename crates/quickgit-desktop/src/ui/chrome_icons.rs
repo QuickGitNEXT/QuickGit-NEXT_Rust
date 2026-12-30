@@ -286,11 +286,7 @@ pub fn paint_chrome_icon(
         ChromeIcon::Fetch => {
             // Cloud with down arrow
             let top = c.y - r * 0.15_f32;
-            painter.circle_stroke(
-                egui::pos2(c.x - r * 0.28_f32, top),
-                r * 0.32_f32,
-                stroke,
-            );
+            painter.circle_stroke(egui::pos2(c.x - r * 0.28_f32, top), r * 0.32_f32, stroke);
             painter.circle_stroke(
                 egui::pos2(c.x + r * 0.22_f32, top + r * 0.05_f32),
                 r * 0.28_f32,
@@ -331,7 +327,11 @@ pub fn paint_chrome_icon(
                 ],
                 stroke,
             );
-            painter.circle_filled(egui::pos2(c.x + r * 0.52_f32, c.y), stroke_w * 0.9_f32, color);
+            painter.circle_filled(
+                egui::pos2(c.x + r * 0.52_f32, c.y),
+                stroke_w * 0.9_f32,
+                color,
+            );
         }
         ChromeIcon::Play => {
             paint_convex_polygon(
