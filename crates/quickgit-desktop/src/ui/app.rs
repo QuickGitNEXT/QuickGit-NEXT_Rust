@@ -4586,8 +4586,7 @@ impl eframe::App for QuickGitApp {
                     && Self::is_repo_panel(self.panel)
                 {
                     let watching = self.panel == Panel::Actions && self.watched_run_id.is_some();
-                    let viewing_job_log =
-                        self.panel == Panel::Actions && self.job_log_id.is_some();
+                    let viewing_job_log = self.panel == Panel::Actions && self.job_log_id.is_some();
                     ui.horizontal(|ui| {
                         if viewing_job_log || watching {
                             let pal = crate::ui::theme::current();
@@ -10416,9 +10415,8 @@ impl QuickGitApp {
 
         // Chromebook/phone top bar already has Back + title while a job log is open.
         // Skip the in-page Back so mobile does not show two back buttons.
-        let title_in_top_bar = self.prefs.chromebook_mode
-            && self.repo.is_some()
-            && Self::is_repo_panel(self.panel);
+        let title_in_top_bar =
+            self.prefs.chromebook_mode && self.repo.is_some() && Self::is_repo_panel(self.panel);
         if title_in_top_bar {
             ui.label(egui::RichText::new(subtitle).size(12.0).color(pal.muted));
         } else {
