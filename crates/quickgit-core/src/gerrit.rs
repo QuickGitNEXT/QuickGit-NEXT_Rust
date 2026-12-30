@@ -62,9 +62,7 @@ impl GerritClient {
         password: impl Into<String>,
     ) -> Self {
         let host = host.as_ref().trim().trim_end_matches('/').to_string();
-        let host = if host.is_empty()
-            || host.starts_with("http://")
-            || host.starts_with("https://")
+        let host = if host.is_empty() || host.starts_with("http://") || host.starts_with("https://")
         {
             host
         } else {
