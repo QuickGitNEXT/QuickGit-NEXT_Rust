@@ -2887,20 +2887,51 @@ impl QuickGitApp {
 
     /// Preferred shared-storage root for the device file manager.
     fn device_storage_root() -> PathBuf {
-        // Common Android shared storage; fall back to HOME or /sdcard.
-        for candidate in ["/storage/emulated/0", "/sdcard", "/storage/self/primary"] {
-            let p = PathBuf::from(candidate);
-            if p.is_dir() {
-                return p;
+        Self::device_storage_roots()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// All readable storage roots (primary + secondary volumes), Kotlin parity.
+    fn device_storage_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let candidates = [
+            "/storage/emulated/0",
+            "/sdcard",
+            "/storage/self/primary",
+        ];
+        for c in candidates {
+            let p = PathBuf::from(c);
+            if p.is_dir() && !roots.iter().any(|r| r == &p) {
+                roots.push(p);
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let p = PathBuf::from(home);
-            if p.is_dir() {
-                return p;
+        // Secondary volumes under /storage/<uuid>
+        if let Ok(rd) = fs::read_dir("/storage") {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if name == "emulated" || name == "self" || name.starts_with('.') {
+                    continue;
+                }
+                let p = ent.path();
+                if p.is_dir() && !roots.iter().any(|r| r == &p) {
+                    roots.push(p);
+                }
             }
         }
-        PathBuf::from("/")
+        if roots.is_empty() {
+            if let Ok(home) = std::env::var("HOME") {
+                let p = PathBuf::from(home);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+        }
+        if roots.is_empty() {
+            roots.push(PathBuf::from("/"));
+        }
+        roots
     }
 
     fn open_device_picker(&mut self, kind: DevicePickerKind, title: &str) {
@@ -3247,9 +3278,10 @@ impl QuickGitApp {
         let mut go_up = false;
         let mut enter: Option<PathBuf> = None;
         let mut toggle: Option<PathBuf> = None;
-        let mut set_cursor: Option<PathBuf> = None;
+        let mut select_all = false;
         let mut request_perm = false;
         let mut refresh = false;
+        let mut jump_root: Option<PathBuf> = None;
 
         egui::Area::new(egui::Id::new("device_file_manager"))
             .order(egui::Order::Foreground)
@@ -3258,6 +3290,7 @@ impl QuickGitApp {
                 let screen = ctx.screen_rect();
                 ui.set_min_size(screen.size());
                 let pal = crate::ui::theme::current();
+                let narrow = screen.width() < 600.0;
                 egui::Frame::none()
                     .fill(pal.bg)
                     .inner_margin(egui::Margin::same(12.0))
@@ -3265,10 +3298,16 @@ impl QuickGitApp {
                         let Some(picker) = self.device_picker.as_ref() else {
                             return;
                         };
+                        // Title row
                         ui.horizontal(|ui| {
-                            ui.heading(&picker.title);
+                            ui.label(
+                                egui::RichText::new(&picker.title)
+                                    .size(18.0)
+                                    .strong()
+                                    .color(pal.text),
+                            );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Cancel").clicked() {
+                                if Self::outline_button(ui, "Cancel").clicked() {
                                     close = true;
                                 }
                             });
@@ -3280,125 +3319,241 @@ impl QuickGitApp {
                                     .color(pal.accent),
                             );
                         }
-                        ui.label(
-                            egui::RichText::new(picker.cwd.display().to_string())
+
+                        // Permission help (Kotlin parity)
+                        if !self.has_all_files_access() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "On phones and tablets, Android hides files under /storage/emulated/0 from apps. Grant All files access to see and import files (not only folders).",
+                                )
                                 .size(12.0)
                                 .color(pal.muted),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("↑ Up").clicked() {
-                                go_up = true;
+                            );
+                            ui.add_space(4.0);
+                            if Self::primary_button(ui, "All files access").clicked() {
+                                request_perm = true;
                             }
-                            if ui.button("↻ Refresh").clicked() {
-                                refresh = true;
-                            }
-                            if !self.has_all_files_access() {
-                                if ui
-                                    .button("Grant All files access…")
-                                    .on_hover_text(
-                                        "Opens system Settings so QuickGitNext can read and write shared storage.",
-                                    )
-                                    .clicked()
-                                {
-                                    request_perm = true;
-                                }
-                            } else {
-                                ui.label(
-                                    egui::RichText::new("All files access: granted")
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                );
-                            }
-                        });
-                        if !picker.error.is_empty() {
-                            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), &picker.error);
+                            ui.add_space(4.0);
+                            ui.separator();
                         }
-                        ui.add_space(4.0);
+
                         ui.label(
                             egui::RichText::new(
-                                "Tap to select · double-tap / Open to enter folders · multi-select with checkboxes",
+                                "Check files and folders. Scroll to see files. Tap a folder name to open it.",
                             )
-                            .size(11.5)
+                            .size(12.0)
                             .color(pal.muted),
                         );
+                        ui.add_space(4.0);
+
+                        // Storage root chips
+                        let roots = Self::device_storage_roots();
+                        if roots.len() > 1 {
+                            ui.horizontal_wrapped(|ui| {
+                                for root in roots.iter().take(4) {
+                                    let label = root
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().into_owned())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| "storage".into());
+                                    let selected = picker.cwd.starts_with(root);
+                                    if ui
+                                        .selectable_label(selected, format!("📁 {label}"))
+                                        .clicked()
+                                    {
+                                        jump_root = Some(root.clone());
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+
+                        // Up + path + select all
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    picker.cwd.parent().is_some(),
+                                    egui::Button::new("↑"),
+                                )
+                                .on_hover_text("Up")
+                                .clicked()
+                            {
+                                go_up = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(picker.cwd.display().to_string())
+                                    .size(12.0)
+                                    .color(pal.muted),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if !picker.entries.is_empty()
+                                    && ui
+                                        .button("Select all")
+                                        .on_hover_text("Select every item in this folder")
+                                        .clicked()
+                                {
+                                    select_all = true;
+                                }
+                                if ui.button("↻").on_hover_text("Refresh").clicked() {
+                                    refresh = true;
+                                }
+                            });
+                        });
+
+                        let folder_count = picker.entries.iter().filter(|e| e.is_dir).count();
+                        let file_count = picker.entries.len().saturating_sub(folder_count);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{folder_count} folder{} · {file_count} file{}",
+                                if folder_count == 1 { "" } else { "s" },
+                                if file_count == 1 { "" } else { "s" },
+                            ))
+                            .size(11.0)
+                            .color(pal.muted),
+                        );
+
+                        if !picker.error.is_empty() {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(220, 80, 80),
+                                &picker.error,
+                            );
+                        }
+
                         ui.separator();
+
                         let allow_multi = matches!(
                             picker.kind,
                             DevicePickerKind::ImportFile
                                 | DevicePickerKind::ImportFolder
                                 | DevicePickerKind::OverwriteMulti
                         );
+                        let list_h = (screen.height() - 280.0).max(160.0);
+
                         egui::ScrollArea::vertical()
-                            .max_height(screen.height() - 180.0)
+                            .max_height(list_h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 for ent in &picker.entries {
-                                    let is_sel = picker.selected.contains(&ent.path)
-                                        || picker.cursor.as_ref() == Some(&ent.path);
+                                    let is_sel = picker.selected.contains(&ent.path);
                                     ui.horizontal(|ui| {
                                         if allow_multi {
-                                            let mut checked = picker.selected.contains(&ent.path);
+                                            let mut checked = is_sel;
                                             if ui.checkbox(&mut checked, "").changed() {
                                                 toggle = Some(ent.path.clone());
                                             }
                                         }
-                                        let label = if ent.is_dir {
-                                            format!("📁 {}/", ent.name)
-                                        } else {
-                                            format!("📄 {}", ent.name)
-                                        };
+                                        let icon = if ent.is_dir { "📁" } else { "📄" };
+                                        let label = format!("{icon}  {}", ent.name);
                                         let resp = ui.selectable_label(is_sel, label);
                                         if resp.clicked() {
-                                            set_cursor = Some(ent.path.clone());
                                             if allow_multi {
                                                 toggle = Some(ent.path.clone());
+                                            } else {
+                                                toggle = Some(ent.path.clone());
+                                            }
+                                            if ent.is_dir && resp.double_clicked() {
+                                                enter = Some(ent.path.clone());
                                             }
                                         }
-                                        if ent.is_dir
-                                            && (resp.double_clicked()
-                                                || ui.small_button("Open").clicked())
-                                        {
-                                            enter = Some(ent.path.clone());
+                                        if ent.is_dir {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button("›")
+                                                        .on_hover_text("Open folder")
+                                                        .clicked()
+                                                    {
+                                                        enter = Some(ent.path.clone());
+                                                    }
+                                                },
+                                            );
                                         }
                                     });
                                 }
+                                if picker.entries.is_empty() && picker.error.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("Empty folder")
+                                            .color(pal.muted)
+                                            .italics(),
+                                    );
+                                }
                             });
+
                         ui.separator();
                         let n = picker.selected.len();
-                        let status = if n > 0 {
-                            format!("{n} selected")
-                        } else if let Some(ref c) = picker.cursor {
-                            format!("Current: {}", c.display())
+                        let n_files = picker
+                            .selected
+                            .iter()
+                            .filter(|p| p.is_file())
+                            .count();
+                        let n_dirs = n.saturating_sub(n_files);
+                        let action_label = if n == 0 {
+                            "Add selected".to_string()
+                        } else if n_files > 0 && n_dirs > 0 {
+                            format!("Add {n}")
+                        } else if n_files > 0 {
+                            if n_files == 1 {
+                                "Add 1 file".into()
+                            } else {
+                                format!("Add {n_files} files")
+                            }
+                        } else if n_dirs == 1 {
+                            "Add 1 folder".into()
                         } else {
-                            format!("Folder: {}", picker.cwd.display())
+                            format!("Add {n_dirs} folders")
                         };
-                        ui.label(egui::RichText::new(status).size(12.0).color(pal.muted));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new("Use selection")
-                                        .min_size(egui::vec2(140.0, 36.0)),
-                                )
-                                .clicked()
-                            {
+
+                        let show_folder_btn = matches!(
+                            picker.kind,
+                            DevicePickerKind::OpenRepo
+                                | DevicePickerKind::ImportFolder
+                                | DevicePickerKind::OverwriteFolder
+                                | DevicePickerKind::OverwriteMulti
+                        );
+
+                        if narrow {
+                            if Self::primary_button(ui, &action_label).clicked() && n > 0 {
                                 confirm = true;
                             }
-                            if matches!(
-                                picker.kind,
-                                DevicePickerKind::OpenRepo
-                                    | DevicePickerKind::ImportFolder
-                                    | DevicePickerKind::OverwriteFolder
-                                    | DevicePickerKind::OverwriteMulti
-                            ) && ui
-                                .button("Use this folder")
-                                .on_hover_text("Use the current directory without selecting a child")
-                                .clicked()
-                            {
-                                // Flag: confirm uses cwd when cursor/selection empty.
-                                use_cwd = true;
-                                confirm = true;
+                            ui.add_space(6.0);
+                            if show_folder_btn {
+                                if Self::outline_button(ui, "Add this folder").clicked() {
+                                    use_cwd = true;
+                                    confirm = true;
+                                }
+                                ui.add_space(6.0);
                             }
-                        });
+                            if Self::outline_button(ui, "Cancel").clicked() {
+                                close = true;
+                            }
+                        } else {
+                            ui.horizontal(|ui| {
+                                if show_folder_btn
+                                    && Self::outline_button(ui, "Add this folder").clicked()
+                                {
+                                    use_cwd = true;
+                                    confirm = true;
+                                }
+                                if ui
+                                    .add_enabled(
+                                        n > 0
+                                            || matches!(
+                                                picker.kind,
+                                                DevicePickerKind::OpenRepo
+                                                    | DevicePickerKind::OverwriteFile
+                                                    | DevicePickerKind::OverwriteFolder
+                                            ),
+                                        egui::Button::new(&action_label)
+                                            .min_size(egui::vec2(140.0, 36.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    confirm = true;
+                                }
+                            });
+                        }
                     });
             });
 
@@ -3408,6 +3563,14 @@ impl QuickGitApp {
         if close {
             self.device_picker = None;
             return;
+        }
+        if let Some(root) = jump_root {
+            if let Some(picker) = self.device_picker.as_mut() {
+                picker.cwd = root;
+                picker.selected.clear();
+                picker.cursor = None;
+                Self::device_picker_load_entries(picker);
+            }
         }
         if let Some(picker) = self.device_picker.as_mut() {
             if go_up {
@@ -3419,31 +3582,38 @@ impl QuickGitApp {
             if let Some(path) = enter {
                 Self::device_picker_enter(picker, path);
             }
-            if let Some(path) = set_cursor {
-                picker.cursor = Some(path);
+            if select_all {
+                for ent in &picker.entries {
+                    picker.selected.insert(ent.path.clone());
+                }
             }
             if let Some(path) = toggle {
                 if picker.selected.contains(&path) {
                     picker.selected.remove(&path);
+                    if picker.cursor.as_ref() == Some(&path) {
+                        picker.cursor = None;
+                    }
                 } else {
-                    picker.selected.insert(path);
+                    picker.selected.insert(path.clone());
+                    picker.cursor = Some(path);
                 }
             }
         }
-        if use_cwd {
-            if let Some(picker) = self.device_picker.as_mut() {
-                picker.cursor = Some(picker.cwd.clone());
-            }
-        }
         if confirm {
+            if use_cwd {
+                if let Some(picker) = self.device_picker.as_mut() {
+                    picker.cursor = Some(picker.cwd.clone());
+                    // Prefer cwd for folder actions
+                    if picker.selected.is_empty() {
+                        picker.selected.insert(picker.cwd.clone());
+                    }
+                }
+            }
             self.device_picker_confirm();
         }
     }
 
-    /// Push egui's `copied_text` to the system clipboard (Android).
-    ///
-    /// Call after the UI has been built for the frame so selection Copy /
-    /// `ctx.copy_text` have filled the output.
+
     pub fn flush_clipboard_copy(&self, ctx: &egui::Context) {
         let Some(ref write) = self.clipboard_writer else {
             return;
@@ -5259,12 +5429,20 @@ impl QuickGitApp {
                     .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cred_username_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Username")
-                        .margin(egui::vec2(12.0, 10.0)),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cred_username_input)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Username")
+                            .margin(egui::vec2(12.0, 10.0)),
+                    );
+                    Self::paste_button(
+                        ui,
+                        &self.clipboard,
+                        &mut self.cred_username_input,
+                        &mut self.status_msg,
+                    );
+                });
                 ui.add_space(8.0);
                 // The button shares the field's row: anything placed below it is
                 // hidden behind the keyboard while the field has focus.
@@ -5405,19 +5583,35 @@ impl QuickGitApp {
         ui.add_space(12.0);
 
         ui.label("Username");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_username_input)
-                .desired_width(320.0_f32)
-                .hint_text("your-github-username"),
-        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_username_input)
+                    .desired_width(320.0_f32)
+                    .hint_text("your-github-username"),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_username_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(6.0);
         ui.label("Personal Access Token");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cred_token_input)
-                .password(true)
-                .desired_width(400.0_f32)
-                .hint_text("ghp_… or github_pat_…"),
-        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_token_input)
+                    .password(true)
+                    .desired_width(400.0_f32)
+                    .hint_text("ghp_… or github_pat_…"),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_token_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(10.0);
 
         if self.prefs.is_github_logged_in() {
@@ -5571,6 +5765,7 @@ impl QuickGitApp {
     fn try_gitlab_login(&mut self) {
         let host = self.cred_gitlab_host_input.trim().to_string();
         let token = self.cred_gitlab_token_input.trim().to_string();
+        let username_in = self.cred_gitlab_username_input.trim().to_string();
         if token.is_empty() {
             self.error_msg = "Enter a GitLab personal access token.".into();
             return;
@@ -5584,12 +5779,19 @@ impl QuickGitApp {
                     host
                 });
                 self.prefs.gitlab_token = Some(token);
-                self.prefs.gitlab_username = Some(user.username.clone());
+                let login = if !user.username.is_empty() {
+                    user.username.clone()
+                } else if !username_in.is_empty() {
+                    username_in
+                } else {
+                    user.username.clone()
+                };
+                self.prefs.gitlab_username = Some(login.clone());
                 let _ = self.prefs.save();
-                self.cred_gitlab_username_input = user.username.clone();
+                self.cred_gitlab_username_input = login.clone();
                 self.cred_gitlab_token_input.clear();
-                self.profile_gl_user = Some(user.clone());
-                self.status_msg = format!("GitLab signed in as @{}", user.username);
+                self.profile_gl_user = Some(user);
+                self.status_msg = format!("GitLab signed in as @{login}");
                 self.error_msg.clear();
                 self.browse_loaded = false;
             }
@@ -5627,16 +5829,6 @@ impl QuickGitApp {
 
     fn ui_provider_account_forms(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
-        let field = |ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool| {
-            let mut edit = egui::TextEdit::singleline(value)
-                .desired_width(f32::INFINITY)
-                .hint_text(hint)
-                .margin(egui::vec2(12.0, 10.0));
-            if password {
-                edit = edit.password(true);
-            }
-            ui.add(edit);
-        };
 
         // —— GitLab ——
         ui.add_space(18.0);
@@ -5650,7 +5842,7 @@ impl QuickGitApp {
         );
         ui.label(
             egui::RichText::new(
-                "Personal access token with api scope. Host defaults to https://gitlab.com; set your self-hosted origin otherwise.",
+                "Username, personal access token (api scope), and host. Host defaults to https://gitlab.com for gitlab.com; set your self-hosted origin otherwise.",
             )
             .size(12.0)
             .color(pal.muted),
@@ -5689,20 +5881,57 @@ impl QuickGitApp {
             ui.add_space(6.0);
         }
         ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
-        field(
-            ui,
-            &mut self.cred_gitlab_host_input,
-            "https://gitlab.com",
-            false,
-        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gitlab_host_input)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://gitlab.com")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gitlab_host_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("Personal access token").size(12.0).color(pal.muted));
-        field(
-            ui,
-            &mut self.cred_gitlab_token_input,
-            "glpat-…",
-            true,
+        ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gitlab_username_input)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("GitLab username")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gitlab_username_input,
+                &mut self.status_msg,
+            );
+        });
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Personal access token")
+                .size(12.0)
+                .color(pal.muted),
         );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gitlab_token_input)
+                    .desired_width(f32::INFINITY)
+                    .password(true)
+                    .hint_text("glpat-…")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gitlab_token_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add GitLab account").clicked() {
             self.try_gitlab_login();
@@ -5750,24 +5979,60 @@ impl QuickGitApp {
             ui.add_space(6.0);
         }
         ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
-        field(
-            ui,
-            &mut self.cred_gerrit_host_input,
-            "https://gerrit.example.com",
-            false,
-        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gerrit_host_input)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://gerrit.example.com")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gerrit_host_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
-        field(ui, &mut self.cred_gerrit_username_input, "username", false);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gerrit_username_input)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Username")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gerrit_username_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(6.0);
         ui.label(egui::RichText::new("HTTP password").size(12.0).color(pal.muted));
-        field(ui, &mut self.cred_gerrit_password_input, "HTTP password", true);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cred_gerrit_password_input)
+                    .desired_width(f32::INFINITY)
+                    .password(true)
+                    .hint_text("HTTP password")
+                    .margin(egui::vec2(12.0, 10.0)),
+            );
+            Self::paste_button(
+                ui,
+                &self.clipboard,
+                &mut self.cred_gerrit_password_input,
+                &mut self.status_msg,
+            );
+        });
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add Gerrit account").clicked() {
             self.try_gerrit_login();
         }
         ui.add_space(8.0);
     }
+
 
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
         if self.prefs.chromebook_mode {

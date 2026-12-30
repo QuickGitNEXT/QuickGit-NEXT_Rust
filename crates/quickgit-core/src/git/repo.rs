@@ -372,14 +372,33 @@ impl OpenRepo {
     pub fn stage_paths(&self, paths: &[&str]) -> Result<(), RepoError> {
         let repo = self.repo()?;
         let mut index = repo.index()?;
+        // Paths from status are relative to the workdir. On Android (and any
+        // host where process CWD is not the repo root), Path::exists() on a
+        // relative path is wrong and would stage a deletion instead of an add.
+        let workdir = self.path.as_path();
         for p in paths {
-            // Untracked / modified: add_path; deleted paths need remove
-            let path = Path::new(p);
-            if path.exists() {
-                index.add_path(path)?;
+            let rel = Path::new(p);
+            let abs = if rel.is_absolute() {
+                rel.to_path_buf()
             } else {
-                // stage deletion
-                let _ = index.remove_path(path);
+                workdir.join(rel)
+            };
+            if abs.exists() {
+                // git2 add_path expects a path relative to the workdir
+                let for_index = if rel.is_absolute() {
+                    abs.strip_prefix(workdir).unwrap_or(rel)
+                } else {
+                    rel
+                };
+                index.add_path(for_index)?;
+            } else {
+                // stage deletion (path relative to workdir)
+                let for_index = if rel.is_absolute() {
+                    abs.strip_prefix(workdir).unwrap_or(rel)
+                } else {
+                    rel
+                };
+                let _ = index.remove_path(for_index);
             }
         }
         index.write()?;
