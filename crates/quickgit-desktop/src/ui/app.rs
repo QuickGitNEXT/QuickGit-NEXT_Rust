@@ -3058,18 +3058,23 @@ impl QuickGitApp {
                             egui::Layout::top_down(egui::Align::Min).with_cross_justify(true),
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&picker.title)
-                                            .size(17.0)
-                                            .strong()
-                                            .color(pal.text),
-                                    );
+                                    // Right to left: reserve Cancel first. A title laid out
+                                    // first never wraps and runs underneath the button.
                                     ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        egui::Layout::right_to_left(egui::Align::Min),
                                         |ui| {
                                             if Self::outline_button(ui, "Cancel").clicked() {
                                                 close = true;
                                             }
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&picker.title)
+                                                        .size(17.0)
+                                                        .strong()
+                                                        .color(pal.text),
+                                                )
+                                                .wrap(),
+                                            );
                                         },
                                     );
                                 });
@@ -3135,23 +3140,7 @@ impl QuickGitApp {
                                 }
 
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add_enabled(
-                                            picker.cwd.parent().is_some(),
-                                            egui::Button::new("Up"),
-                                        )
-                                        .clicked()
-                                    {
-                                        go_up = true;
-                                    }
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(picker.cwd.display().to_string())
-                                                .size(12.0)
-                                                .color(pal.muted),
-                                        )
-                                        .truncate(),
-                                    );
+                                    // Buttons first, so only the path is shortened.
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -3163,6 +3152,30 @@ impl QuickGitApp {
                                             if ui.button("Refresh").clicked() {
                                                 refresh = true;
                                             }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            picker.cwd.parent().is_some(),
+                                                            egui::Button::new("Up"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        go_up = true;
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(
+                                                                picker.cwd.display().to_string(),
+                                                            )
+                                                            .size(12.0)
+                                                            .color(pal.muted),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
                                         },
                                     );
                                 });
@@ -3195,7 +3208,16 @@ impl QuickGitApp {
                                     DevicePickerKind::ImportFile
                                         | DevicePickerKind::ImportFolder
                                 );
-                                let list_h = (safe.height() - 260.0).max(140.0);
+                                // Give the list whatever the footer does not need. The footer's
+                                // height depends on picker kind, font scale and button size, so
+                                // use last frame's measurement rather than a constant.
+                                let footer_id = ui.id().with("picker_footer_h");
+                                let footer_h = ui
+                                    .data(|d| d.get_temp::<f32>(footer_id))
+                                    .unwrap_or(180.0);
+                                // 10.0 is the frame's bottom margin.
+                                let list_h = (safe.bottom() - 10.0 - ui.cursor().top() - footer_h)
+                                    .max(80.0);
 
                                 egui::ScrollArea::vertical()
                                     .max_height(list_h)
@@ -3204,34 +3226,58 @@ impl QuickGitApp {
                                         for ent in &picker.entries {
                                             let is_sel = picker.selected.contains(&ent.path);
                                             ui.horizontal(|ui| {
-                                                if allow_multi {
-                                                    let mut checked = is_sel;
-                                                    if ui.checkbox(&mut checked, "").changed() {
-                                                        toggle = Some(ent.path.clone());
-                                                    }
-                                                }
-                                                let kind =
-                                                    if ent.is_dir { "[dir]" } else { "[file]" };
-                                                let label = format!("{kind}  {}", ent.name);
-                                                let resp = ui.selectable_label(is_sel, label);
-                                                if resp.clicked() {
-                                                    toggle = Some(ent.path.clone());
-                                                    if ent.is_dir && resp.double_clicked() {
-                                                        enter = Some(ent.path.clone());
-                                                    }
-                                                }
-                                                if ent.is_dir {
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            if ui.small_button("Open").clicked() {
-                                                                enter = Some(ent.path.clone());
-                                                            }
-                                                        },
-                                                    );
-                                                }
+                                                // Open is placed first so a long name can
+                                                // never push it off the screen.
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ent.is_dir
+                                                            && ui.button("Open").clicked()
+                                                        {
+                                                            enter = Some(ent.path.clone());
+                                                        }
+                                                        ui.with_layout(
+                                                            egui::Layout::left_to_right(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if allow_multi {
+                                                                    let mut checked = is_sel;
+                                                                    if ui
+                                                                        .checkbox(&mut checked, "")
+                                                                        .changed()
+                                                                    {
+                                                                        toggle =
+                                                                            Some(ent.path.clone());
+                                                                    }
+                                                                }
+                                                                ui.style_mut().wrap_mode = Some(
+                                                                    egui::TextWrapMode::Truncate,
+                                                                );
+                                                                let kind = if ent.is_dir {
+                                                                    "[dir]"
+                                                                } else {
+                                                                    "[file]"
+                                                                };
+                                                                let resp = ui.selectable_label(
+                                                                    is_sel,
+                                                                    format!("{kind}  {}", ent.name),
+                                                                );
+                                                                if resp.clicked() {
+                                                                    toggle = Some(ent.path.clone());
+                                                                    if ent.is_dir
+                                                                        && resp.double_clicked()
+                                                                    {
+                                                                        enter =
+                                                                            Some(ent.path.clone());
+                                                                    }
+                                                                }
+                                                            },
+                                                        );
+                                                    },
+                                                );
                                             });
                                         }
                                         if picker.entries.is_empty() && picker.error.is_empty() {
@@ -3243,6 +3289,7 @@ impl QuickGitApp {
                                         }
                                     });
 
+                                let footer_top = ui.cursor().top();
                                 ui.separator();
                                 let n = picker.selected.len();
                                 let n_files =
@@ -3282,10 +3329,6 @@ impl QuickGitApp {
                                             use_cwd = true;
                                             confirm = true;
                                         }
-                                        ui.add_space(6.0);
-                                    }
-                                    if Self::outline_button(ui, "Cancel").clicked() {
-                                        close = true;
                                     }
                                 } else {
                                     ui.horizontal(|ui| {
@@ -3311,6 +3354,12 @@ impl QuickGitApp {
                                             confirm = true;
                                         }
                                     });
+                                }
+
+                                let used = ui.min_rect().bottom() - footer_top;
+                                if (used - footer_h).abs() > 0.5 {
+                                    ui.data_mut(|d| d.insert_temp(footer_id, used));
+                                    ui.ctx().request_repaint();
                                 }
                             },
                         );
