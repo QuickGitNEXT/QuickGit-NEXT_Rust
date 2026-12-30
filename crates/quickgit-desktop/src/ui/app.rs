@@ -4579,34 +4579,34 @@ impl eframe::App for QuickGitApp {
                     )),
             )
             .show(ctx, |ui| {
-                // Top bar: when watching a live workflow, back + name on the left
-                // and History on the right (same row). Otherwise Git + History chips.
+                // Top bar only while watching a live workflow / job log (back + title).
+                // History lives on the Changes/status action row, not every screen.
                 if self.prefs.chromebook_mode
                     && self.repo.is_some()
                     && Self::is_repo_panel(self.panel)
                 {
                     let watching = self.panel == Panel::Actions && self.watched_run_id.is_some();
                     let viewing_job_log = self.panel == Panel::Actions && self.job_log_id.is_some();
-                    ui.horizontal(|ui| {
-                        if viewing_job_log || watching {
-                            let pal = crate::ui::theme::current();
-                            let title = if viewing_job_log {
-                                if self.job_log_name.is_empty() {
-                                    "Job log".into()
-                                } else {
-                                    self.job_log_name.clone()
-                                }
+                    if viewing_job_log || watching {
+                        let pal = crate::ui::theme::current();
+                        let title = if viewing_job_log {
+                            if self.job_log_name.is_empty() {
+                                "Job log".into()
                             } else {
-                                self.watched_run
-                                    .as_ref()
-                                    .and_then(|r| {
-                                        r.name
-                                            .as_deref()
-                                            .or(r.display_title.as_deref())
-                                            .map(|s| s.to_string())
-                                    })
-                                    .unwrap_or_else(|| "Workflow run".into())
-                            };
+                                self.job_log_name.clone()
+                            }
+                        } else {
+                            self.watched_run
+                                .as_ref()
+                                .and_then(|r| {
+                                    r.name
+                                        .as_deref()
+                                        .or(r.display_title.as_deref())
+                                        .map(|s| s.to_string())
+                                })
+                                .unwrap_or_else(|| "Workflow run".into())
+                        };
+                        ui.horizontal(|ui| {
                             if crate::ui::chrome_icons::chrome_icon_button(
                                 ui,
                                 crate::ui::chrome_icons::ChromeIcon::Back,
@@ -4636,21 +4636,9 @@ impl eframe::App for QuickGitApp {
                                 )
                                 .truncate(),
                             );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if Self::phone_outline_action(
-                                ui,
-                                self.phone,
-                                crate::ui::chrome_icons::ChromeIcon::History,
-                                "History",
-                            )
-                            .clicked()
-                            {
-                                self.panel = Panel::History;
-                            }
                         });
-                    });
-                    ui.add_space(8.0);
+                        ui.add_space(8.0);
+                    }
                 }
 
                 // Page-level scroll so panels that exceed the window remain usable.
@@ -7696,7 +7684,7 @@ impl QuickGitApp {
                         Ok("Push OK".into())
                     });
                 }
-                // Git Actions menu (force push variants, pull, status, LFS).
+                // Advanced git menu (force push / LFS).
                 if Self::phone_outline_action(
                     ui,
                     self.phone,
@@ -7708,6 +7696,19 @@ impl QuickGitApp {
                     self.git_actions_step = Some("root".into());
                     self.modal_suppress_outside = true;
                 }
+                // History on the right of the Changes action row (Android only here).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if Self::phone_outline_action(
+                        ui,
+                        self.phone,
+                        crate::ui::chrome_icons::ChromeIcon::History,
+                        "History",
+                    )
+                    .clicked()
+                    {
+                        self.panel = Panel::History;
+                    }
+                });
             });
         });
     }
