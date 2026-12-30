@@ -3056,10 +3056,7 @@ impl QuickGitApp {
         Self::device_picker_load_entries(picker, &extras);
     }
 
-    fn device_picker_load_entries(
-        picker: &mut DevicePicker,
-        extras: &[(PathBuf, String, bool)],
-    ) {
+    fn device_picker_load_entries(picker: &mut DevicePicker, extras: &[(PathBuf, String, bool)]) {
         picker.entries.clear();
         picker.error.clear();
         let rd = match fs::read_dir(&picker.cwd) {
@@ -3303,17 +3300,45 @@ impl QuickGitApp {
                                     );
                                 }
 
-                                if !self.has_all_files_access() {
+                                // Always show permission controls on Android-style
+                                // pickers so the user can open Settings even if the
+                                // grant check is wrong or the banner was easy to miss.
+                                let storage_checker_present =
+                                    self.storage_access_checker.is_some();
+                                if storage_checker_present
+                                    || matches!(
+                                        picker.kind,
+                                        DevicePickerKind::ImportFile
+                                            | DevicePickerKind::ImportFolder
+                                    )
+                                {
+                                    let granted = self.has_all_files_access();
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "On phones and tablets, Android hides files under shared storage from apps. Grant All files access to see and import files (not only folders).",
-                                        )
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                    );
-                                    ui.add_space(4.0);
-                                    if Self::primary_button(ui, "All files access").clicked() {
+                                    if granted {
+                                        ui.label(
+                                            egui::RichText::new("All files access: granted")
+                                                .size(12.0)
+                                                .color(pal.muted),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Android hides shared-storage files without All files access. Tap the button, enable access for QuickGitNext, then Refresh.",
+                                            )
+                                            .size(12.0)
+                                            .color(pal.muted),
+                                        );
+                                        ui.add_space(4.0);
+                                        if Self::primary_button(ui, "All files access").clicked()
+                                        {
+                                            request_perm = true;
+                                        }
+                                    }
+                                    // Still offer the button when granted so the user
+                                    // can reopen Settings if access was revoked.
+                                    if granted
+                                        && Self::outline_button(ui, "All files access…").clicked()
+                                    {
                                         request_perm = true;
                                     }
                                     ui.add_space(4.0);
@@ -10156,9 +10181,12 @@ impl QuickGitApp {
         let event = run.event.clone().unwrap_or_else(|| "—".into());
         let finished = status == "completed";
 
-        // On Chromebook/phone the back arrow + workflow name live on the top bar
-        // next to History; only repeat them here on desktop / non-chrome layouts.
-        if !(self.prefs.chromebook_mode && self.phone) {
+        // Top bar already shows back + name while watching in chromebook mode
+        // (phone and desktop). Only draw that header when the top bar is not used.
+        let title_in_top_bar = self.prefs.chromebook_mode
+            && self.repo.is_some()
+            && Self::is_repo_panel(self.panel);
+        if !title_in_top_bar {
             ui.horizontal(|ui| {
                 if crate::ui::chrome_icons::chrome_icon_button(
                     ui,

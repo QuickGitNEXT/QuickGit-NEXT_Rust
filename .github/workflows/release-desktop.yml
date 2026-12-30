@@ -22,7 +22,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   APP_NAME: quickgitnext
-  APP_DISPLAY: QuickGit-NEXT
+  APP_DISPLAY: QuickGitNext
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -419,11 +419,11 @@ jobs:
             Set-Content -Path "installer\LICENSE.txt" -Value "MIT License"
           }
 
-          # Optional app icon for installer + Start Menu / Uninstall entry.
+          # App icon for installer + Start Menu / Desktop shortcuts + Uninstall entry.
           $IconPath = $null
           foreach ($cand in @(
-            "crates\quickgit-desktop\assets\icon-rust.ico",
             "crates\quickgit-desktop\assets\icon.ico",
+            "crates\quickgit-desktop\assets\icon-rust.ico",
             "assets\icon.ico"
           )) {
             if (Test-Path $cand) {
@@ -432,9 +432,11 @@ jobs:
               break
             }
           }
-          # If only PNG is available, still ship it next to the exe for the shell.
           if (-not $IconPath -and (Test-Path "crates\quickgit-desktop\assets\icon-rust.png")) {
             Copy-Item -Force "crates\quickgit-desktop\assets\icon-rust.png" "installer\app.png"
+          }
+          if (-not $IconPath) {
+            Write-Host "WARNING: no icon.ico found — Start Menu shortcuts will use the default Windows icon"
           }
 
           $parts = @($Ver.Split('.'))
@@ -499,10 +501,10 @@ jobs:
           $iconPngEntry
 
           [Icons]
-          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Comment: "{#MyAppName}"
+          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppName}"
           Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-          Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: startmenu
-          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+          Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: startmenu
+          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
           [Run]
           Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

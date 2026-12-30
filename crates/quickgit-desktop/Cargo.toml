@@ -32,6 +32,10 @@ tempfile = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = { workspace = true }
 
+# Embed app icon into the Windows .exe (taskbar / explorer / Alt-Tab).
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
 [package.metadata.deb]
 name = "quickgitnext"
 maintainer = "QuickGitNEXT <noreply@users.noreply.github.com>"

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=QuickGit-NEXT
+Name=QuickGitNext
 Comment=egui-based Git client for desktop
 Exec=quickgitnext
 Icon=quickgitnext
