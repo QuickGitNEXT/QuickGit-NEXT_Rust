@@ -2241,7 +2241,11 @@ impl QuickGitApp {
     /// Filled primary button matching Kotlin Chromebook chrome (light accent pill).
     fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
-        let min_w = if ui.available_width() < 420.0 {
+        // Fill the width only when the button has a line to itself. In a row,
+        // stretching it pushes every sibling off a phone screen, and the
+        // overflow then widens all the widgets drawn below it.
+        let fill_line = !ui.layout().is_horizontal() && ui.available_width() < 420.0;
+        let min_w = if fill_line {
             ui.available_width().max(0.0)
         } else {
             0.0
@@ -2342,7 +2346,11 @@ impl QuickGitApp {
                 pal.border.gamma_multiply(0.5_f32),
             ))
             .inner_margin(egui::Margin::same(16.0_f32))
-            .show(ui, content);
+            .show(ui, |ui| {
+                // Otherwise each card shrinks to its longest line.
+                ui.set_width(ui.available_width());
+                content(ui);
+            });
     }
 
     /// Centered dialog card for workspace panels in Chromebook mode.
@@ -3409,6 +3417,25 @@ impl QuickGitApp {
         }
     }
 
+    /// A text field with its Paste button on the same row.
+    fn paste_field(
+        ui: &mut egui::Ui,
+        clipboard: &Option<ClipboardReader>,
+        target: &mut String,
+        status: &mut String,
+        configure: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+    ) {
+        ui.horizontal(|ui| {
+            // Right to left: an infinite-width field added first would take the
+            // whole row and leave the button off-screen.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::paste_button(ui, clipboard, target, status);
+                let edit = egui::TextEdit::singleline(target).desired_width(f32::INFINITY);
+                ui.add(configure(edit));
+            });
+        });
+    }
+
     fn track_navigation(&mut self) {
         if self.panel == self.nav_current {
             return;
@@ -3760,20 +3787,24 @@ impl eframe::App for QuickGitApp {
                     });
                 }
                 if !self.status_msg.is_empty() {
-                    ui.horizontal(|ui| {
-                        // The Chromebook panel has no padding of its own.
-                        if chromebook {
-                            ui.add_space(10.0);
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(one_line(&self.status_msg))
-                                    .size(12.0_f32)
-                                    .color(accent),
-                            )
-                            .truncate(),
-                        );
-                    });
+                    // A frame rather than a row: a row is at least one touch
+                    // target (40pt) tall, which left a large blank band.
+                    egui::Frame::none()
+                        .inner_margin(if chromebook {
+                            egui::Margin::symmetric(10.0, 6.0)
+                        } else {
+                            egui::Margin::ZERO
+                        })
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(one_line(&self.status_msg))
+                                        .size(12.0_f32)
+                                        .color(accent),
+                                )
+                                .truncate(),
+                            );
+                        });
                 }
                 if !self.error_msg.is_empty() {
                     // On phone, wrap the full message so the red clone/path error is readable.
@@ -4578,7 +4609,7 @@ impl QuickGitApp {
             return;
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if Self::primary_button(ui, "+ New repository").clicked() {
                 self.show_new_repo = true;
                 if self.new_repo_branch.is_empty() {
@@ -4707,10 +4738,15 @@ impl QuickGitApp {
             (1, 1) => "Project name or keywords",
             _ => "Username or name",
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search_query)
-                    .desired_width(ui.available_width() - 160.0)
+                    .desired_width(if ui.available_width() < 420.0 {
+                        // Phone: the field gets a full line, the buttons wrap under it.
+                        f32::INFINITY
+                    } else {
+                        ui.available_width() - 160.0
+                    })
                     .hint_text(hint)
                     .margin(egui::vec2(12.0, 10.0)),
             );
@@ -5174,20 +5210,13 @@ impl QuickGitApp {
                     .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.cred_username_input)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Username")
-                            .margin(egui::vec2(12.0, 10.0)),
-                    );
-                    Self::paste_button(
-                        ui,
-                        &self.clipboard,
-                        &mut self.cred_username_input,
-                        &mut self.status_msg,
-                    );
-                });
+                Self::paste_field(
+                    ui,
+                    &self.clipboard,
+                    &mut self.cred_username_input,
+                    &mut self.status_msg,
+                    |edit| edit.hint_text("Username").margin(egui::vec2(12.0, 10.0)),
+                );
                 ui.add_space(8.0);
                 // The button shares the field's row: anything placed below it is
                 // hidden behind the keyboard while the field has focus.
@@ -5327,35 +5356,22 @@ impl QuickGitApp {
         ui.add_space(12.0);
 
         ui.label("Username");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_username_input)
-                    .desired_width(320.0_f32)
-                    .hint_text("your-github-username"),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_username_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_username_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("your-github-username"),
+        );
         ui.add_space(6.0);
         ui.label("Personal Access Token");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_token_input)
-                    .password(true)
-                    .desired_width(400.0_f32)
-                    .hint_text("ghp_… or github_pat_…"),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_token_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_token_input,
+            &mut self.status_msg,
+            |edit| edit.password(true).hint_text("ghp_… or github_pat_…"),
+        );
         ui.add_space(10.0);
 
         if self.prefs.is_github_logged_in() {
@@ -5595,7 +5611,7 @@ impl QuickGitApp {
                 .gitlab_username
                 .clone()
                 .unwrap_or_else(|| "(token)".into());
-            ui.horizontal(|ui| {
+            ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(format!(
                         "GitLab · active  @{u}  ·  {}",
@@ -5604,7 +5620,7 @@ impl QuickGitApp {
                     .size(13.0)
                     .color(pal.text),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.horizontal(|ui| {
                     if ui.button("Remove").clicked() {
                         self.prefs.clear_gitlab();
                         self.profile_gl_user = None;
@@ -5622,57 +5638,35 @@ impl QuickGitApp {
             ui.add_space(6.0);
         }
         ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gitlab_host_input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("https://gitlab.com")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gitlab_host_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_host_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("https://gitlab.com").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gitlab_username_input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("GitLab username")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gitlab_username_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_username_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("GitLab username").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new("Personal access token")
                 .size(12.0)
                 .color(pal.muted),
         );
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gitlab_token_input)
-                    .desired_width(f32::INFINITY)
-                    .password(true)
-                    .hint_text("glpat-…")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gitlab_token_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gitlab_token_input,
+            &mut self.status_msg,
+            |edit| edit.password(true).hint_text("glpat-…").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add GitLab account").clicked() {
             self.try_gitlab_login();
@@ -5703,13 +5697,13 @@ impl QuickGitApp {
                 .clone()
                 .unwrap_or_else(|| "(user)".into());
             let h = self.prefs.gerrit_host.clone().unwrap_or_default();
-            ui.horizontal(|ui| {
+            ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(format!("Gerrit · active  {u}  ·  {h}"))
                         .size(13.0)
                         .color(pal.text),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.horizontal(|ui| {
                     if ui.button("Remove").clicked() {
                         self.prefs.clear_gerrit();
                         self.browse_gerrit_projects.clear();
@@ -5720,57 +5714,35 @@ impl QuickGitApp {
             ui.add_space(6.0);
         }
         ui.label(egui::RichText::new("Host").size(12.0).color(pal.muted));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gerrit_host_input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("https://gerrit.example.com")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gerrit_host_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_host_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("https://gerrit.example.com").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gerrit_username_input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Username")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gerrit_username_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_username_input,
+            &mut self.status_msg,
+            |edit| edit.hint_text("Username").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new("HTTP password")
                 .size(12.0)
                 .color(pal.muted),
         );
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cred_gerrit_password_input)
-                    .desired_width(f32::INFINITY)
-                    .password(true)
-                    .hint_text("HTTP password")
-                    .margin(egui::vec2(12.0, 10.0)),
-            );
-            Self::paste_button(
-                ui,
-                &self.clipboard,
-                &mut self.cred_gerrit_password_input,
-                &mut self.status_msg,
-            );
-        });
+        Self::paste_field(
+            ui,
+            &self.clipboard,
+            &mut self.cred_gerrit_password_input,
+            &mut self.status_msg,
+            |edit| edit.password(true).hint_text("HTTP password").margin(egui::vec2(12.0, 10.0)),
+        );
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add Gerrit account").clicked() {
             self.try_gerrit_login();
@@ -5963,7 +5935,7 @@ impl QuickGitApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for r in repos {
                         ui.group(|ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong(&r.full_name);
                                 if r.private {
                                     ui.colored_label(
@@ -6237,7 +6209,7 @@ impl QuickGitApp {
             };
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
-                .width(ui.available_width().clamp(160.0, 280.0))
+                .width((ui.available_width() - 64.0).clamp(160.0, 280.0))
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
@@ -6769,32 +6741,28 @@ impl QuickGitApp {
                     self.refresh_stash();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.co_authors_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Co-authors: Name <email>"),
-                );
-                Self::paste_button(
-                    ui,
-                    &self.clipboard,
-                    &mut self.co_authors_input,
-                    &mut self.status_msg,
-                );
-            });
+            Self::paste_field(
+                ui,
+                &self.clipboard,
+                &mut self.co_authors_input,
+                &mut self.status_msg,
+                |edit| edit.hint_text("Co-authors: Name <email>"),
+            );
             ui.label("Co-authors");
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.commit_message)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
-                Self::paste_button(
-                    ui,
-                    &self.clipboard,
-                    &mut self.commit_message,
-                    &mut self.status_msg,
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    Self::paste_button(
+                        ui,
+                        &self.clipboard,
+                        &mut self.commit_message,
+                        &mut self.status_msg,
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.commit_message)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(2),
+                    );
+                });
             });
             ui.label("Commit message");
             ui.horizontal(|ui| {
@@ -7051,18 +7019,20 @@ impl QuickGitApp {
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Message").size(12.0).color(pal.muted));
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.commit_message)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Message"),
-                );
-                Self::paste_button(
-                    ui,
-                    &self.clipboard,
-                    &mut self.commit_message,
-                    &mut self.status_msg,
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    Self::paste_button(
+                        ui,
+                        &self.clipboard,
+                        &mut self.commit_message,
+                        &mut self.status_msg,
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.commit_message)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .hint_text("Message"),
+                    );
+                });
             });
             ui.add_space(8.0);
             ui.label(
@@ -7070,19 +7040,13 @@ impl QuickGitApp {
                     .size(12.0)
                     .color(pal.muted),
             );
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.co_authors_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Name <email>, …"),
-                );
-                Self::paste_button(
-                    ui,
-                    &self.clipboard,
-                    &mut self.co_authors_input,
-                    &mut self.status_msg,
-                );
-            });
+            Self::paste_field(
+                ui,
+                &self.clipboard,
+                &mut self.co_authors_input,
+                &mut self.status_msg,
+                |edit| edit.hint_text("Name <email>, …"),
+            );
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -8412,7 +8376,7 @@ impl QuickGitApp {
                         .color(pal.muted),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if Self::primary_button(ui, "Check for updates").clicked() {
                         let _ = open::that(
                             "https://github.com/QuickGitNEXT/QuickGit-NEXT_Rust/releases",
@@ -8693,7 +8657,7 @@ impl QuickGitApp {
                     ui.label(egui::RichText::new(bio).size(12.5).color(pal.muted));
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{} public repos", u.public_repos.unwrap_or(0)));
                     ui.label(format!("{} followers", u.followers.unwrap_or(0)));
                     ui.label(format!("{} following", u.following.unwrap_or(0)));
@@ -8716,25 +8680,24 @@ impl QuickGitApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for r in self.profile_repos.clone() {
                     Self::chrome_card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&r.name).strong());
-                                if let Some(d) = &r.description {
-                                    ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
-                                }
-                                let lang = r.language.as_deref().unwrap_or("");
-                                ui.label(
-                                    egui::RichText::new(format!("{} · {}", lang, r.full_name))
-                                        .size(11.5)
-                                        .color(pal.muted),
-                                );
-                            });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&r.name).strong());
                             if r.private {
                                 ui.colored_label(pal.danger, "private");
                             } else if r.fork {
                                 ui.label(egui::RichText::new("fork").size(11.5).color(pal.muted));
                             }
                         });
+                        // Outside any row, so that long text wraps at the card edge.
+                        if let Some(d) = &r.description {
+                            ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
+                        }
+                        let lang = r.language.as_deref().unwrap_or("");
+                        ui.label(
+                            egui::RichText::new(format!("{} · {}", lang, r.full_name))
+                                .size(11.5)
+                                .color(pal.muted),
+                        );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if Self::primary_button(ui, "Clone").clicked() {
