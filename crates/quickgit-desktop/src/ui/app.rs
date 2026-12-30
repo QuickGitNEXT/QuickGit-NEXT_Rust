@@ -284,6 +284,9 @@ pub struct QuickGitApp {
     search_mode: usize,
     /// Chromebook Git Actions sheet: closed | root | pull | push | lfs.
     git_actions_step: Option<String>,
+    /// Ignore outside-clicks for one interaction after a modal opens (avoids
+    /// the opening tap also dismissing the sheet on the same frame).
+    modal_suppress_outside: bool,
     /// Selected release id for detail view (Chromebook).
     release_detail_id: Option<u64>,
     clone_url: String,
@@ -493,6 +496,7 @@ impl Default for QuickGitApp {
             search_query: String::new(),
             search_mode: 0,
             git_actions_step: None,
+            modal_suppress_outside: false,
             release_detail_id: None,
             clone_url: String::new(),
             clone_dest: String::new(),
@@ -2564,7 +2568,12 @@ impl QuickGitApp {
     /// Full-screen dim behind a modal card. Blocks interaction with widgets
     /// underneath (Middle layer) without competing with the Foreground card.
     /// Returns true when the user clicked outside the given card rect or pressed Escape.
-    fn modal_dim_wants_close(ctx: &egui::Context, id: &str, card_rect: egui::Rect) -> bool {
+    fn modal_dim_wants_close(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        card_rect: egui::Rect,
+    ) -> bool {
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new(id))
             .order(egui::Order::Middle)
@@ -2578,6 +2587,24 @@ impl QuickGitApp {
             });
 
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        // The tap that opened the modal is still in the pointer stream this frame.
+        // Suppress outside-close until the pointer is fully up again.
+        if self.modal_suppress_outside {
+            let still_down = ctx.input(|i| i.pointer.any_down() || i.pointer.any_click());
+            if !still_down {
+                self.modal_suppress_outside = false;
+            }
+            if escape {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.modal_suppress_outside = false;
+                return true;
+            }
+            return false;
+        }
         let outside = ctx.input(|i| {
             i.pointer.any_click()
                 && i.pointer
@@ -2603,6 +2630,7 @@ impl QuickGitApp {
         self.show_run_workflow = false;
         self.show_add_remote = false;
         self.show_new_repo = false;
+        self.modal_suppress_outside = false;
     }
 
     fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str, dark: bool) -> egui::Response {
@@ -4243,6 +4271,7 @@ impl eframe::App for QuickGitApp {
                                 .clicked()
                             {
                                 self.git_actions_step = Some("root".into());
+                                self.modal_suppress_outside = true;
                             }
                         });
                     });
@@ -4278,7 +4307,7 @@ impl eframe::App for QuickGitApp {
                     });
 
                 // Git Actions modal (Pull / Push / Status / LFS) — Kotlin parity.
-                if self.prefs.chromebook_mode && self.git_actions_step.is_some() {
+                if (self.prefs.chromebook_mode || self.phone) && self.git_actions_step.is_some() {
                     self.ui_git_actions_sheet(ui);
                 }
             });
@@ -4569,7 +4598,7 @@ impl QuickGitApp {
             return;
         };
         let token = self.token_opt().map(|s| s.to_string());
-        if Self::modal_dim_wants_close(ui.ctx(), "git_actions_dim", modal_resp.response.rect) {
+        if self.modal_dim_wants_close(ui.ctx(), "git_actions_dim", modal_resp.response.rect) {
             pending = Pending::Close;
         }
 
@@ -4754,6 +4783,7 @@ impl QuickGitApp {
         ui.horizontal_wrapped(|ui| {
             if Self::primary_button(ui, "+ New repository").clicked() {
                 self.show_new_repo = true;
+                self.modal_suppress_outside = true;
                 if self.new_repo_branch.is_empty() {
                     self.new_repo_branch = "main".into();
                 }
@@ -7343,8 +7373,7 @@ impl QuickGitApp {
                 }
             }
         }
-        if close
-            || Self::modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
+        if close || self.modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
         {
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -7446,6 +7475,7 @@ impl QuickGitApp {
                 .clicked()
                 {
                     self.show_add_remote = true;
+                    self.modal_suppress_outside = true;
                     if self.new_remote_name.is_empty() {
                         self.new_remote_name = "origin".into();
                     }
@@ -9672,6 +9702,7 @@ impl QuickGitApp {
                 }
                 self.load_workflow_inputs_for_selected();
                 self.show_run_workflow = true;
+                self.modal_suppress_outside = true;
             }
             if crate::ui::chrome_icons::chrome_icon_button(
                 ui,
@@ -10420,7 +10451,7 @@ impl QuickGitApp {
                 self.error_msg = "Select a workflow and ensure GitHub remote/token are set.".into();
             }
         }
-        if close || Self::modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect) {
+        if close || self.modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect) {
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
