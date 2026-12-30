@@ -2072,7 +2072,6 @@ impl QuickGitApp {
         }
     }
 
-
     fn fm_import_file(&mut self) {
         let Some(dest_dir) = self.fm_abs() else {
             return;
