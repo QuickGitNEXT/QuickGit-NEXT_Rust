@@ -2223,7 +2223,7 @@ impl QuickGitApp {
             let _ = dest_dir;
             self.open_device_picker(
                 DevicePickerKind::ImportFile,
-                "Import file(s) into repository",
+                "Upload into repository (same names overwrite)",
             );
         }
     }
@@ -2251,7 +2251,7 @@ impl QuickGitApp {
             let _ = dest_dir;
             self.open_device_picker(
                 DevicePickerKind::ImportFolder,
-                "Import folder(s) into repository",
+                "Upload folder(s) (same names overwrite)",
             );
         }
     }
@@ -3075,44 +3075,60 @@ impl QuickGitApp {
                 }
             }
             DevicePickerKind::ImportFile => {
-                let Some(src) = picker
+                // Multi-select on device only: copy into the current repo folder.
+                // Same basename replaces existing files/folders automatically.
+                let mut items: Vec<PathBuf> = picker
                     .selected
                     .iter()
-                    .find(|p| p.is_file())
                     .cloned()
-                    .or_else(|| picker.cursor.filter(|p| p.is_file()))
-                else {
-                    self.error_msg = "Select one or more files to import.".into();
+                    .collect();
+                if items.is_empty() {
+                    if let Some(c) = picker.cursor.clone() {
+                        items.push(c);
+                    }
+                }
+                if items.is_empty() {
+                    self.error_msg = "Select one or more files or folders to upload.".into();
                     return;
-                };
-                // Multi: import every selected file
-                let files: Vec<PathBuf> = if picker.selected.is_empty() {
-                    vec![src]
-                } else {
-                    picker
-                        .selected
-                        .iter()
-                        .filter(|p| p.is_file())
-                        .cloned()
-                        .collect()
-                };
+                }
                 let Some(dest_dir) = self.fm_abs() else {
                     return;
                 };
                 let mut ok = 0usize;
                 let mut errors = Vec::new();
-                for src in files {
+                for src in items {
                     let name = src
                         .file_name()
                         .map(|s| s.to_os_string())
                         .unwrap_or_else(|| "imported".into());
-                    let dest = dest_dir.join(name);
-                    match fs::copy(&src, &dest) {
-                        Ok(_) => ok += 1,
+                    let dest = dest_dir.join(&name);
+                    let result = if src.is_dir() {
+                        // Replace existing directory of the same name.
+                        if dest.exists() {
+                            let _ = fs::remove_dir_all(&dest);
+                        }
+                        copy_dir_recursive(&src, &dest)
+                    } else if src.is_file() {
+                        if let Some(parent) = dest.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string())
+                    } else {
+                        Err(format!("not a file or folder: {}", src.display()))
+                    };
+                    match result {
+                        Ok(()) => ok += 1,
                         Err(e) => errors.push(format!("{}: {e}", src.display())),
                     }
                 }
-                self.status_msg = format!("Imported {ok} file(s).");
+                self.status_msg = format!(
+                    "Uploaded {ok} item(s) into {} (same names overwritten).",
+                    if self.fm_rel.as_os_str().is_empty() {
+                        "/".into()
+                    } else {
+                        format!("/{}", self.fm_rel.display())
+                    }
+                );
                 if errors.is_empty() {
                     self.error_msg.clear();
                 } else {
@@ -3146,6 +3162,9 @@ impl QuickGitApp {
                         .map(|s| s.to_os_string())
                         .unwrap_or_else(|| "imported".into());
                     let dest = dest_dir.join(name);
+                    if dest.exists() {
+                        let _ = fs::remove_dir_all(&dest);
+                    }
                     match copy_dir_recursive(&src, &dest) {
                         Ok(()) => ok += 1,
                         Err(e) => errors.push(format!("{}: {e}", src.display())),
@@ -5152,8 +5171,8 @@ impl QuickGitApp {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                // Built-in device file manager on Android; rfd on desktop.
-                if Self::outline_button(ui, "↑ Upload").clicked() {
+                // Upload: multi-select on device; same names overwrite in this folder.
+                if Self::outline_button(ui, "Upload").clicked() {
                     self.fm_import_file();
                 }
                 if Self::outline_button(ui, "Folder").clicked() {
@@ -5162,15 +5181,12 @@ impl QuickGitApp {
                 if Self::outline_button(ui, "File").clicked() {
                     self.file_create_new();
                 }
-                if Self::outline_button(ui, if self.phone { "Up" } else { "↑ Up" }).clicked() {
+                if Self::outline_button(ui, if self.phone { "Up" } else { "Up" }).clicked() {
                     self.fm_go_up();
                 }
             });
             if self.phone {
                 ui.horizontal(|ui| {
-                    if Self::outline_button(ui, "Overwrite").clicked() {
-                        self.fm_overwrite_from_local();
-                    }
                     if Self::outline_button(ui, "Select all").clicked() {
                         self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
                     }
@@ -5178,12 +5194,15 @@ impl QuickGitApp {
                         self.fm_selected.clear();
                         self.fm_preview.clear();
                     }
+                    if Self::outline_button(ui, "Delete").clicked() {
+                        self.fm_delete_selected();
+                    }
                 });
             }
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Open a folder, or select a file to view / edit. Use Upload / Folder to add local files or folders (multi-select supported).",
+                    "Upload multi-selects device files/folders into this directory; matching names are overwritten. Tap a folder to open it, or a file to edit.",
                 )
                 .size(12.0)
                 .color(crate::ui::theme::current().muted),
@@ -5209,15 +5228,7 @@ impl QuickGitApp {
                 if ui.button("Import folder…").clicked() {
                     self.fm_import_folder();
                 }
-                if ui
-                    .button("Overwrite selected…")
-                    .on_hover_text(
-                        "One item: pick matching local file/folder. Multiple: pick a folder by basename.",
-                    )
-                    .clicked()
-                {
-                    self.fm_overwrite_from_local();
-                }
+                // Prefer Import file/folder — they overwrite by basename automatically.
                 if ui.button("Delete selected").clicked() {
                     self.fm_delete_selected();
                 }
@@ -5250,77 +5261,88 @@ impl QuickGitApp {
                     col.set_min_width(220.0);
                     col.label("Browser");
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("fm_list")
-                    .max_height(if stacked { 320.0 } else { f32::INFINITY })
-                    .show(col, |ui| {
-                        if self.fm_entries.is_empty() {
-                            ui.label("(empty folder)");
-                        }
-                        let mut toggle = None;
-                        let mut enter = None;
-                        let mut edit = None;
-                        let rows: Vec<_> = self
-                            .fm_entries
-                            .iter()
-                            .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
-                            .collect();
-                        for (is_dir, name, path) in rows {
-                            let is_sel = self.fm_selected.contains(&path);
-                            ui.horizontal(|ui| {
-                                let mut checked = is_sel;
-                                if ui.checkbox(&mut checked, "").changed() {
-                                    toggle = Some(path.clone());
-                                }
-                                let label = if is_dir {
-                                    format!("📁 {name}/")
-                                } else {
-                                    format!("📄 {name}")
-                                };
-                                let resp = ui.selectable_label(is_sel, label);
-                                if resp.clicked() {
-                                    toggle = Some(path.clone());
-                                }
-                                if is_dir
-                                    && (resp.double_clicked() || ui.small_button("Open").clicked())
-                                {
-                                    enter = Some(name.clone());
-                                }
-                                if !is_dir && ui.small_button("Edit").clicked() {
-                                    edit = Some(path.clone());
-                                }
-                            });
-                        }
-                        if let Some(p) = toggle {
-                            self.fm_toggle_select(p);
-                        }
-                        if let Some(name) = enter {
-                            self.fm_enter_dir(&name);
-                        }
-                        if let Some(p) = edit {
-                            self.file_open_editor(p);
-                        }
-                    });
+                // On phone the page ScrollArea already scrolls — avoid a nested
+                // scroller (double scroll + clipped edges). Desktop keeps its own.
+                let mut list_body = |ui: &mut egui::Ui| {
+                    if self.fm_entries.is_empty() {
+                        ui.label("(empty folder)");
+                    }
+                    let mut toggle = None;
+                    let mut enter = None;
+                    let mut edit = None;
+                    let rows: Vec<_> = self
+                        .fm_entries
+                        .iter()
+                        .map(|e| (e.is_dir, e.name.clone(), e.path.clone()))
+                        .collect();
+                    for (is_dir, name, path) in rows {
+                        let is_sel = self.fm_selected.contains(&path);
+                        ui.horizontal(|ui| {
+                            let mut checked = is_sel;
+                            if ui.checkbox(&mut checked, "").changed() {
+                                toggle = Some(path.clone());
+                            }
+                            let label = if is_dir {
+                                format!("[dir]  {name}/")
+                            } else {
+                                format!("[file] {name}")
+                            };
+                            let resp = ui.selectable_label(is_sel, label);
+                            if resp.clicked() {
+                                toggle = Some(path.clone());
+                            }
+                            if is_dir
+                                && (resp.double_clicked() || ui.small_button("Open").clicked())
+                            {
+                                enter = Some(name.clone());
+                            }
+                            if !is_dir && ui.small_button("Edit").clicked() {
+                                edit = Some(path.clone());
+                            }
+                        });
+                    }
+                    if let Some(p) = toggle {
+                        self.fm_toggle_select(p);
+                    }
+                    if let Some(name) = enter {
+                        self.fm_enter_dir(&name);
+                    }
+                    if let Some(p) = edit {
+                        self.file_open_editor(p);
+                    }
+                };
+                if stacked {
+                    list_body(col);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("fm_list")
+                        .auto_shrink([false, false])
+                        .show(col, |ui| list_body(ui));
+                }
             }
             1 => {
                 if stacked && self.fm_selected.is_empty() {
                     return;
                 }
                 col.label("Preview");
-                egui::ScrollArea::both()
-                    .id_salt("fm_preview")
-                    .max_height(if stacked { 240.0 } else { f32::INFINITY })
-                    .show(col, |ui| {
-                        if self.fm_selected.is_empty() {
-                            ui.label("Select or Edit a file.");
-                        } else {
-                            for p in self.fm_selected.iter().take(12) {
-                                ui.monospace(p.display().to_string());
-                            }
-                            ui.separator();
-                            ui.monospace(&self.fm_preview);
+                let mut preview_body = |ui: &mut egui::Ui| {
+                    if self.fm_selected.is_empty() {
+                        ui.label("Select or Edit a file.");
+                    } else {
+                        for p in self.fm_selected.iter().take(12) {
+                            ui.monospace(p.display().to_string());
                         }
-                    });
+                        ui.separator();
+                        ui.monospace(&self.fm_preview);
+                    }
+                };
+                if stacked {
+                    preview_body(col);
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt("fm_preview")
+                        .show(col, |ui| preview_body(ui));
+                }
             }
             _ => {
                 if stacked && self.file_edit_path.is_none() {
@@ -5350,19 +5372,32 @@ impl QuickGitApp {
                         self.file_edit_dirty = false;
                     }
                 });
-                egui::ScrollArea::both()
-                    .id_salt("fm_editor")
-                    .show(col, |ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.file_edit_buf)
-                                .code_editor()
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(if stacked { 14 } else { 28 }),
-                        );
-                        if resp.changed() {
-                            self.file_edit_dirty = true;
-                        }
-                    });
+                if stacked {
+                    // Single page scroll — no nested ScrollArea on phone.
+                    let resp = col.add(
+                        egui::TextEdit::multiline(&mut self.file_edit_buf)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16),
+                    );
+                    if resp.changed() {
+                        self.file_edit_dirty = true;
+                    }
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt("fm_editor")
+                        .show(col, |ui| {
+                            let resp = ui.add(
+                                egui::TextEdit::multiline(&mut self.file_edit_buf)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(28),
+                            );
+                            if resp.changed() {
+                                self.file_edit_dirty = true;
+                            }
+                        });
+                }
             }
         });
     }
