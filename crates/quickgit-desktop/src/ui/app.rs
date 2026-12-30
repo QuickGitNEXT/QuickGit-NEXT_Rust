@@ -125,8 +125,16 @@ enum Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowseSource {
+    /// GitHub personal / collaborator repos
     Personal,
+    /// GitHub organization
     Org,
+    /// GitLab membership projects
+    GitLab,
+    /// GitLab group projects
+    GitLabGroup,
+    /// Gerrit projects
+    Gerrit,
 }
 
 #[derive(Debug, Clone)]
