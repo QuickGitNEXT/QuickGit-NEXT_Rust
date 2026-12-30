@@ -1582,6 +1582,41 @@ impl QuickGitApp {
         }
     }
 
+    /// Remove a repo from the recent list and delete its folder on disk.
+    /// Also closes any open tab pointing at that path.
+    fn delete_repo_from_list_and_disk(&mut self, path: &str) {
+        let p = PathBuf::from(path);
+        // Close matching tabs / active repo first so handles are released.
+        if let Some(active) = self.repo.as_ref() {
+            if active.path == p {
+                self.repo = None;
+                self.status = None;
+                self.panel = Panel::Home;
+            }
+        }
+        self.open_tabs.retain(|t| t.path != p);
+        if let Some(i) = self.active_tab {
+            if i >= self.open_tabs.len() {
+                self.active_tab = self.open_tabs.len().checked_sub(1);
+            }
+        }
+        self.prefs.recent_repos.retain(|r| r != path);
+        let _ = self.prefs.save();
+        if p.exists() {
+            match std::fs::remove_dir_all(&p) {
+                Ok(()) => self.set_status(format!("Deleted {}", p.display())),
+                Err(e) => {
+                    self.error_msg = format!(
+                        "Removed from list, but could not delete folder {}: {e}",
+                        p.display()
+                    );
+                }
+            }
+        } else {
+            self.set_status(format!("Removed {path} from list (already gone on disk)"));
+        }
+    }
+
     /// Save the current job log under Downloads/QuickGitNEXT (or a save dialog on desktop).
     fn save_job_log(&mut self) {
         let Some(text) = self.job_log_text.clone() else {
@@ -1600,7 +1635,7 @@ impl QuickGitApp {
             })
             .collect();
         let file_name = format!(
-            "job-log-{}-{}.txt",
+            "job-log-{}-{}.log",
             self.job_log_id.unwrap_or(0),
             if safe_name.is_empty() {
                 "job"
@@ -2428,7 +2463,7 @@ impl QuickGitApp {
     }
 
     /// Card frame matching Kotlin Chromebook panel cards.
-    fn chrome_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    fn chrome_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
         let pal = crate::ui::theme::current();
         egui::Frame::none()
             .fill(pal.panel)
@@ -2442,7 +2477,8 @@ impl QuickGitApp {
                 // Otherwise each card shrinks to its longest line.
                 ui.set_width(ui.available_width());
                 content(ui);
-            });
+            })
+            .response
     }
 
     /// Centered dialog card for workspace panels in Chromebook mode.
@@ -3468,58 +3504,30 @@ impl QuickGitApp {
                                         for ent in &picker.entries {
                                             let is_sel = picker.selected.contains(&ent.path);
                                             ui.horizontal(|ui| {
-                                                // Open is placed first so a long name can
-                                                // never push it off the screen.
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        if ent.is_dir
-                                                            && ui.button("Open").clicked()
-                                                        {
-                                                            enter = Some(ent.path.clone());
-                                                        }
-                                                        ui.with_layout(
-                                                            egui::Layout::left_to_right(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                if allow_multi {
-                                                                    let mut checked = is_sel;
-                                                                    if ui
-                                                                        .checkbox(&mut checked, "")
-                                                                        .changed()
-                                                                    {
-                                                                        toggle =
-                                                                            Some(ent.path.clone());
-                                                                    }
-                                                                }
-                                                                ui.style_mut().wrap_mode = Some(
-                                                                    egui::TextWrapMode::Truncate,
-                                                                );
-                                                                let kind = if ent.is_dir {
-                                                                    "[dir]"
-                                                                } else {
-                                                                    "[file]"
-                                                                };
-                                                                let resp = ui.selectable_label(
-                                                                    is_sel,
-                                                                    format!("{kind}  {}", ent.name),
-                                                                );
-                                                                if resp.clicked() {
-                                                                    toggle = Some(ent.path.clone());
-                                                                    if ent.is_dir
-                                                                        && resp.double_clicked()
-                                                                    {
-                                                                        enter =
-                                                                            Some(ent.path.clone());
-                                                                    }
-                                                                }
-                                                            },
-                                                        );
-                                                    },
+                                                if allow_multi {
+                                                    let mut checked = is_sel;
+                                                    if ui.checkbox(&mut checked, "").changed() {
+                                                        toggle = Some(ent.path.clone());
+                                                    }
+                                                }
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                let kind =
+                                                    if ent.is_dir { "[dir]" } else { "[file]" };
+                                                let resp = ui.selectable_label(
+                                                    is_sel,
+                                                    format!("{kind}  {}", ent.name),
                                                 );
+                                                // Tap a folder row to open it; tap a file to select.
+                                                if resp.clicked() {
+                                                    if ent.is_dir {
+                                                        enter = Some(ent.path.clone());
+                                                    } else if allow_multi {
+                                                        toggle = Some(ent.path.clone());
+                                                    } else {
+                                                        toggle = Some(ent.path.clone());
+                                                    }
+                                                }
                                             });
                                         }
                                         if picker.entries.is_empty() && picker.error.is_empty() {
@@ -4523,31 +4531,49 @@ impl QuickGitApp {
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.clone());
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(&name);
-                            if !exists {
-                                ui.colored_label(egui::Color32::from_rgb(180, 120, 80), "missing");
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Remove from list")
+                    let mut open_it = false;
+                    let mut delete_it = false;
+                    let resp = ui
+                        .group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&name);
+                                if !exists {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(180, 120, 80),
+                                        "missing",
+                                    );
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if crate::ui::chrome_icons::chrome_icon_button(
+                                            ui,
+                                            crate::ui::chrome_icons::ChromeIcon::Trash,
+                                            22.0,
+                                            "Delete repo from list and disk",
+                                            false,
+                                            true,
+                                            egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                                        )
                                         .clicked()
-                                    {
-                                        self.prefs.recent_repos.retain(|p| p != &path);
-                                        let _ = self.prefs.save();
-                                    }
-                                    if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                                        self.try_open_path(PathBuf::from(&path));
-                                    }
-                                },
-                            );
-                        });
-                        ui.label(&path);
-                    });
+                                        {
+                                            delete_it = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.label(&path);
+                        })
+                        .response;
+                    if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
+                        open_it = true;
+                    }
+                    if open_it {
+                        self.try_open_path(PathBuf::from(&path));
+                    }
+                    if delete_it {
+                        self.delete_repo_from_list_and_disk(&path);
+                    }
                     ui.add_space(4.0);
                 }
             });
@@ -4942,42 +4968,79 @@ impl QuickGitApp {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
+            let mut open_it = false;
+            let mut delete_it = false;
             if self.phone {
-                Self::chrome_card(ui, |ui| {
+                let resp = Self::chrome_card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(&name).strong().size(15.0));
-                    ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                            self.try_open_path(PathBuf::from(&path));
-                        }
-                        if ui.button("Remove").clicked() {
-                            self.prefs.recent_repos.retain(|p| p != &path);
-                            let _ = self.prefs.save();
-                        }
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(15.0));
+                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
+                            if !exists {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(180, 120, 80),
+                                    "missing on disk",
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Trash,
+                                28.0,
+                                "Delete repo from list and disk",
+                                false,
+                                true,
+                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                            )
+                            .clicked()
+                            {
+                                delete_it = true;
+                            }
+                        });
+                    });
+                });
+                // Whole card opens the repo; trash is handled separately.
+                if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
+                    open_it = true;
+                }
+                ui.add_space(8.0);
+            } else {
+                Self::chrome_card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&name).strong().size(14.0));
+                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Trash,
+                                24.0,
+                                "Delete repo from list and disk",
+                                false,
+                                true,
+                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                            )
+                            .clicked()
+                            {
+                                delete_it = true;
+                            }
+                            if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
+                                open_it = true;
+                            }
+                        });
                     });
                 });
                 ui.add_space(8.0);
-                continue;
             }
-            Self::chrome_card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(&name).strong().size(14.0));
-                        ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").clicked() {
-                            self.prefs.recent_repos.retain(|p| p != &path);
-                            let _ = self.prefs.save();
-                        }
-                        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                            self.try_open_path(PathBuf::from(&path));
-                        }
-                    });
-                });
-            });
-            ui.add_space(8.0);
+            if open_it {
+                self.try_open_path(PathBuf::from(&path));
+            }
+            if delete_it {
+                self.delete_repo_from_list_and_disk(&path);
+            }
         }
     }
 
@@ -5301,13 +5364,13 @@ impl QuickGitApp {
                                 format!("[file] {name}")
                             };
                             let resp = ui.selectable_label(is_sel, label);
+                            // Tap folder to enter; tap file toggles selection (Edit still available).
                             if resp.clicked() {
-                                toggle = Some(path.clone());
-                            }
-                            if is_dir
-                                && (resp.double_clicked() || ui.small_button("Open").clicked())
-                            {
-                                enter = Some(name.clone());
+                                if is_dir {
+                                    enter = Some(name.clone());
+                                } else {
+                                    toggle = Some(path.clone());
+                                }
                             }
                             if !is_dir && ui.small_button("Edit").clicked() {
                                 edit = Some(path.clone());
@@ -7171,81 +7234,100 @@ impl QuickGitApp {
             );
             ui.add_space(8.0);
             ui.add_enabled_ui(idle, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Check,
-                        "Stage all",
-                    )
-                    .clicked()
-                    {
-                        match CommitService::stage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg = "Staged all.".into();
-                                self.refresh_after_worktree_change();
+                // Title row: actions on the left, refresh icon on the right (phone).
+                ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Check,
+                            "Stage all",
+                        )
+                        .clicked()
+                        {
+                            match CommitService::stage_all(repo) {
+                                Ok(()) => {
+                                    self.status_msg = "Staged all.".into();
+                                    self.refresh_after_worktree_change();
+                                }
+                                Err(e) => self.error_msg = e.to_string(),
                             }
-                            Err(e) => self.error_msg = e.to_string(),
                         }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Plus,
-                        "Stage",
-                    )
-                    .clicked()
-                    {
-                        if let Some(st) = &self.status {
-                            let paths: Vec<&str> =
-                                st.entries.iter().map(|e| e.path.as_str()).collect();
-                            if !paths.is_empty() {
-                                match CommitService::stage_paths(repo, &paths) {
-                                    Ok(()) => {
-                                        self.status_msg = "Staged selected.".into();
-                                        self.refresh_after_worktree_change();
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Plus,
+                            "Stage",
+                        )
+                        .clicked()
+                        {
+                            if let Some(st) = &self.status {
+                                let paths: Vec<&str> =
+                                    st.entries.iter().map(|e| e.path.as_str()).collect();
+                                if !paths.is_empty() {
+                                    match CommitService::stage_paths(repo, &paths) {
+                                        Ok(()) => {
+                                            self.status_msg = "Staged selected.".into();
+                                            self.refresh_after_worktree_change();
+                                        }
+                                        Err(e) => self.error_msg = e.to_string(),
                                     }
-                                    Err(e) => self.error_msg = e.to_string(),
                                 }
                             }
                         }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Close,
-                        "Unstage",
-                    )
-                    .clicked()
-                    {
-                        match CommitService::unstage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg = "Unstaged all.".into();
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Close,
+                            "Unstage",
+                        )
+                        .clicked()
+                        {
+                            match CommitService::unstage_all(repo) {
+                                Ok(()) => {
+                                    self.status_msg = "Unstaged all.".into();
+                                    self.refresh_after_worktree_change();
+                                }
+                                Err(e) => self.error_msg = e.to_string(),
+                            }
+                        }
+                        if Self::phone_outline_action(
+                            ui,
+                            self.phone,
+                            crate::ui::chrome_icons::ChromeIcon::Trash,
+                            "Discard",
+                        )
+                        .clicked()
+                        {
+                            match CommitService::unstage_all(repo) {
+                                Ok(()) => {
+                                    self.status_msg =
+                                        "Unstaged (discard selection via file row).".into();
+                                    self.refresh_after_worktree_change();
+                                }
+                                Err(e) => self.error_msg = e.to_string(),
+                            }
+                        }
+                        if !self.phone && Self::outline_button(ui, "Refresh").clicked() {
+                            self.refresh_after_worktree_change();
+                        }
+                    });
+                    if self.phone {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::chrome_icons::chrome_icon_button(
+                                ui,
+                                crate::ui::chrome_icons::ChromeIcon::Refresh,
+                                28.0,
+                                "Refresh",
+                                false,
+                                true,
+                                pal.accent,
+                            )
+                            .clicked()
+                            {
                                 self.refresh_after_worktree_change();
                             }
-                            Err(e) => self.error_msg = e.to_string(),
-                        }
-                    }
-                    if Self::phone_outline_action(
-                        ui,
-                        self.phone,
-                        crate::ui::chrome_icons::ChromeIcon::Trash,
-                        "Discard",
-                    )
-                    .clicked()
-                    {
-                        // discard is path-based; unstage_all as safe fallback if no selection API
-                        match CommitService::unstage_all(repo) {
-                            Ok(()) => {
-                                self.status_msg =
-                                    "Unstaged (discard selection via file row).".into();
-                                self.refresh_after_worktree_change();
-                            }
-                            Err(e) => self.error_msg = e.to_string(),
-                        }
-                    }
-                    if Self::outline_button(ui, "Refresh").clicked() {
-                        self.refresh_after_worktree_change();
+                        });
                     }
                 });
             });
@@ -10183,9 +10265,8 @@ impl QuickGitApp {
 
         // Top bar already shows back + name while watching in chromebook mode
         // (phone and desktop). Only draw that header when the top bar is not used.
-        let title_in_top_bar = self.prefs.chromebook_mode
-            && self.repo.is_some()
-            && Self::is_repo_panel(self.panel);
+        let title_in_top_bar =
+            self.prefs.chromebook_mode && self.repo.is_some() && Self::is_repo_panel(self.panel);
         if !title_in_top_bar {
             ui.horizontal(|ui| {
                 if crate::ui::chrome_icons::chrome_icon_button(
@@ -11016,7 +11097,7 @@ impl QuickGitApp {
                             status_l.as_str(),
                             "completed" | "cancelled" | "failure" | "success" | "timed_out" | "neutral"
                         ) || conclusion.is_some();
-                        ui.group(|ui| {
+                        let card = ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(title);
                                 if let Some(n) = run_number {
@@ -11030,11 +11111,8 @@ impl QuickGitApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if ui.small_button("Open").clicked() {
+                                if ui.small_button("Browser").clicked() {
                                     open_url = Some(html_url.clone());
-                                }
-                                if ui.small_button("Watch progress").clicked() {
-                                    watch_id = Some(i);
                                 }
                                 if in_progress
                                     && ui
@@ -11061,7 +11139,12 @@ impl QuickGitApp {
                                     rerun_failed_id = Some(id);
                                 }
                             });
-                        });
+                        })
+                        .response;
+                        // Tap the whole run card to open/watch it in-app.
+                        if card.interact(egui::Sense::click()).clicked() {
+                            watch_id = Some(i);
+                        }
                     }
                     if let Some(url) = open_url {
                         let _ = open::that(url);
