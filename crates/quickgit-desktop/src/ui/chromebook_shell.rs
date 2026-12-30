@@ -170,7 +170,11 @@ pub fn title_bar(
         // 38pt above the bottom to make the tab meet the accent edge.
         egui::pos2(
             bar.left() + 6.0,
-            if phone { bar.bottom() - 38.0 } else { bar.top() + 4.0 },
+            if phone {
+                bar.bottom() - 38.0
+            } else {
+                bar.top() + 4.0
+            },
         ),
         egui::pos2(right.left() - 4.0, bar.bottom()),
     );

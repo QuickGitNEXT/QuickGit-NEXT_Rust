@@ -1583,12 +1583,22 @@ impl QuickGitApp {
         let safe_name: String = self
             .job_log_name
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let file_name = format!(
             "job-log-{}-{}.txt",
             self.job_log_id.unwrap_or(0),
-            if safe_name.is_empty() { "job" } else { &safe_name }
+            if safe_name.is_empty() {
+                "job"
+            } else {
+                &safe_name
+            }
         );
 
         #[cfg(not(target_os = "android"))]
@@ -2551,7 +2561,6 @@ impl QuickGitApp {
         });
     }
 
-
     /// Full-screen dim behind a modal card. Blocks interaction with widgets
     /// underneath (Middle layer) without competing with the Foreground card.
     /// Returns true when the user clicked outside the given card rect or pressed Escape.
@@ -2578,7 +2587,11 @@ impl QuickGitApp {
         });
         if escape || outside {
             // Drop text-field focus so the next screen is not stuck "active".
-            ctx.memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             true
         } else {
             false
@@ -5772,7 +5785,10 @@ impl QuickGitApp {
             &self.clipboard,
             &mut self.cred_gitlab_host_input,
             &mut self.status_msg,
-            |edit| edit.hint_text("https://gitlab.com").margin(egui::vec2(12.0, 10.0)),
+            |edit| {
+                edit.hint_text("https://gitlab.com")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
         );
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
@@ -5781,7 +5797,10 @@ impl QuickGitApp {
             &self.clipboard,
             &mut self.cred_gitlab_username_input,
             &mut self.status_msg,
-            |edit| edit.hint_text("GitLab username").margin(egui::vec2(12.0, 10.0)),
+            |edit| {
+                edit.hint_text("GitLab username")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
         );
         ui.add_space(6.0);
         ui.label(
@@ -5794,7 +5813,11 @@ impl QuickGitApp {
             &self.clipboard,
             &mut self.cred_gitlab_token_input,
             &mut self.status_msg,
-            |edit| edit.password(true).hint_text("glpat-…").margin(egui::vec2(12.0, 10.0)),
+            |edit| {
+                edit.password(true)
+                    .hint_text("glpat-…")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
         );
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add GitLab account").clicked() {
@@ -5848,7 +5871,10 @@ impl QuickGitApp {
             &self.clipboard,
             &mut self.cred_gerrit_host_input,
             &mut self.status_msg,
-            |edit| edit.hint_text("https://gerrit.example.com").margin(egui::vec2(12.0, 10.0)),
+            |edit| {
+                edit.hint_text("https://gerrit.example.com")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
         );
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Username").size(12.0).color(pal.muted));
@@ -5870,7 +5896,11 @@ impl QuickGitApp {
             &self.clipboard,
             &mut self.cred_gerrit_password_input,
             &mut self.status_msg,
-            |edit| edit.password(true).hint_text("HTTP password").margin(egui::vec2(12.0, 10.0)),
+            |edit| {
+                edit.password(true)
+                    .hint_text("HTTP password")
+                    .margin(egui::vec2(12.0, 10.0))
+            },
         );
         ui.add_space(10.0);
         if Self::primary_button(ui, "Add Gerrit account").clicked() {
@@ -7087,48 +7117,47 @@ impl QuickGitApp {
             } else {
                 // No scroll area of its own: the page already scrolls, and a nested one
                 // gives a second scroll bar that captures swipes meant for the page.
-                    for e in &entries {
-                        // A phone has no room for the path and both buttons on one line.
-                        let phone = self.phone;
-                        let layout = if phone {
-                            egui::Layout::top_down(egui::Align::Min)
-                        } else {
+                for e in &entries {
+                    // A phone has no room for the path and both buttons on one line.
+                    let phone = self.phone;
+                    let layout = if phone {
+                        egui::Layout::top_down(egui::Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                        let actions = if phone {
                             egui::Layout::left_to_right(egui::Align::Center)
+                        } else {
+                            egui::Layout::right_to_left(egui::Align::Center)
                         };
-                        ui.with_layout(layout, |ui| {
-                            ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                            let actions = if phone {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            } else {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 28.0),
-                                actions,
-                                |ui| {
-                                    if ui.small_button("Unstage").clicked() {
-                                        match CommitService::unstage_paths(repo, &[&e.path]) {
-                                            Ok(()) => {
-                                                self.status_msg =
-                                                    format!("Unstaged {}", e.path);
-                                                self.refresh_after_worktree_change();
-                                            }
-                                            Err(err) => self.error_msg = err.to_string(),
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 28.0),
+                            actions,
+                            |ui| {
+                                if ui.small_button("Unstage").clicked() {
+                                    match CommitService::unstage_paths(repo, &[&e.path]) {
+                                        Ok(()) => {
+                                            self.status_msg = format!("Unstaged {}", e.path);
+                                            self.refresh_after_worktree_change();
                                         }
+                                        Err(err) => self.error_msg = err.to_string(),
                                     }
-                                    if ui.small_button("Stage").clicked() {
-                                        match CommitService::stage_paths(repo, &[&e.path]) {
-                                            Ok(()) => {
-                                                self.status_msg = format!("Staged {}", e.path);
-                                                self.refresh_after_worktree_change();
-                                            }
-                                            Err(err) => self.error_msg = err.to_string(),
+                                }
+                                if ui.small_button("Stage").clicked() {
+                                    match CommitService::stage_paths(repo, &[&e.path]) {
+                                        Ok(()) => {
+                                            self.status_msg = format!("Staged {}", e.path);
+                                            self.refresh_after_worktree_change();
                                         }
+                                        Err(err) => self.error_msg = err.to_string(),
                                     }
-                                },
-                            );
-                        });
-                    }
+                                }
+                            },
+                        );
+                    });
+                }
             }
         });
 
@@ -7317,7 +7346,11 @@ impl QuickGitApp {
         if close
             || Self::modal_dim_wants_close(ui.ctx(), "add_remote_dim", modal_resp.response.rect)
         {
-            ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             self.show_add_remote = false;
         }
     }
@@ -9863,11 +9896,7 @@ impl QuickGitApp {
                         .strong()
                         .color(pal.text),
                 );
-                ui.label(
-                    egui::RichText::new(subtitle)
-                        .size(12.0)
-                        .color(pal.muted),
-                );
+                ui.label(egui::RichText::new(subtitle).size(12.0).color(pal.muted));
             });
         });
         ui.add_space(8.0);
@@ -9877,7 +9906,10 @@ impl QuickGitApp {
             }
             if ui
                 .add_enabled(
-                    self.job_log_text.as_ref().map(|s| !s.is_empty()).unwrap_or(false),
+                    self.job_log_text
+                        .as_ref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
                     egui::Button::new("Copy log"),
                 )
                 .clicked()
@@ -9889,7 +9921,10 @@ impl QuickGitApp {
             }
             if ui
                 .add_enabled(
-                    self.job_log_text.as_ref().map(|s| !s.is_empty()).unwrap_or(false),
+                    self.job_log_text
+                        .as_ref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
                     egui::Button::new("Download"),
                 )
                 .on_hover_text("Save log to Downloads/QuickGitNEXT or a file you choose")
@@ -9930,11 +9965,7 @@ impl QuickGitApp {
                 } else {
                     "No log text available for this job. Logs may still be uploading, may have expired, or the job never produced output."
                 };
-                ui.label(
-                    egui::RichText::new(msg)
-                        .size(13.0)
-                        .color(pal.muted),
-                );
+                ui.label(egui::RichText::new(msg).size(13.0).color(pal.muted));
             }
             _ => {}
         }
@@ -9957,7 +9988,8 @@ impl QuickGitApp {
                     }
                 }
             } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(4));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(4));
                 let due = self
                     .job_log_last_fetch
                     .map(|t| t.elapsed() >= std::time::Duration::from_secs(4))
@@ -10166,11 +10198,7 @@ impl QuickGitApp {
                                 )
                                 .clicked()
                                 {
-                                    self.open_job_log(
-                                        job.id,
-                                        &job.name,
-                                        job.status.as_deref(),
-                                    );
+                                    self.open_job_log(job.id, &job.name, job.status.as_deref());
                                 }
                                 if crate::ui::chrome_icons::chrome_icon_button(
                                     ui,
@@ -10392,10 +10420,12 @@ impl QuickGitApp {
                 self.error_msg = "Select a workflow and ensure GitHub remote/token are set.".into();
             }
         }
-        if close
-            || Self::modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect)
-        {
-            ui.ctx().memory_mut(|m| { if let Some(id) = m.focused() { m.surrender_focus(id); } });
+        if close || Self::modal_dim_wants_close(ui.ctx(), "run_wf_dim", modal_resp.response.rect) {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             self.show_run_workflow = false;
         }
     }
