@@ -1689,11 +1689,12 @@ impl QuickGitApp {
         }
         #[cfg(target_os = "android")]
         {
+            // Prefer the public Download root so the system Files app lists the log.
             let candidates = [
-                PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT"),
                 PathBuf::from("/storage/emulated/0/Download"),
-                PathBuf::from("/sdcard/Download/QuickGitNEXT"),
                 PathBuf::from("/sdcard/Download"),
+                PathBuf::from("/storage/emulated/0/Download/QuickGitNEXT"),
+                PathBuf::from("/sdcard/Download/QuickGitNEXT"),
             ];
             let mut last_err = String::new();
             for base in &candidates {
@@ -4855,7 +4856,7 @@ impl QuickGitApp {
                                     pending = Pending::Push;
                                 }
                                 ui.add_space(8.0);
-                                if row(ui, "Force push (with lease)") {
+                                if row(ui, "Force push") {
                                     pending = Pending::ForcePush;
                                 }
                                 ui.add_space(12.0);
@@ -4886,6 +4887,14 @@ impl QuickGitApp {
                                 }
                                 ui.add_space(8.0);
                                 if row(ui, "Push") {
+                                    pending = Pending::Push;
+                                }
+                                ui.add_space(8.0);
+                                if row(ui, "Force push") {
+                                    pending = Pending::ForcePush;
+                                }
+                                ui.add_space(8.0);
+                                if row(ui, "More push options…") {
                                     pending = Pending::NavPush;
                                 }
                                 ui.add_space(8.0);
@@ -7672,6 +7681,40 @@ impl QuickGitApp {
                         Err(e) => self.set_error(e.to_string()),
                     }
                 }
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Push,
+                    "Push",
+                )
+                .clicked()
+                {
+                    let repo = repo.clone();
+                    let token = self.prefs.github_token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, "Pushing…", true, move || {
+                        RemoteService::push(&repo, "origin", token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        Ok("Push OK".into())
+                    });
+                }
+                if Self::phone_outline_action(
+                    ui,
+                    self.phone,
+                    crate::ui::chrome_icons::ChromeIcon::Upload,
+                    "Force push",
+                )
+                .clicked()
+                {
+                    let repo = repo.clone();
+                    let token = self.prefs.github_token.clone();
+                    let ctx = ui.ctx().clone();
+                    self.start_git_net_job(&ctx, "Force pushing…", true, move || {
+                        RemoteService::push_force(&repo, "origin", token.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        Ok("Force push OK".into())
+                    });
+                }
             });
         });
     }
@@ -10338,7 +10381,7 @@ impl QuickGitApp {
                         .unwrap_or(false),
                     egui::Button::new("Download"),
                 )
-                .on_hover_text("Save log to Downloads/QuickGitNEXT or a file you choose")
+                .on_hover_text("Save log to the public Downloads folder")
                 .clicked()
             {
                 self.save_job_log();

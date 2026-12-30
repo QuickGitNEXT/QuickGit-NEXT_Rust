@@ -630,7 +630,7 @@ fn open_url_in_app(app: &android_activity::AndroidApp, url: &str) -> jni::errors
     result
 }
 
-/// Save bytes into the public Downloads folder via MediaStore (works without legacy storage).
+/// Save bytes into the public Downloads folder via MediaStore so Files shows them.
 fn save_to_downloads(
     app: &android_activity::AndroidApp,
     file_name: &str,
@@ -642,7 +642,7 @@ fn save_to_downloads(
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
     let mut env = vm.attach_current_thread()?;
 
-    let result = env.with_local_frame(48, |env| -> jni::errors::Result<std::path::PathBuf> {
+    let result = env.with_local_frame(64, |env| -> jni::errors::Result<std::path::PathBuf> {
         let resolver = env
             .call_method(
                 &activity,
@@ -653,7 +653,7 @@ fn save_to_downloads(
             .l()?;
 
         let values_class = env.find_class("android/content/ContentValues")?;
-        let values = env.new_object(values_class, "()V", &[])?;
+        let values = env.new_object(&values_class, "()V", &[])?;
         let put_string = |env: &mut jni::JNIEnv, values: &JObject, key: &str, val: &str| {
             let k = env.new_string(key)?;
             let v = env.new_string(val)?;
@@ -665,9 +665,33 @@ fn save_to_downloads(
             )?;
             Ok::<(), jni::errors::Error>(())
         };
+        let put_int = |env: &mut jni::JNIEnv, values: &JObject, key: &str, val: i32| {
+            let k = env.new_string(key)?;
+            // ContentValues.put(String, Integer)
+            let integer_class = env.find_class("java/lang/Integer")?;
+            let boxed = env.call_static_method(
+                integer_class,
+                "valueOf",
+                "(I)Ljava/lang/Integer;",
+                &[JValue::Int(val)],
+            )?;
+            let boxed = boxed.l()?;
+            env.call_method(
+                values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/Integer;)V",
+                &[JValue::Object(&k), JValue::Object(&boxed)],
+            )?;
+            Ok::<(), jni::errors::Error>(())
+        };
+
+        // Put the file in the top-level Download folder so the system Files app
+        // lists it under Downloads without digging into a private subfolder.
         put_string(env, &values, "_display_name", file_name)?;
         put_string(env, &values, "mime_type", "text/plain")?;
-        let _ = put_string(env, &values, "relative_path", "Download/QuickGitNEXT/");
+        let _ = put_string(env, &values, "relative_path", "Download/");
+        // IS_PENDING=1 until the stream is closed (API 29+); ignore failure on older.
+        let _ = put_int(env, &values, "is_pending", 1);
 
         let volume = env.new_string("external")?;
         let downloads_uri = match env.call_static_method(
@@ -729,9 +753,43 @@ fn save_to_downloads(
         env.call_method(&stream, "flush", "()V", &[])?;
         env.call_method(&stream, "close", "()V", &[])?;
 
-        Ok(std::path::PathBuf::from(format!(
-            "/storage/emulated/0/Download/QuickGitNEXT/{file_name}"
-        )))
+        // Clear IS_PENDING so Files / Downloads index the item.
+        let done = env.new_object(&values_class, "()V", &[])?;
+        let _ = put_int(env, &done, "is_pending", 0);
+        let _ = env.call_method(
+            &resolver,
+            "update",
+            "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+            &[
+                JValue::Object(&inserted),
+                JValue::Object(&done),
+                JValue::Object(&JObject::null()),
+                JValue::Object(&JObject::null()),
+            ],
+        );
+        let _ = env.exception_clear();
+
+        // Also try a media scan so older devices refresh the Downloads view.
+        let path_str = format!("/storage/emulated/0/Download/{file_name}");
+        let path_j = env.new_string(&path_str)?;
+        let _ = env.call_static_method(
+            "android/media/MediaScannerConnection",
+            "scanFile",
+            "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
+            &[
+                JValue::Object(&activity),
+                JValue::Object(&{
+                    let arr = env.new_object_array(1, "java/lang/String", &path_j)?;
+                    env.set_object_array_element(&arr, 0, &path_j)?;
+                    arr
+                }),
+                JValue::Object(&JObject::null()),
+                JValue::Object(&JObject::null()),
+            ],
+        );
+        let _ = env.exception_clear();
+
+        Ok(std::path::PathBuf::from(path_str))
     });
     if result.is_err() {
         let _ = env.exception_clear();
