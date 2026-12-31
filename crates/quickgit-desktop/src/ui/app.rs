@@ -8087,6 +8087,153 @@ impl QuickGitApp {
         });
     }
 
+    /// Shared History "Past code" pane (desktop side column / Android drill-in).
+    fn ui_history_past_code(
+        &self,
+        col: &mut egui::Ui,
+        open_file: &mut Option<String>,
+        tree_nav: &mut Option<String>,
+        do_reset: &mut Option<(String, &'static str)>,
+    ) {
+        let pal = crate::ui::theme::current();
+        if let Some(sid) = self.history_selected_id.clone() {
+            let short = if sid.len() > 8 {
+                &sid[..8]
+            } else {
+                sid.as_str()
+            };
+            col.label(
+                egui::RichText::new(format!("Commit {short}"))
+                    .size(12.0)
+                    .color(pal.muted),
+            );
+            if !self.phone {
+                col.horizontal_wrapped(|ui| {
+                    if Self::outline_button(ui, "Soft reset").clicked() {
+                        *do_reset = Some((sid.clone(), "soft"));
+                    }
+                    if Self::outline_button(ui, "Mixed reset").clicked() {
+                        *do_reset = Some((sid.clone(), "mixed"));
+                    }
+                    if Self::outline_button(ui, "Hard reset").clicked() {
+                        *do_reset = Some((sid.clone(), "hard"));
+                    }
+                });
+            }
+            col.add_space(4.0);
+            col.label(egui::RichText::new("Changed files").strong().size(12.5));
+            egui::ScrollArea::vertical()
+                .id_salt("history_changes")
+                .max_height(if self.phone { 140.0 } else { 160.0 })
+                .show(col, |ui| {
+                    if self.history_changes.is_empty() {
+                        ui.label(egui::RichText::new("No path changes.").color(pal.muted));
+                    }
+                    for (st, path) in self.history_changes.clone() {
+                        if ui
+                            .add(
+                                egui::Label::new(format!("{st}  {path}"))
+                                    .sense(egui::Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            *open_file = Some(path);
+                        }
+                    }
+                });
+            col.add_space(6.0);
+            col.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Browse tree").strong().size(12.5));
+                if !self.history_tree_dir.is_empty() && ui.small_button("↑ up").clicked() {
+                    let mut parts: Vec<&str> = self
+                        .history_tree_dir
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    parts.pop();
+                    *tree_nav = Some(parts.join("/"));
+                }
+            });
+            col.label(
+                egui::RichText::new(if self.history_tree_dir.is_empty() {
+                    "/".into()
+                } else {
+                    format!("/{}", self.history_tree_dir)
+                })
+                .size(11.5)
+                .color(pal.muted),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("history_tree")
+                .auto_shrink([false, false])
+                .max_height(if self.phone { 180.0 } else { 240.0 })
+                .show(col, |ui| {
+                    for (name, is_dir) in self.history_tree_entries.clone() {
+                        let label = if is_dir {
+                            format!("📁 {name}/")
+                        } else {
+                            format!("📄 {name}")
+                        };
+                        if ui
+                            .add(egui::Label::new(label).sense(egui::Sense::click()))
+                            .clicked()
+                        {
+                            if is_dir {
+                                let next = if self.history_tree_dir.is_empty() {
+                                    name
+                                } else {
+                                    format!("{}/{}", self.history_tree_dir, name)
+                                };
+                                *tree_nav = Some(next);
+                            } else {
+                                let path = if self.history_tree_dir.is_empty() {
+                                    name
+                                } else {
+                                    format!("{}/{}", self.history_tree_dir, name)
+                                };
+                                *open_file = Some(path);
+                            }
+                        }
+                    }
+                });
+            if let Some((path, content)) = &self.history_file_view {
+                col.add_space(6.0);
+                col.label(
+                    egui::RichText::new(format!("File · {path}"))
+                        .strong()
+                        .size(12.5),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("history_file")
+                    .max_height(if self.phone { 420.0 } else { 480.0 })
+                    .show(col, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(content.as_str()).monospace().size(12.0),
+                            )
+                            .wrap(),
+                        );
+                    });
+            } else {
+                col.add_space(4.0);
+                col.label(
+                    egui::RichText::new(
+                        "Tap a changed file or tree entry to view its contents at this commit.",
+                    )
+                    .color(pal.muted)
+                    .size(12.0),
+                );
+            }
+        } else {
+            col.label(
+                egui::RichText::new(
+                    "Select a commit to list changed files and browse the tree as it was then.",
+                )
+                .color(pal.muted),
+            );
+        }
+    }
+
     fn ui_history(&mut self, ui: &mut egui::Ui) {
         let pal = crate::ui::theme::current();
         if self.prefs.chromebook_mode {
@@ -8252,153 +8399,6 @@ impl QuickGitApp {
         let stacked = self.phone;
         let phone_detail = self.phone && self.history_selected_id.is_some();
 
-        // --- shared past-code pane (desktop right column / phone drill-in) ---
-        let mut render_past =
-            |col: &mut egui::Ui,
-             open_file: &mut Option<String>,
-             tree_nav: &mut Option<String>,
-             do_reset: &mut Option<(String, &'static str)>| {
-                if let Some(sid) = self.history_selected_id.clone() {
-                    let short = if sid.len() > 8 {
-                        &sid[..8]
-                    } else {
-                        sid.as_str()
-                    };
-                    col.label(
-                        egui::RichText::new(format!("Commit {short}"))
-                            .size(12.0)
-                            .color(pal.muted),
-                    );
-                    if !self.phone {
-                        col.horizontal_wrapped(|ui| {
-                            if Self::outline_button(ui, "Soft reset").clicked() {
-                                *do_reset = Some((sid.clone(), "soft"));
-                            }
-                            if Self::outline_button(ui, "Mixed reset").clicked() {
-                                *do_reset = Some((sid.clone(), "mixed"));
-                            }
-                            if Self::outline_button(ui, "Hard reset").clicked() {
-                                *do_reset = Some((sid.clone(), "hard"));
-                            }
-                        });
-                    }
-                    col.add_space(4.0);
-                    col.label(egui::RichText::new("Changed files").strong().size(12.5));
-                    egui::ScrollArea::vertical()
-                        .id_salt("history_changes")
-                        .max_height(if self.phone { 140.0 } else { 160.0 })
-                        .show(col, |ui| {
-                            if self.history_changes.is_empty() {
-                                ui.label(egui::RichText::new("No path changes.").color(pal.muted));
-                            }
-                            for (st, path) in self.history_changes.clone() {
-                                if ui
-                                    .add(
-                                        egui::Label::new(format!("{st}  {path}"))
-                                            .sense(egui::Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    *open_file = Some(path);
-                                }
-                            }
-                        });
-                    col.add_space(6.0);
-                    col.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new("Browse tree").strong().size(12.5));
-                        if !self.history_tree_dir.is_empty() && ui.small_button("↑ up").clicked()
-                        {
-                            let mut parts: Vec<&str> = self
-                                .history_tree_dir
-                                .split('/')
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                            parts.pop();
-                            *tree_nav = Some(parts.join("/"));
-                        }
-                    });
-                    col.label(
-                        egui::RichText::new(if self.history_tree_dir.is_empty() {
-                            "/".into()
-                        } else {
-                            format!("/{}", self.history_tree_dir)
-                        })
-                        .size(11.5)
-                        .color(pal.muted),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("history_tree")
-                        .auto_shrink([false, false])
-                        .max_height(if self.phone { 180.0 } else { 240.0 })
-                        .show(col, |ui| {
-                            for (name, is_dir) in self.history_tree_entries.clone() {
-                                let label = if is_dir {
-                                    format!("📁 {name}/")
-                                } else {
-                                    format!("📄 {name}")
-                                };
-                                if ui
-                                    .add(egui::Label::new(label).sense(egui::Sense::click()))
-                                    .clicked()
-                                {
-                                    if is_dir {
-                                        let next = if self.history_tree_dir.is_empty() {
-                                            name
-                                        } else {
-                                            format!("{}/{}", self.history_tree_dir, name)
-                                        };
-                                        *tree_nav = Some(next);
-                                    } else {
-                                        let path = if self.history_tree_dir.is_empty() {
-                                            name
-                                        } else {
-                                            format!("{}/{}", self.history_tree_dir, name)
-                                        };
-                                        *open_file = Some(path);
-                                    }
-                                }
-                            }
-                        });
-                    if let Some((path, content)) = &self.history_file_view {
-                        col.add_space(6.0);
-                        col.label(
-                            egui::RichText::new(format!("File · {path}"))
-                                .strong()
-                                .size(12.5),
-                        );
-                        egui::ScrollArea::vertical()
-                            .id_salt("history_file")
-                            .max_height(if self.phone { 420.0 } else { 480.0 })
-                            .show(col, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(content.as_str())
-                                            .monospace()
-                                            .size(12.0),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                    } else {
-                        col.add_space(4.0);
-                        col.label(
-                        egui::RichText::new(
-                            "Tap a changed file or tree entry to view its contents at this commit.",
-                        )
-                        .color(pal.muted)
-                        .size(12.0),
-                    );
-                    }
-                } else {
-                    col.label(
-                    egui::RichText::new(
-                        "Select a commit to list changed files and browse the tree as it was then.",
-                    )
-                    .color(pal.muted),
-                );
-                }
-            };
-
         if phone_detail {
             ui.horizontal(|ui| {
                 if crate::ui::chrome_icons::chrome_icon_button(
@@ -8421,7 +8421,7 @@ impl QuickGitApp {
                 ui.heading("Past code");
             });
             ui.add_space(6.0);
-            render_past(ui, &mut open_file, &mut tree_nav, &mut do_reset);
+            self.ui_history_past_code(ui, &mut open_file, &mut tree_nav, &mut do_reset);
         } else {
             Self::split(ui, stacked, 2, |column, col| {
                 if column == 0 {
@@ -8518,7 +8518,7 @@ impl QuickGitApp {
                         });
                 } else {
                     col.heading("Past code");
-                    render_past(col, &mut open_file, &mut tree_nav, &mut do_reset);
+                    self.ui_history_past_code(col, &mut open_file, &mut tree_nav, &mut do_reset);
                 }
             });
         }
