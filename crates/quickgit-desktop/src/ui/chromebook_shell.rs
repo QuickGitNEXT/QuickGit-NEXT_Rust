@@ -213,61 +213,61 @@ pub fn title_bar(
 
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     if !hide_side_controls {
-    ui.allocate_new_ui(
-        egui::UiBuilder::new().max_rect(right).layout(layout),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if button(
-                ui,
-                Glyph::Icon(ChromeIcon::Home),
-                target,
-                18.0,
-                "Repositories",
-            )
-            .clicked()
-            {
-                out = Some(ShellAction::Home);
-            }
-            let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), target, 18.0, "Menu");
-            let popup = ui.make_persistent_id("chromebook_menu");
-            if menu.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(popup));
-            }
-            egui::popup_below_widget(
-                ui,
-                popup,
-                &menu,
-                egui::PopupCloseBehavior::CloseOnClick,
-                |ui| {
-                    ui.set_min_width(180.0);
-                    ui.label(egui::RichText::new(header).small().color(pal.muted));
-                    for (i, item) in items.iter().enumerate() {
-                        if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked() {
-                            out = Some(ShellAction::Menu(i));
+        ui.allocate_new_ui(
+            egui::UiBuilder::new().max_rect(right).layout(layout),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if button(
+                    ui,
+                    Glyph::Icon(ChromeIcon::Home),
+                    target,
+                    18.0,
+                    "Repositories",
+                )
+                .clicked()
+                {
+                    out = Some(ShellAction::Home);
+                }
+                let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), target, 18.0, "Menu");
+                let popup = ui.make_persistent_id("chromebook_menu");
+                if menu.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    popup,
+                    &menu,
+                    egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(180.0);
+                        ui.label(egui::RichText::new(header).small().color(pal.muted));
+                        for (i, item) in items.iter().enumerate() {
+                            if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked() {
+                                out = Some(ShellAction::Menu(i));
+                            }
                         }
+                    },
+                );
+                if phone {
+                    return;
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    ui.add_space(4.0);
+                    let ctx = ui.ctx().clone();
+                    if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                },
-            );
-            if phone {
-                return;
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                ui.add_space(4.0);
-                let ctx = ui.ctx().clone();
-                if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
-                if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                }
-                if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        },
-    );
-    } // !hide_side_controls
+            },
+        );
+    }
 
     // Accent edge under the title bar.
     let (edge, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), Sense::hover());
@@ -533,7 +533,11 @@ pub fn material_floating_nav(
         more_clicked: false,
     };
 
-    let fab_reserve = if show_more { fab_size + gap + outer_h_pad } else { outer_h_pad };
+    let fab_reserve = if show_more {
+        fab_size + gap + outer_h_pad
+    } else {
+        outer_h_pad
+    };
     let bar_w = (avail - outer_h_pad - fab_reserve).clamp(160.0_f32, 420.0_f32);
 
     ui.horizontal(|ui| {
@@ -597,20 +601,23 @@ pub fn material_floating_nav(
 
         if show_more {
             ui.add_space(gap);
-            let fab_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(fab_size, fab_size));
+            let fab_rect =
+                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(fab_size, fab_size));
             // Centre FAB vertically with the bar.
             let fab_rect = egui::Rect::from_center_size(
                 egui::pos2(fab_rect.center().x, bar_rect.center().y),
                 egui::vec2(fab_size, fab_size),
             );
             let fab_resp = ui.interact(fab_rect, ui.id().with("mat_more_fab"), Sense::click());
-            ui.painter().circle_filled(fab_rect.center(), fab_size * 0.5, fill);
+            ui.painter()
+                .circle_filled(fab_rect.center(), fab_size * 0.5, fill);
             ui.painter().circle_stroke(
                 fab_rect.center(),
                 fab_size * 0.5,
                 Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
             );
-            let icon_rect = egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
+            let icon_rect =
+                egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
             paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Menu, accent);
             if fab_resp.clicked() {
                 outcome.more_clicked = true;

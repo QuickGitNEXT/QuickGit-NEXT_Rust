@@ -3035,7 +3035,15 @@ impl QuickGitApp {
         let header = if in_repo { "Repository" } else { "App" };
 
         let hide_side = self.prefs.is_material_layout() && self.phone;
-        match title_bar(ui, &titles, self.chrome_active, header, &items, self.phone, hide_side) {
+        match title_bar(
+            ui,
+            &titles,
+            self.chrome_active,
+            header,
+            &items,
+            self.phone,
+            hide_side,
+        ) {
             Some(ShellAction::Select(i)) => self.select_chrome_tab(i),
             Some(ShellAction::Close(i)) => self.close_chrome_tab(i),
             Some(ShellAction::NewTab) => {
@@ -12160,8 +12168,7 @@ impl QuickGitApp {
                 icon,
                 label,
                 selected: self.panel == panel
-                    || (label == "Browse"
-                        && matches!(self.panel, Panel::Browse | Panel::Clone)),
+                    || (label == "Browse" && matches!(self.panel, Panel::Browse | Panel::Clone)),
             })
             .collect();
 
@@ -12211,11 +12218,7 @@ impl QuickGitApp {
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w - 20.0);
                             if in_repo {
-                                ui.label(
-                                    egui::RichText::new("More")
-                                        .strong()
-                                        .color(pal.muted),
-                                );
+                                ui.label(egui::RichText::new("More").strong().color(pal.muted));
                                 ui.add_space(6.0);
                                 for (label, panel) in [
                                     ("Issues", Panel::Issues),
@@ -12223,19 +12226,12 @@ impl QuickGitApp {
                                     ("Releases", Panel::Releases),
                                     ("Wiki", Panel::Wiki),
                                 ] {
-                                    if ui
-                                        .selectable_label(self.panel == panel, label)
-                                        .clicked()
-                                    {
+                                    if ui.selectable_label(self.panel == panel, label).clicked() {
                                         go = Some(panel);
                                     }
                                 }
                             } else {
-                                ui.label(
-                                    egui::RichText::new("App")
-                                        .strong()
-                                        .color(pal.muted),
-                                );
+                                ui.label(egui::RichText::new("App").strong().color(pal.muted));
                                 ui.add_space(6.0);
                                 if ui
                                     .selectable_label(self.panel == Panel::Settings, "Settings")
@@ -12243,9 +12239,7 @@ impl QuickGitApp {
                                 {
                                     go = Some(Panel::Settings);
                                 }
-                                if ui
-                                    .selectable_label(self.panel == Panel::Clone, "Clone")
-                                    .clicked()
+                                if ui.selectable_label(self.panel == Panel::Clone, "Clone").clicked()
                                 {
                                     go = Some(Panel::Clone);
                                 }
