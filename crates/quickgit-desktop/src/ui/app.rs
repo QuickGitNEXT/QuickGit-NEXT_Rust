@@ -12239,7 +12239,9 @@ impl QuickGitApp {
                                 {
                                     go = Some(Panel::Settings);
                                 }
-                                if ui.selectable_label(self.panel == Panel::Clone, "Clone").clicked()
+                                if ui
+                                    .selectable_label(self.panel == Panel::Clone, "Clone")
+                                    .clicked()
                                 {
                                     go = Some(Panel::Clone);
                                 }
