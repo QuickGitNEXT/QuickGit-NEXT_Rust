@@ -364,8 +364,13 @@ pub struct QuickGitApp {
     profile_repos: Vec<GitHubRepo>,
     profile_followers: Vec<GitHubOwner>,
     profile_following: Vec<GitHubOwner>,
-    profile_tab: usize, // 0 repos 1 followers 2 following
+    profile_tab: usize, // 0 repos 1 followers 2 following (within GitHub)
     profile_page: u32,
+    /// 0 = GitHub, 1 = GitLab (Profiles provider tabs).
+    profile_provider: usize,
+    profile_gl_page: u32,
+    /// True when last page fetch returned a full batch (more may exist).
+    profile_has_more: bool,
     // Hosted repo features (owner/name from remote)
     gh_owner: Option<String>,
     gh_name: Option<String>,
@@ -593,6 +598,9 @@ impl Default for QuickGitApp {
             profile_following: Vec::new(),
             profile_tab: 0,
             profile_page: 1,
+            profile_provider: 0,
+            profile_gl_page: 1,
+            profile_has_more: false,
             gh_owner: None,
             gh_name: None,
             gh_repo_meta: None,
@@ -1225,6 +1233,12 @@ impl QuickGitApp {
                 if !self.profile_loaded
                     && (self.prefs.is_github_logged_in() || self.prefs.is_gitlab_logged_in()) =>
             {
+                // Default tab: GitHub if signed in, else GitLab.
+                if self.prefs.is_github_logged_in() {
+                    self.profile_provider = 0;
+                } else {
+                    self.profile_provider = 1;
+                }
                 self.load_profile();
                 self.profile_loaded = true;
             }
@@ -1455,61 +1469,109 @@ impl QuickGitApp {
     }
 
     fn load_profile(&mut self) {
-        // Prefer explicitly selected GitLab profile from Search; else load signed-in accounts.
-        if self.profile_gl_user.is_some() && self.profile_user.is_none() {
-            if let Some(client) = self.gitlab_client() {
-                match client.list_projects(1) {
-                    Ok(p) => self.profile_gl_projects = p,
-                    Err(e) => self.error_msg = format!("GitLab projects: {e}"),
-                }
+        // Load only the active provider tab (GitHub or GitLab), not both at once.
+        if self.profile_provider == 1 {
+            self.load_profile_gitlab(false);
+        } else {
+            self.load_profile_github(false);
+        }
+    }
+
+    fn load_profile_github(&mut self, append: bool) {
+        let Some(client) = self.github_client() else {
+            if !self.prefs.is_gitlab_logged_in() {
+                self.error_msg =
+                    "Sign in to GitHub or GitLab under Credentials.".into();
             }
             return;
+        };
+        if !append {
+            self.profile_page = 1;
+            self.profile_repos.clear();
+            self.profile_followers.clear();
+            self.profile_following.clear();
         }
-        if let Some(client) = self.github_client() {
-            match client.whoami() {
-                Ok(u) => {
-                    let login = u.login.clone();
-                    self.profile_user = Some(u);
-                    self.prefs.github_username = Some(login.clone());
-                    let _ = self.prefs.save();
-                    match client.list_user_repos(self.profile_page) {
-                        Ok(r) => self.profile_repos = r,
-                        Err(e) => self.error_msg = format!("repos: {e}"),
+        let page = self.profile_page.max(1);
+        match client.whoami() {
+            Ok(u) => {
+                let login = u.login.clone();
+                self.profile_user = Some(u);
+                self.prefs.github_username = Some(login.clone());
+                let _ = self.prefs.save();
+                match client.list_user_repos(page) {
+                    Ok(r) => {
+                        self.profile_has_more = r.len() >= 50;
+                        if append {
+                            self.profile_repos.extend(r);
+                        } else {
+                            self.profile_repos = r;
+                        }
                     }
-                    match client.list_followers(&login, self.profile_page) {
-                        Ok(f) => self.profile_followers = f,
+                    Err(e) => self.error_msg = format!("repos: {e}"),
+                }
+                if self.profile_tab == 1 {
+                    match client.list_followers(&login, page) {
+                        Ok(f) => {
+                            self.profile_has_more = f.len() >= 50;
+                            if append {
+                                self.profile_followers.extend(f);
+                            } else {
+                                self.profile_followers = f;
+                            }
+                        }
                         Err(e) => self.error_msg = format!("followers: {e}"),
                     }
-                    match client.list_following(&login, self.profile_page) {
-                        Ok(f) => self.profile_following = f,
+                } else if self.profile_tab == 2 {
+                    match client.list_following(&login, page) {
+                        Ok(f) => {
+                            self.profile_has_more = f.len() >= 50;
+                            if append {
+                                self.profile_following.extend(f);
+                            } else {
+                                self.profile_following = f;
+                            }
+                        }
                         Err(e) => self.error_msg = format!("following: {e}"),
                     }
-                    self.status_msg = format!("Loaded GitHub profile for {login}");
                 }
-                Err(e) => self.error_msg = format!("GitHub profile: {e}"),
+                self.status_msg = format!("Loaded GitHub profile for {login}");
             }
+            Err(e) => self.error_msg = format!("GitHub profile: {e}"),
         }
-        if let Some(client) = self.gitlab_client() {
-            match client.whoami() {
-                Ok(u) => {
-                    self.profile_gl_user = Some(u.clone());
-                    self.prefs.gitlab_username = Some(u.username.clone());
-                    let _ = self.prefs.save();
-                    match client.list_projects(1) {
-                        Ok(p) => self.profile_gl_projects = p,
-                        Err(e) => tracing::warn!("GitLab projects: {e}"),
-                    }
-                    self.status_msg = format!("Loaded GitLab profile for @{}", u.username);
-                }
-                Err(e) => {
-                    if self.profile_user.is_none() {
-                        self.error_msg = format!("GitLab profile: {e}");
-                    }
-                }
+    }
+
+    fn load_profile_gitlab(&mut self, append: bool) {
+        let Some(client) = self.gitlab_client() else {
+            if !self.prefs.is_github_logged_in() {
+                self.error_msg =
+                    "Sign in to GitHub or GitLab under Credentials.".into();
             }
+            return;
+        };
+        if !append {
+            self.profile_gl_page = 1;
+            self.profile_gl_projects.clear();
         }
-        if self.profile_user.is_none() && self.profile_gl_user.is_none() {
-            self.error_msg = "Sign in to GitHub or GitLab under Credentials.".into();
+        let page = self.profile_gl_page.max(1);
+        match client.whoami() {
+            Ok(u) => {
+                self.profile_gl_user = Some(u.clone());
+                self.prefs.gitlab_username = Some(u.username.clone());
+                let _ = self.prefs.save();
+                match client.list_projects(page) {
+                    Ok(p) => {
+                        self.profile_has_more = p.len() >= 50;
+                        if append {
+                            self.profile_gl_projects.extend(p);
+                        } else {
+                            self.profile_gl_projects = p;
+                        }
+                    }
+                    Err(e) => self.error_msg = format!("GitLab projects: {e}"),
+                }
+                self.status_msg = format!("Loaded GitLab profile for @{}", u.username);
+            }
+            Err(e) => self.error_msg = format!("GitLab profile: {e}"),
         }
     }
 
@@ -9447,18 +9509,25 @@ impl QuickGitApp {
     }
 
     fn ui_profile(&mut self, ui: &mut egui::Ui) {
-        // Credentials lives on Profiles (Material phone): top-right control.
+        let gh_ok = self.prefs.is_github_logged_in();
+        let gl_ok = self.prefs.is_gitlab_logged_in();
+        let pal = crate::ui::theme::current();
+
+        // Header + Credentials.
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Profiles").size(18.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Credentials").clicked() {
                     self.show_panel(Panel::Credentials);
                 }
+                if ui.button("↻").clicked() {
+                    self.load_profile();
+                }
             });
         });
         ui.add_space(8.0);
 
-        if !self.prefs.is_github_logged_in() && !self.prefs.is_gitlab_logged_in() {
+        if !gh_ok && !gl_ok {
             ui.label("Sign in on the Credentials page first (GitHub or GitLab).");
             if Self::primary_button(ui, "Go to Credentials").clicked() {
                 self.panel = Panel::Credentials;
@@ -9466,117 +9535,141 @@ impl QuickGitApp {
             return;
         }
 
-        // GitLab account card (Profiles supports GitLab in addition to GitHub).
-        if let Some(u) = self.profile_gl_user.clone() {
-            let pal = crate::ui::theme::current();
-            ui.label(
-                egui::RichText::new("GitLab")
-                    .size(16.0)
-                    .strong()
-                    .color(pal.text),
-            );
-            ui.label(
-                egui::RichText::new(format!(
-                    "@{}{}",
-                    u.username,
-                    u.name
-                        .as_ref()
-                        .map(|n| format!(" · {n}"))
-                        .unwrap_or_default()
-                ))
-                .size(15.0)
-                .strong(),
-            );
-            if let Some(bio) = &u.bio {
-                ui.label(bio);
-            }
-            ui.horizontal(|ui| {
-                if let Some(url) = &u.web_url {
-                    if ui.small_button("Open on GitLab").clicked() {
-                        let _ = open::that(url);
-                    }
+        // Provider tabs — only one profile at a time (no stacked list).
+        ui.horizontal(|ui| {
+            if gh_ok {
+                let sel = self.profile_provider == 0;
+                if ui.selectable_label(sel, "GitHub").clicked() && !sel {
+                    self.profile_provider = 0;
+                    self.profile_page = 1;
+                    self.profile_has_more = false;
+                    self.load_profile_github(false);
                 }
-                ui.label(self.prefs.gitlab_host_effective());
+            }
+            if gl_ok {
+                let sel = self.profile_provider == 1;
+                if ui.selectable_label(sel, "GitLab").clicked() && !sel {
+                    self.profile_provider = 1;
+                    self.profile_gl_page = 1;
+                    self.profile_has_more = false;
+                    self.load_profile_gitlab(false);
+                }
+            }
+        });
+        // If only one provider is signed in, force that tab.
+        if gh_ok && !gl_ok {
+            self.profile_provider = 0;
+        } else if gl_ok && !gh_ok {
+            self.profile_provider = 1;
+        }
+        ui.add_space(10.0);
+
+        // One vertical scroll for the whole profile (phone-safe).
+        egui::ScrollArea::vertical()
+            .id_salt("profile_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if self.profile_provider == 1 {
+                    self.ui_profile_gitlab_body(ui, &pal);
+                } else {
+                    self.ui_profile_github_body(ui, &pal);
+                }
             });
-            if !self.profile_gl_projects.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("Projects")
-                        .size(14.0)
-                        .strong()
-                        .color(pal.muted),
-                );
-                for r in self.profile_gl_projects.iter().take(12) {
+    }
+
+    fn ui_profile_github_body(&mut self, ui: &mut egui::Ui, pal: &crate::ui::theme::Palette) {
+        if self.profile_user.is_none() && self.prefs.is_github_logged_in() {
+            ui.label("Loading GitHub profile…");
+            if ui.button("Load").clicked() {
+                self.load_profile_github(false);
+            }
+            return;
+        }
+        let Some(u) = self.profile_user.clone() else {
+            ui.label("Sign in to GitHub under Credentials.");
+            return;
+        };
+
+        ui.label(
+            egui::RichText::new(u.name.as_deref().unwrap_or(&u.login))
+                .size(18.0)
+                .strong(),
+        );
+        ui.label(
+            egui::RichText::new(format!("@{}", u.login))
+                .size(13.0)
+                .color(pal.muted),
+        );
+        if let Some(bio) = &u.bio {
+            ui.label(egui::RichText::new(bio).size(12.5).color(pal.muted));
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{} public repos", u.public_repos.unwrap_or(0)));
+            ui.label(format!("{} followers", u.followers.unwrap_or(0)));
+            ui.label(format!("{} following", u.following.unwrap_or(0)));
+        });
+        ui.add_space(10.0);
+
+        // Sub-tabs: Repos / Followers / Following
+        ui.horizontal(|ui| {
+            for (i, label) in [(0, "Repos"), (1, "Followers"), (2, "Following")] {
+                if ui
+                    .selectable_label(self.profile_tab == i, label)
+                    .clicked()
+                {
+                    self.profile_tab = i;
+                    self.profile_page = 1;
+                    self.profile_has_more = false;
+                    self.load_profile_github(false);
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        match self.profile_tab {
+            1 => {
+                if self.profile_followers.is_empty() {
+                    ui.label("(no followers loaded)");
+                }
+                for f in self.profile_followers.clone() {
                     ui.horizontal(|ui| {
-                        ui.label(&r.path_with_namespace);
-                        if ui.small_button("Clone").clicked() {
-                            if let Some(url) = r.http_url_to_repo.clone() {
-                                self.clone_url = url;
-                                self.panel = Panel::Clone;
-                            }
+                        ui.strong(&f.login);
+                        if ui.small_button("Open").clicked() {
+                            let _ = open::that(format!("https://github.com/{}", f.login));
                         }
                     });
                 }
             }
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(8.0);
-        }
-
-        if self.prefs.chromebook_mode {
-            let pal = crate::ui::theme::current();
-            ui.horizontal(|ui| {
-                let _ = Self::chip_selected(ui, "GitHub");
-                let _ = Self::chip_outline(ui, "GitLab");
-            });
-            ui.add_space(10.0);
-            if let Some(u) = &self.profile_user {
-                ui.label(
-                    egui::RichText::new(u.name.as_deref().unwrap_or(&u.login))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.label(
-                    egui::RichText::new(format!("@{}", u.login))
-                        .size(13.0)
-                        .color(pal.muted),
-                );
-                if let Some(bio) = &u.bio {
-                    ui.label(egui::RichText::new(bio).size(12.5).color(pal.muted));
+            2 => {
+                if self.profile_following.is_empty() {
+                    ui.label("(not following anyone / none loaded)");
                 }
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("{} public repos", u.public_repos.unwrap_or(0)));
-                    ui.label(format!("{} followers", u.followers.unwrap_or(0)));
-                    ui.label(format!("{} following", u.following.unwrap_or(0)));
-                });
-            } else {
-                ui.label("Loading profile…");
-                if Self::outline_button(ui, "Load").clicked() {
-                    self.load_profile();
+                for f in self.profile_following.clone() {
+                    ui.horizontal(|ui| {
+                        ui.strong(&f.login);
+                        if ui.small_button("Open").clicked() {
+                            let _ = open::that(format!("https://github.com/{}", f.login));
+                        }
+                    });
                 }
-                return;
             }
-            ui.add_space(12.0);
-            ui.label(
-                egui::RichText::new(format!("Your repositories ({})", self.profile_repos.len()))
-                    .size(13.0)
-                    .strong()
-                    .color(pal.muted),
-            );
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            _ => {
+                if self.profile_repos.is_empty() {
+                    ui.label("(no repositories)");
+                }
                 for r in self.profile_repos.clone() {
-                    Self::chrome_card(ui, |ui| {
+                    ui.group(|ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(&r.name).strong());
                             if r.private {
                                 ui.colored_label(pal.danger, "private");
                             } else if r.fork {
-                                ui.label(egui::RichText::new("fork").size(11.5).color(pal.muted));
+                                ui.label(
+                                    egui::RichText::new("fork").size(11.5).color(pal.muted),
+                                );
                             }
                         });
-                        // Outside any row, so that long text wraps at the card edge.
                         if let Some(d) = &r.description {
                             ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
                         }
@@ -9586,147 +9679,121 @@ impl QuickGitApp {
                                 .size(11.5)
                                 .color(pal.muted),
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if Self::primary_button(ui, "Clone").clicked() {
+                            if ui.small_button("Clone").clicked() {
                                 self.clone_github_repo(&r, false);
                             }
-                            if Self::outline_button(ui, "Fork").clicked() {
-                                self.set_status("Fork from the GitHub web UI for now.");
-                            }
-                            if Self::outline_button(ui, "Code").clicked() {
+                            if ui.small_button("Open").clicked() {
                                 let _ = open::that(&r.html_url);
                             }
                         });
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
-            });
-            return;
+            }
         }
 
-        Self::page_title(ui, "Profile", self.prefs.dark);
-        ui.horizontal(|ui| {
-            if ui.button("↻ Reload").clicked() {
-                self.load_profile();
+        ui.add_space(10.0);
+        if self.profile_has_more {
+            if Self::primary_button(ui, "Load more").clicked() {
+                self.profile_page = self.profile_page.saturating_add(1);
+                self.load_profile_github(true);
             }
-            ui.label("Page");
-            if ui.button("−").clicked() && self.profile_page > 1 {
-                self.profile_page -= 1;
-                self.load_profile();
-            }
-            ui.label(format!("{}", self.profile_page));
-            if ui.button("+").clicked() {
-                self.profile_page += 1;
-                self.load_profile();
-            }
-        });
-        if let Some(u) = &self.profile_user {
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(&u.login);
-                    if let Some(n) = &u.name {
-                        ui.label(n);
-                    }
-                });
-                if let Some(bio) = &u.bio {
-                    ui.label(bio);
-                }
-                ui.horizontal(|ui| {
-                    if let Some(c) = &u.company {
-                        ui.label(format!("🏢 {c}"));
-                    }
-                    if let Some(l) = &u.location {
-                        ui.label(format!("📍 {l}"));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(format!("Repos: {}", u.public_repos.unwrap_or(0)));
-                    ui.label(format!("Followers: {}", u.followers.unwrap_or(0)));
-                    ui.label(format!("Following: {}", u.following.unwrap_or(0)));
-                });
-                if let Some(url) = &u.html_url {
-                    if ui.link("Open on GitHub").clicked() {
-                        let _ = open::that(url);
-                    }
-                }
-            });
-        } else {
-            ui.label("Loading profile…");
+        } else if !self.profile_repos.is_empty()
+            || !self.profile_followers.is_empty()
+            || !self.profile_following.is_empty()
+        {
+            ui.label(
+                egui::RichText::new("End of list")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
+        }
+    }
+
+    fn ui_profile_gitlab_body(&mut self, ui: &mut egui::Ui, pal: &crate::ui::theme::Palette) {
+        if self.profile_gl_user.is_none() && self.prefs.is_gitlab_logged_in() {
+            ui.label("Loading GitLab profile…");
             if ui.button("Load").clicked() {
-                self.load_profile();
+                self.load_profile_gitlab(false);
             }
             return;
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (i, label) in ["Repositories", "Followers", "Following"]
-                .iter()
-                .enumerate()
-            {
-                if ui.selectable_label(self.profile_tab == i, *label).clicked() {
-                    self.profile_tab = i;
+        let Some(u) = self.profile_gl_user.clone() else {
+            ui.label("Sign in to GitLab under Credentials.");
+            return;
+        };
+
+        ui.label(
+            egui::RichText::new(u.name.as_deref().unwrap_or(&u.username))
+                .size(18.0)
+                .strong(),
+        );
+        ui.label(
+            egui::RichText::new(format!("@{}", u.username))
+                .size(13.0)
+                .color(pal.muted),
+        );
+        if let Some(bio) = &u.bio {
+            ui.label(egui::RichText::new(bio).size(12.5).color(pal.muted));
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(self.prefs.gitlab_host_effective());
+            if let Some(url) = &u.web_url {
+                if ui.small_button("Open on GitLab").clicked() {
+                    let _ = open::that(url);
                 }
             }
         });
-        ui.separator();
-        match self.profile_tab {
-            1 => {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if self.profile_followers.is_empty() {
-                        ui.label("(no followers loaded)");
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(format!("Projects ({})", self.profile_gl_projects.len()))
+                .size(13.0)
+                .strong()
+                .color(pal.muted),
+        );
+        ui.add_space(8.0);
+
+        if self.profile_gl_projects.is_empty() {
+            ui.label("(no projects)");
+        }
+        for r in self.profile_gl_projects.clone() {
+            ui.group(|ui| {
+                ui.label(egui::RichText::new(&r.path_with_namespace).strong());
+                if let Some(d) = &r.description {
+                    if !d.is_empty() {
+                        ui.label(egui::RichText::new(d).size(12.0).color(pal.muted));
                     }
-                    for f in &self.profile_followers {
-                        ui.horizontal(|ui| {
-                            ui.strong(&f.login);
-                            if ui.small_button("Open").clicked() {
-                                let _ = open::that(format!("https://github.com/{}", f.login));
-                            }
-                        });
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Clone").clicked() {
+                        if let Some(url) = r.http_url_to_repo.clone() {
+                            self.clone_url = url;
+                            self.show_panel(Panel::Clone);
+                        }
                     }
-                });
-            }
-            2 => {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if self.profile_following.is_empty() {
-                        ui.label("(not following anyone / none loaded)");
-                    }
-                    for f in &self.profile_following {
-                        ui.horizontal(|ui| {
-                            ui.strong(&f.login);
-                            if ui.small_button("Open").clicked() {
-                                let _ = open::that(format!("https://github.com/{}", f.login));
-                            }
-                        });
-                    }
-                });
-            }
-            _ => {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if self.profile_repos.is_empty() {
-                        ui.label("(no repositories)");
-                    }
-                    for r in &self.profile_repos {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&r.full_name);
-                                if r.private {
-                                    ui.label("private");
-                                }
-                                if let Some(s) = r.stargazers_count {
-                                    ui.label(format!("★ {s}"));
-                                }
-                            });
-                            if let Some(d) = &r.description {
-                                ui.label(d);
-                            }
-                            if ui.small_button("Open on GitHub").clicked() {
-                                let _ = open::that(&r.html_url);
-                            }
-                        });
+                    if ui.small_button("Open").clicked() {
+                        let _ = open::that(&r.web_url);
                     }
                 });
+            });
+            ui.add_space(6.0);
+        }
+
+        ui.add_space(10.0);
+        if self.profile_has_more {
+            if Self::primary_button(ui, "Load more").clicked() {
+                self.profile_gl_page = self.profile_gl_page.saturating_add(1);
+                self.load_profile_gitlab(true);
             }
+        } else if !self.profile_gl_projects.is_empty() {
+            ui.label(
+                egui::RichText::new("End of list")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
         }
     }
 

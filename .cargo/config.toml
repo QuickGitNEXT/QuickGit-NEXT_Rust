@@ -1,0 +1,7 @@
+# Statically link the MSVC C runtime on Windows so the app does not depend on
+# vcruntime140.dll / MSVCP140.dll (Visual C++ Redistributable).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

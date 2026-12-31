@@ -363,6 +363,9 @@ jobs:
 
       - name: Build release binary
         shell: bash
+        env:
+          # Bundle the MSVC CRT so users do not need vcruntime140 / VC redist.
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
