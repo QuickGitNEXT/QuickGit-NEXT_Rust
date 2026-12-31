@@ -9226,18 +9226,17 @@ impl QuickGitApp {
         ui.label("Layout");
         ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
         ui.horizontal(|ui| {
-            if allows_classic_layout(ui.ctx()) {
-                if ui
+            if allows_classic_layout(ui.ctx())
+                && ui
                     .selectable_label(self.prefs.layout_mode_id() == "classic", "Classic")
                     .clicked()
-                {
-                    self.prefs.set_layout_mode("classic");
-                    self.theme_applied = None;
-                    if let Err(error) = self.prefs.save() {
-                        self.set_error(format!("Could not save UI mode: {error}"));
-                    } else {
-                        self.set_status("Classic layout enabled.");
-                    }
+            {
+                self.prefs.set_layout_mode("classic");
+                self.theme_applied = None;
+                if let Err(error) = self.prefs.save() {
+                    self.set_error(format!("Could not save UI mode: {error}"));
+                } else {
+                    self.set_status("Classic layout enabled.");
                 }
             }
             if ui
