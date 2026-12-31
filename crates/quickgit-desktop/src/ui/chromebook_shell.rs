@@ -484,7 +484,6 @@ pub fn title_bar_with_header(
     title_bar(ui, tabs, active, header_label, items, false)
 }
 
-
 /// One destination in the Material (Kotlin NEXT) floating navigation bar.
 pub struct MaterialNavItem {
     pub icon: ChromeIcon,
@@ -512,24 +511,17 @@ pub fn material_floating_nav(
     let mut clicked = None;
     ui.horizontal(|ui| {
         ui.add_space(left.max(0.0));
-        let bar_rect = egui::Rect::from_min_size(
-            ui.cursor().min,
-            egui::vec2(bar_w, bar_h),
-        );
+        let bar_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(bar_w, bar_h));
         // Elevated surface pill
         let rounding = Rounding::same(28.0);
-        ui.painter().rect_filled(
-            bar_rect,
-            rounding,
-            {
-                let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
-                if sum < 380 {
-                    Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 235)
-                }
-            },
-        );
+        ui.painter().rect_filled(bar_rect, rounding, {
+            let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
+            if sum < 380 {
+                Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+            }
+        });
         ui.painter().rect_stroke(
             bar_rect,
             rounding,
@@ -547,22 +539,15 @@ pub fn material_floating_nav(
             if resp.clicked() {
                 clicked = Some(i);
             }
-            let content = if item.selected {
-                accent
-            } else {
-                pal.muted
-            };
+            let content = if item.selected { accent } else { pal.muted };
             // Active tonal pill behind icon
             if item.selected {
                 let pill = egui::Rect::from_center_size(
                     egui::pos2(slot.center().x, slot.min.y + 22.0),
                     egui::vec2(40.0, 28.0),
                 );
-                ui.painter().rect_filled(
-                    pill,
-                    Rounding::same(14.0),
-                    accent.gamma_multiply(0.22),
-                );
+                ui.painter()
+                    .rect_filled(pill, Rounding::same(14.0), accent.gamma_multiply(0.22));
             }
             let icon_rect = egui::Rect::from_center_size(
                 egui::pos2(slot.center().x, slot.min.y + 22.0),
