@@ -901,6 +901,12 @@ impl OpenRepo {
         let sig = self.signature_with(name, email)?;
         let summary = commit.summary().unwrap_or(commit_id);
         let message = format!("Revert \"{}\"\n\nThis reverts commit {}.", summary, oid);
+        // Update files and index before moving HEAD. The default (safe) checkout
+        // fails rather than overwrite uncommitted changes.
+        repo.checkout_tree(
+            tree.as_object(),
+            Some(git2::build::CheckoutBuilder::new().safe()),
+        )?;
         let new_oid = repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &[&head])?;
         Ok(format!("{:.8}", new_oid))
     }

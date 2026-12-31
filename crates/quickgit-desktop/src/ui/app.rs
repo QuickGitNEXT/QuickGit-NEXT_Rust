@@ -8420,6 +8420,18 @@ impl QuickGitApp {
                 ui.heading("Past code");
             });
             ui.add_space(6.0);
+            // Commit cards carry no buttons on phone, so the actions live here.
+            if let Some(sid) = self.history_selected_id.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    if Self::outline_button(ui, "Cherry-pick").clicked() {
+                        do_cherry = Some(sid.clone());
+                    }
+                    if Self::outline_button(ui, "Revert").clicked() {
+                        do_revert = Some(sid.clone());
+                    }
+                });
+                ui.add_space(6.0);
+            }
             self.ui_history_past_code(ui, &mut open_file, &mut tree_nav, &mut do_reset);
         } else {
             Self::split(ui, stacked, 2, |column, col| {
