@@ -4185,16 +4185,16 @@ impl eframe::App for QuickGitApp {
             crate::ui::theme::apply(ctx, palette, dark);
             if material {
                 ctx.style_mut(|style| {
-                    let r = egui::Rounding::same(16.0);
+                    let r = egui::Rounding::same(16.0_f32);
                     style.visuals.widgets.noninteractive.rounding = r;
                     style.visuals.widgets.inactive.rounding = r;
                     style.visuals.widgets.hovered.rounding = r;
                     style.visuals.widgets.active.rounding = r;
                     style.visuals.widgets.open.rounding = r;
-                    style.visuals.window_rounding = egui::Rounding::same(20.0);
-                    style.visuals.menu_rounding = egui::Rounding::same(12.0);
-                    style.spacing.button_padding = egui::vec2(14.0, 10.0);
-                    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+                    style.visuals.window_rounding = egui::Rounding::same(20.0_f32);
+                    style.visuals.menu_rounding = egui::Rounding::same(12.0_f32);
+                    style.spacing.button_padding = egui::vec2(14.0_f32, 10.0_f32);
+                    style.spacing.item_spacing = egui::vec2(10.0_f32, 10.0_f32);
                 });
             }
             // Chromebook mode draws its own title bar.

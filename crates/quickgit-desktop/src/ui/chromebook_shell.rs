@@ -504,16 +504,16 @@ pub fn material_floating_nav(
     let outer_v_pad = 8.0_f32;
     let bar_h = 64.0_f32;
     let avail = ui.available_width();
-    let bar_w = (avail - outer_h_pad * 2.0).clamp(200.0, max_w);
-    let left = (avail - bar_w) * 0.5;
+    let bar_w = (avail - outer_h_pad * 2.0_f32).clamp(200.0_f32, max_w);
+    let left = (avail - bar_w) * 0.5_f32;
 
     ui.add_space(outer_v_pad);
     let mut clicked = None;
     ui.horizontal(|ui| {
-        ui.add_space(left.max(0.0));
+        ui.add_space(left.max(0.0_f32));
         let bar_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(bar_w, bar_h));
         // Elevated surface pill
-        let rounding = Rounding::same(28.0);
+        let rounding = Rounding::same(28.0_f32);
         ui.painter().rect_filled(bar_rect, rounding, {
             let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
             if sum < 380 {
@@ -525,7 +525,7 @@ pub fn material_floating_nav(
         ui.painter().rect_stroke(
             bar_rect,
             rounding,
-            Stroke::new(1.0, pal.border.gamma_multiply(0.7)),
+            Stroke::new(1.0_f32, pal.border.gamma_multiply(0.7_f32)),
         );
 
         let n = items.len().max(1) as f32;
@@ -543,22 +543,22 @@ pub fn material_floating_nav(
             // Active tonal pill behind icon
             if item.selected {
                 let pill = egui::Rect::from_center_size(
-                    egui::pos2(slot.center().x, slot.min.y + 22.0),
-                    egui::vec2(40.0, 28.0),
+                    egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
+                    egui::vec2(40.0_f32, 28.0_f32),
                 );
                 ui.painter()
-                    .rect_filled(pill, Rounding::same(14.0), accent.gamma_multiply(0.22));
+                    .rect_filled(pill, Rounding::same(14.0_f32), accent.gamma_multiply(0.22_f32));
             }
             let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(slot.center().x, slot.min.y + 22.0),
-                egui::Vec2::splat(18.0),
+                egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
+                egui::Vec2::splat(18.0_f32),
             );
             paint_chrome_icon(ui.painter(), icon_rect, item.icon, content);
             ui.painter().text(
-                egui::pos2(slot.center().x, slot.min.y + 48.0),
+                egui::pos2(slot.center().x, slot.min.y + 48.0_f32),
                 Align2::CENTER_CENTER,
                 item.label,
-                FontId::proportional(10.5),
+                FontId::proportional(10.5_f32),
                 content,
             );
         }
