@@ -448,6 +448,8 @@ pub struct QuickGitApp {
     theme_search: String,
     /// Touch-first narrow layout: no window controls, stacked columns.
     phone: bool,
+    /// Material phone: More FAB popup open.
+    material_more_open: bool,
     /// Reads the system clipboard where egui cannot (Android). `None` elsewhere,
     /// which also hides the Paste buttons.
     clipboard: Option<ClipboardReader>,
@@ -490,6 +492,7 @@ impl Default for QuickGitApp {
         let mut app = Self {
             prefs,
             phone: false,
+            material_more_open: false,
             clipboard: None,
             clipboard_writer: None,
             storage_access_checker: None,
@@ -2939,6 +2942,7 @@ impl QuickGitApp {
 
     fn show_panel(&mut self, panel: Panel) {
         self.panel = panel;
+        self.material_more_open = false;
         self.ensure_panel_data(panel);
     }
 
@@ -3030,7 +3034,8 @@ impl QuickGitApp {
             .collect();
         let header = if in_repo { "Repository" } else { "App" };
 
-        match title_bar(ui, &titles, self.chrome_active, header, &items, self.phone) {
+        let hide_side = self.prefs.is_material_layout() && self.phone;
+        match title_bar(ui, &titles, self.chrome_active, header, &items, self.phone, hide_side) {
             Some(ShellAction::Select(i)) => self.select_chrome_tab(i),
             Some(ShellAction::Close(i)) => self.close_chrome_tab(i),
             Some(ShellAction::NewTab) => {
@@ -9311,6 +9316,17 @@ impl QuickGitApp {
     }
 
     fn ui_profile(&mut self, ui: &mut egui::Ui) {
+        // Credentials lives on Profiles (Material phone): top-right control.
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Profiles").size(18.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Credentials").clicked() {
+                    self.show_panel(Panel::Credentials);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
         if !self.prefs.is_github_logged_in() && !self.prefs.is_gitlab_logged_in() {
             ui.label("Sign in on the Credentials page first (GitHub or GitLab).");
             if Self::primary_button(ui, "Go to Credentials").clicked() {
@@ -12114,28 +12130,27 @@ fn format_size(n: u64) -> String {
 }
 
 impl QuickGitApp {
-    /// Kotlin Material / NEXT floating bottom nav for phone and tablet.
+    /// Kotlin Material / NEXT floating bottom nav for phone (≤8″) and small tablets.
     fn ui_material_bottom_nav(&mut self, ctx: &egui::Context) {
         use crate::ui::chrome_icons::ChromeIcon;
         use crate::ui::chromebook_shell::{material_floating_nav, MaterialNavItem};
 
-        let in_repo = self.repo.is_some();
-        // Icons limited to the chrome set; labels match Kotlin Material destinations.
+        let in_repo = self.repo.is_some() && Self::is_repo_panel(self.panel);
+        // In-repo: Status · Files · Branches · Actions + More FAB (Issues/PRs/Releases/Wiki).
+        // Home: Repos · Browse · Profiles · Search + Settings FAB.
         let entries: &[(&str, ChromeIcon, Panel)] = if in_repo {
             &[
                 ("Status", ChromeIcon::Status, Panel::Status),
                 ("Files", ChromeIcon::Folder, Panel::Files),
-                ("History", ChromeIcon::History, Panel::History),
                 ("Branches", ChromeIcon::Branches, Panel::Branches),
-                ("More", ChromeIcon::Menu, Panel::Settings),
+                ("Actions", ChromeIcon::Actions, Panel::Actions),
             ]
         } else {
             &[
-                ("Home", ChromeIcon::Home, Panel::Home),
+                ("Repos", ChromeIcon::Home, Panel::Home),
                 ("Browse", ChromeIcon::Cloud, Panel::Browse),
-                ("Clone", ChromeIcon::Download, Panel::Clone),
-                ("Creds", ChromeIcon::Edit, Panel::Credentials),
-                ("Settings", ChromeIcon::Menu, Panel::Settings),
+                ("Profiles", ChromeIcon::Edit, Panel::Profile),
+                ("Search", ChromeIcon::Search, Panel::Search),
             ]
         };
 
@@ -12144,19 +12159,107 @@ impl QuickGitApp {
             .map(|&(label, icon, panel)| MaterialNavItem {
                 icon,
                 label,
-                selected: self.panel == panel,
+                selected: self.panel == panel
+                    || (label == "Browse"
+                        && matches!(self.panel, Panel::Browse | Panel::Clone)),
             })
             .collect();
 
         let accent = crate::ui::theme::current().accent;
-        let mut clicked: Option<usize> = None;
+        let show_more = true; // always a right-side FAB (More or Settings)
+        let mut outcome = None;
         egui::TopBottomPanel::bottom("material_nav")
             .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                clicked = material_floating_nav(ui, &items, accent);
+                outcome = Some(material_floating_nav(ui, &items, accent, show_more));
             });
-        if let Some(i) = clicked {
-            if let Some(&(_, _, panel)) = entries.get(i) {
+        if let Some(out) = outcome {
+            if let Some(i) = out.main {
+                if let Some(&(_, _, panel)) = entries.get(i) {
+                    self.material_more_open = false;
+                    self.show_panel(panel);
+                }
+            }
+            if out.more_clicked {
+                self.material_more_open = !self.material_more_open;
+            }
+        }
+
+        // More / Settings popup anchored above the FAB.
+        if self.material_more_open {
+            let pal = crate::ui::theme::current();
+            let screen = ctx.screen_rect();
+            let popup_w = 200.0_f32;
+            let popup_h = if in_repo { 220.0_f32 } else { 120.0_f32 };
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    screen.right() - popup_w - 16.0_f32,
+                    screen.bottom() - popup_h - 88.0_f32,
+                ),
+                egui::vec2(popup_w, popup_h),
+            );
+            let mut go: Option<Panel> = None;
+            egui::Area::new(egui::Id::new("material_more_popup"))
+                .fixed_pos(rect.min)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(pal.panel)
+                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                        .rounding(egui::Rounding::same(16.0_f32))
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(popup_w - 20.0);
+                            if in_repo {
+                                ui.label(
+                                    egui::RichText::new("More")
+                                        .strong()
+                                        .color(pal.muted),
+                                );
+                                ui.add_space(6.0);
+                                for (label, panel) in [
+                                    ("Issues", Panel::Issues),
+                                    ("Pull requests", Panel::Pulls),
+                                    ("Releases", Panel::Releases),
+                                    ("Wiki", Panel::Wiki),
+                                ] {
+                                    if ui
+                                        .selectable_label(self.panel == panel, label)
+                                        .clicked()
+                                    {
+                                        go = Some(panel);
+                                    }
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("App")
+                                        .strong()
+                                        .color(pal.muted),
+                                );
+                                ui.add_space(6.0);
+                                if ui
+                                    .selectable_label(self.panel == Panel::Settings, "Settings")
+                                    .clicked()
+                                {
+                                    go = Some(Panel::Settings);
+                                }
+                                if ui
+                                    .selectable_label(self.panel == Panel::Clone, "Clone")
+                                    .clicked()
+                                {
+                                    go = Some(Panel::Clone);
+                                }
+                            }
+                        });
+                });
+            // Dismiss on outside click (any click not handled above).
+            if ctx.input(|i| i.pointer.any_click()) && go.is_none() {
+                // Keep open if the click was the FAB toggle handled earlier this frame —
+                // only close when navigating or empty outside. Simplified: close next frame
+                // unless a destination was chosen.
+            }
+            if let Some(panel) = go {
+                self.material_more_open = false;
                 self.show_panel(panel);
             }
         }

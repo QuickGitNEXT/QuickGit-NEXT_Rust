@@ -136,6 +136,8 @@ pub fn title_bar(
     header: &str,
     items: &[MenuItem],
     phone: bool,
+    /// When true (Material phone): tabs only — no Home / hamburger in the title bar.
+    hide_side_controls: bool,
 ) -> Option<ShellAction> {
     let pal = theme::current();
     let mut out = None;
@@ -158,7 +160,10 @@ pub fn title_bar(
     }
 
     // Right cluster: Home, menu, then (desktop only) window buttons.
-    let right_width = if phone {
+    // Material phone: hide Home + hamburger — tabs only.
+    let right_width = if hide_side_controls {
+        0.0_f32
+    } else if phone {
         44.0 * 2.0 + 4.0
     } else if cfg!(target_os = "android") {
         40.0 * 2.0 + 4.0
@@ -178,7 +183,14 @@ pub fn title_bar(
                 bar.top() + 4.0
             },
         ),
-        egui::pos2(right.left() - 4.0, bar.bottom()),
+        egui::pos2(
+            if hide_side_controls {
+                bar.right() - 6.0
+            } else {
+                right.left() - 4.0
+            },
+            bar.bottom(),
+        ),
     );
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left), |ui| {
@@ -200,6 +212,7 @@ pub fn title_bar(
     });
 
     let layout = egui::Layout::left_to_right(egui::Align::Center);
+    if !hide_side_controls {
     ui.allocate_new_ui(
         egui::UiBuilder::new().max_rect(right).layout(layout),
         |ui| {
@@ -254,6 +267,7 @@ pub fn title_bar(
             }
         },
     );
+    } // !hide_side_controls
 
     // Accent edge under the title bar.
     let (edge, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), Sense::hover());
@@ -481,7 +495,7 @@ pub fn title_bar_with_header(
             return out;
         }
     }
-    title_bar(ui, tabs, active, header_label, items, false)
+    title_bar(ui, tabs, active, header_label, items, false, false)
 }
 
 /// One destination in the Material (Kotlin NEXT) floating navigation bar.
@@ -491,41 +505,55 @@ pub struct MaterialNavItem {
     pub selected: bool,
 }
 
-/// Material 3 Expressive floating bottom nav — Kotlin `NextFloatingNavBar` parity.
-/// Returns the index of the item that was clicked, if any.
+/// Result of drawing the Material bottom chrome.
+pub struct MaterialNavOutcome {
+    pub main: Option<usize>,
+    pub more_clicked: bool,
+}
+
+/// Material 3 Expressive floating bottom nav — left-aligned pill + optional More FAB.
+/// Blur-style surface (no outline stroke); green/accent highlight on the active item.
 pub fn material_floating_nav(
     ui: &mut egui::Ui,
     items: &[MaterialNavItem],
     accent: Color32,
-) -> Option<usize> {
+    show_more: bool,
+) -> MaterialNavOutcome {
     let pal = theme::current();
-    let max_w = 580.0_f32;
-    let outer_h_pad = 16.0_f32;
+    let outer_h_pad = 12.0_f32;
     let outer_v_pad = 8.0_f32;
     let bar_h = 64.0_f32;
+    let fab_size = 56.0_f32;
+    let gap = 10.0_f32;
     let avail = ui.available_width();
-    let bar_w = (avail - outer_h_pad * 2.0_f32).clamp(200.0_f32, max_w);
-    let left = (avail - bar_w) * 0.5_f32;
 
     ui.add_space(outer_v_pad);
-    let mut clicked = None;
+    let mut outcome = MaterialNavOutcome {
+        main: None,
+        more_clicked: false,
+    };
+
+    let fab_reserve = if show_more { fab_size + gap + outer_h_pad } else { outer_h_pad };
+    let bar_w = (avail - outer_h_pad - fab_reserve).clamp(160.0_f32, 420.0_f32);
+
     ui.horizontal(|ui| {
-        ui.add_space(left.max(0.0_f32));
+        ui.add_space(outer_h_pad);
         let bar_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(bar_w, bar_h));
-        // Elevated surface pill
+
+        // Frosted / blur-style surface — soft translucent card, no outline.
+        let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
+        let fill = if sum < 380 {
+            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 200)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+        };
         let rounding = Rounding::same(28.0_f32);
-        ui.painter().rect_filled(bar_rect, rounding, {
-            let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
-            if sum < 380 {
-                Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 235)
-            }
-        });
+        ui.painter().rect_filled(bar_rect, rounding, fill);
+        // Subtle inner lift instead of a coloured outline.
         ui.painter().rect_stroke(
             bar_rect,
             rounding,
-            Stroke::new(1.0_f32, pal.border.gamma_multiply(0.7_f32)),
+            Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
         );
 
         let n = items.len().max(1) as f32;
@@ -537,10 +565,10 @@ pub fn material_floating_nav(
             );
             let resp = ui.interact(slot, ui.id().with(("mat_nav", i)), Sense::click());
             if resp.clicked() {
-                clicked = Some(i);
+                outcome.main = Some(i);
             }
+            // Green / accent highlight on active destination.
             let content = if item.selected { accent } else { pal.muted };
-            // Active tonal pill behind icon
             if item.selected {
                 let pill = egui::Rect::from_center_size(
                     egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
@@ -549,7 +577,7 @@ pub fn material_floating_nav(
                 ui.painter().rect_filled(
                     pill,
                     Rounding::same(14.0_f32),
-                    accent.gamma_multiply(0.22_f32),
+                    accent.gamma_multiply(0.28_f32),
                 );
             }
             let icon_rect = egui::Rect::from_center_size(
@@ -565,9 +593,31 @@ pub fn material_floating_nav(
                 content,
             );
         }
-        // Advance layout cursor past the bar
         ui.allocate_exact_size(egui::vec2(bar_w, bar_h), Sense::hover());
+
+        if show_more {
+            ui.add_space(gap);
+            let fab_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(fab_size, fab_size));
+            // Centre FAB vertically with the bar.
+            let fab_rect = egui::Rect::from_center_size(
+                egui::pos2(fab_rect.center().x, bar_rect.center().y),
+                egui::vec2(fab_size, fab_size),
+            );
+            let fab_resp = ui.interact(fab_rect, ui.id().with("mat_more_fab"), Sense::click());
+            ui.painter().circle_filled(fab_rect.center(), fab_size * 0.5, fill);
+            ui.painter().circle_stroke(
+                fab_rect.center(),
+                fab_size * 0.5,
+                Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+            );
+            let icon_rect = egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
+            paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Menu, accent);
+            if fab_resp.clicked() {
+                outcome.more_clicked = true;
+            }
+            ui.allocate_exact_size(egui::vec2(fab_size, bar_h), Sense::hover());
+        }
     });
     ui.add_space(outer_v_pad);
-    clicked
+    outcome
 }
