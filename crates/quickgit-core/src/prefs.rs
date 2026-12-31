@@ -247,11 +247,7 @@ impl Prefs {
         if prefs.chromebook_mode && prefs.layout_mode_id() == "classic" {
             prefs.layout_mode = "chromebook".into();
         }
-        if prefs.is_material_layout() || prefs.is_chromebook_layout() {
-            prefs.chromebook_mode = true;
-        } else {
-            prefs.chromebook_mode = false;
-        }
+        prefs.chromebook_mode = prefs.is_material_layout() || prefs.is_chromebook_layout();
         // Normalize stored spelling.
         prefs.layout_mode = prefs.layout_mode_id().to_string();
         prefs
