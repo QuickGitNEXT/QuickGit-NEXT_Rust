@@ -1079,9 +1079,8 @@ impl QuickGitApp {
                     .map(|(n, _)| n.clone())
             });
         if let Some(path) = first_path {
-            match HistoryService::read_file(&repo, &id, &path) {
-                Ok(content) => self.history_file_view = Some((path, content)),
-                Err(_) => {}
+            if let Ok(content) = HistoryService::read_file(&repo, &id, &path) {
+                self.history_file_view = Some((path, content));
             }
         }
     }
@@ -8451,7 +8450,7 @@ impl QuickGitApp {
                                     .rounding(egui::Rounding::same(8.0))
                                     .inner_margin(egui::Margin::same(8.0))
                                     .stroke(egui::Stroke::new(
-                                        1.0,
+                                        1.0_f32,
                                         if selected {
                                             pal.accent
                                         } else {
