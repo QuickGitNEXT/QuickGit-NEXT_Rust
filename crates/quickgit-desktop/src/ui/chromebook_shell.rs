@@ -468,7 +468,8 @@ pub fn title_bar_with_header(
                         if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                         }
-                        if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
+                        if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked()
+                        {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
