@@ -10,6 +10,11 @@ pub struct Prefs {
     /// Missing in older prefs files, so those continue to default to Rust Mode.
     #[serde(default)]
     pub chromebook_mode: bool,
+    /// Layout shell: "classic" | "chromebook" | "material".
+    /// Material is the Kotlin M3 Expressive floating-nav layout (optional, not default).
+    /// Older prefs without this field migrate from `chromebook_mode`.
+    #[serde(default = "default_layout_mode")]
+    pub layout_mode: String,
     /// Theme id as used by the Kotlin apps ("ACCENT", "NORD", ...).
     #[serde(default = "default_style")]
     pub color_style: String,
@@ -50,6 +55,19 @@ fn default_style() -> String {
     "ACCENT".to_string()
 }
 
+fn default_layout_mode() -> String {
+    // Preserve historical defaults: Android ships Chromebook chrome; desktop is Classic.
+    #[cfg(target_os = "android")]
+    {
+        "chromebook".to_string()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "classic".to_string()
+    }
+}
+
+
 /// True when we can create (or already have) the directory tree under `path`.
 fn can_create_under(path: &std::path::Path) -> bool {
     if path.exists() {
@@ -70,6 +88,7 @@ impl Default for Prefs {
             chromebook_mode: false,
             #[cfg(target_os = "android")]
             chromebook_mode: true,
+            layout_mode: default_layout_mode(),
             color_style: default_style(),
             default_clone_dir: None,
             github_token: None,
@@ -87,6 +106,39 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// Normalized layout mode id.
+    pub fn layout_mode_id(&self) -> &str {
+        match self.layout_mode.to_ascii_lowercase().as_str() {
+            "material" | "next" | "tablet" => "material",
+            "chromebook" | "chrome" => "chromebook",
+            _ => "classic",
+        }
+    }
+
+    pub fn is_material_layout(&self) -> bool {
+        self.layout_mode_id() == "material"
+    }
+
+    pub fn is_chromebook_layout(&self) -> bool {
+        self.layout_mode_id() == "chromebook"
+    }
+
+    /// Chromebook top-chrome or Material floating-nav — both use chrome-style panels.
+    pub fn uses_chrome_shell(&self) -> bool {
+        matches!(self.layout_mode_id(), "chromebook" | "material") || self.chromebook_mode
+    }
+
+    /// Apply a layout mode and keep `chromebook_mode` in sync for older code paths.
+    pub fn set_layout_mode(&mut self, mode: &str) {
+        let id = match mode.to_ascii_lowercase().as_str() {
+            "material" | "next" | "tablet" => "material",
+            "chromebook" | "chrome" => "chromebook",
+            _ => "classic",
+        };
+        self.layout_mode = id.to_string();
+        self.chromebook_mode = id != "classic";
+    }
+
     pub fn config_dir() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -180,10 +232,30 @@ impl Prefs {
     }
 
     pub fn load() -> Self {
-        match fs::read_to_string(Self::path()) {
+        let mut prefs = match fs::read_to_string(Self::path()) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Self::default(),
+        };
+        // Migrate pre-layout_mode installs and keep chromebook_mode in sync.
+        if prefs.layout_mode.trim().is_empty() {
+            prefs.layout_mode = if prefs.chromebook_mode {
+                "chromebook".into()
+            } else {
+                "classic".into()
+            };
         }
+        // Older desktop prefs may only have chromebook_mode=true.
+        if prefs.chromebook_mode && prefs.layout_mode_id() == "classic" {
+            prefs.layout_mode = "chromebook".into();
+        }
+        if prefs.is_material_layout() || prefs.is_chromebook_layout() {
+            prefs.chromebook_mode = true;
+        } else {
+            prefs.chromebook_mode = false;
+        }
+        // Normalize stored spelling.
+        prefs.layout_mode = prefs.layout_mode_id().to_string();
+        prefs
     }
 
     pub fn save(&self) -> std::io::Result<()> {

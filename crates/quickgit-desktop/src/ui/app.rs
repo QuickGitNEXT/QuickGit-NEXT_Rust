@@ -441,7 +441,7 @@ pub struct QuickGitApp {
     browse_loaded: bool,
     lfs_track_pattern: String,
     /// Avoid re-applying visuals every frame (major scroll stutter source).
-    theme_applied: Option<(String, bool, bool)>,
+    theme_applied: Option<(String, bool, bool, bool)>,
     /// Chromebook tabs. `None` is a "Repos" tab, `Some` holds a repository path.
     chrome_tabs: Vec<Option<std::path::PathBuf>>,
     chrome_active: usize,
@@ -4177,11 +4177,26 @@ impl eframe::App for QuickGitApp {
         // handled at end of update via drain_copied_text().
 
         let dark = self.prefs.dark;
-        let chromebook = self.prefs.chromebook_mode;
-        let wanted = (self.prefs.color_style.clone(), dark, chromebook);
+        let chromebook = self.prefs.uses_chrome_shell();
+        let material = self.prefs.is_material_layout();
+        let wanted = (self.prefs.color_style.clone(), dark, chromebook, material);
         if self.theme_applied.as_ref() != Some(&wanted) {
             let palette = crate::ui::theme::resolve(&wanted.0, dark, chromebook);
             crate::ui::theme::apply(ctx, palette, dark);
+            if material {
+                ctx.style_mut(|style| {
+                    let r = egui::Rounding::same(16.0);
+                    style.visuals.widgets.noninteractive.rounding = r;
+                    style.visuals.widgets.inactive.rounding = r;
+                    style.visuals.widgets.hovered.rounding = r;
+                    style.visuals.widgets.active.rounding = r;
+                    style.visuals.widgets.open.rounding = r;
+                    style.visuals.window_rounding = egui::Rounding::same(20.0);
+                    style.visuals.menu_rounding = egui::Rounding::same(12.0);
+                    style.spacing.button_padding = egui::vec2(14.0, 10.0);
+                    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+                });
+            }
             // Chromebook mode draws its own title bar.
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!chromebook));
             if self.phone {
@@ -4693,6 +4708,11 @@ impl eframe::App for QuickGitApp {
                     self.ui_git_actions_sheet(ui);
                 }
             });
+
+        // Material (Kotlin NEXT) floating bottom navigation — optional secondary layout.
+        if self.prefs.is_material_layout() {
+            self.ui_material_bottom_nav(ctx);
+        }
 
         // Recorded once per frame rather than at each `self.panel = …` site, so
         // every way of changing panel (menu, buttons, tabs) is covered.
@@ -9135,34 +9155,36 @@ impl QuickGitApp {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "NEXT: floating bottom navigation. Chromebook: browser tabs, Home + ☰, watermark. Classic: menu bar only.",
+                        "Material: M3 floating bottom nav (optional). Chromebook: browser tabs, Home + ☰. Classic: menu bar / sidebar.",
                     )
                     .size(11.5)
                     .color(pal.muted),
                 );
                 ui.add_space(6.0);
-                if !self.phone {
-                    ui.horizontal(|ui| {
-                        if (!self.prefs.chromebook_mode
-                            && Self::chip_selected(ui, "Classic").clicked())
-                            || (self.prefs.chromebook_mode
-                                && Self::chip_outline(ui, "Classic").clicked())
-                        {
-                            self.prefs.chromebook_mode = false;
-                            let _ = self.prefs.save();
-                            self.set_status("Classic layout enabled.");
+                ui.horizontal_wrapped(|ui| {
+                    let mode = self.prefs.layout_mode_id().to_string();
+                    for (id, label) in [
+                        ("classic", "Classic"),
+                        ("chromebook", "Chromebook"),
+                        ("material", "Material"),
+                    ] {
+                        let selected = mode == id;
+                        let resp = if selected {
+                            Self::chip_selected(ui, label)
+                        } else {
+                            Self::chip_outline(ui, label)
+                        };
+                        if resp.clicked() {
+                            self.prefs.set_layout_mode(id);
+                            self.theme_applied = None;
+                            if let Err(error) = self.prefs.save() {
+                                self.set_error(format!("Could not save layout: {error}"));
+                            } else {
+                                self.set_status(format!("{label} layout enabled."));
+                            }
                         }
-                        if (self.prefs.chromebook_mode
-                            && Self::chip_selected(ui, "Chromebook").clicked())
-                            || (!self.prefs.chromebook_mode
-                                && Self::chip_outline(ui, "Chromebook").clicked())
-                        {
-                            self.prefs.chromebook_mode = true;
-                            let _ = self.prefs.save();
-                            self.set_status("Chromebook layout enabled.");
-                        }
-                    });
-                }
+                    }
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if self.prefs.dark {
@@ -9192,25 +9214,39 @@ impl QuickGitApp {
         ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
         ui.horizontal(|ui| {
             if ui
-                .selectable_label(!self.prefs.chromebook_mode, "Rust Mode")
+                .selectable_label(self.prefs.layout_mode_id() == "classic", "Classic")
                 .clicked()
             {
-                self.prefs.chromebook_mode = false;
+                self.prefs.set_layout_mode("classic");
+                self.theme_applied = None;
                 if let Err(error) = self.prefs.save() {
                     self.set_error(format!("Could not save UI mode: {error}"));
                 } else {
-                    self.set_status("Rust Mode enabled.");
+                    self.set_status("Classic layout enabled.");
                 }
             }
             if ui
-                .selectable_label(self.prefs.chromebook_mode, "Chromebook Mode")
+                .selectable_label(self.prefs.layout_mode_id() == "chromebook", "Chromebook")
                 .clicked()
             {
-                self.prefs.chromebook_mode = true;
+                self.prefs.set_layout_mode("chromebook");
+                self.theme_applied = None;
                 if let Err(error) = self.prefs.save() {
                     self.set_error(format!("Could not save UI mode: {error}"));
                 } else {
-                    self.set_status("Chromebook Mode enabled.");
+                    self.set_status("Chromebook layout enabled.");
+                }
+            }
+            if ui
+                .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
+                .clicked()
+            {
+                self.prefs.set_layout_mode("material");
+                self.theme_applied = None;
+                if let Err(error) = self.prefs.save() {
+                    self.set_error(format!("Could not save UI mode: {error}"));
+                } else {
+                    self.set_status("Material layout enabled.");
                 }
             }
         });
@@ -12064,13 +12100,61 @@ fn format_size(n: u64) -> String {
 }
 
 impl QuickGitApp {
+    /// Kotlin Material / NEXT floating bottom nav for phone and tablet.
+    fn ui_material_bottom_nav(&mut self, ctx: &egui::Context) {
+        use crate::ui::chrome_icons::ChromeIcon;
+        use crate::ui::chromebook_shell::{material_floating_nav, MaterialNavItem};
+
+        let in_repo = self.repo.is_some();
+        // Icons limited to the chrome set; labels match Kotlin Material destinations.
+        let entries: &[(&str, ChromeIcon, Panel)] = if in_repo {
+            &[
+                ("Status", ChromeIcon::Status, Panel::Status),
+                ("Files", ChromeIcon::Folder, Panel::Files),
+                ("History", ChromeIcon::History, Panel::History),
+                ("Branches", ChromeIcon::Branches, Panel::Branches),
+                ("More", ChromeIcon::Menu, Panel::Settings),
+            ]
+        } else {
+            &[
+                ("Home", ChromeIcon::Home, Panel::Home),
+                ("Browse", ChromeIcon::Cloud, Panel::Browse),
+                ("Clone", ChromeIcon::Download, Panel::Clone),
+                ("Creds", ChromeIcon::Edit, Panel::Credentials),
+                ("Settings", ChromeIcon::Menu, Panel::Settings),
+            ]
+        };
+
+        let items: Vec<MaterialNavItem> = entries
+            .iter()
+            .map(|&(label, icon, panel)| MaterialNavItem {
+                icon,
+                label,
+                selected: self.panel == panel,
+            })
+            .collect();
+
+        let accent = crate::ui::theme::current().accent;
+        let mut clicked: Option<usize> = None;
+        egui::TopBottomPanel::bottom("material_nav")
+            .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
+            .show(ctx, |ui| {
+                clicked = material_floating_nav(ui, &items, accent);
+            });
+        if let Some(i) = clicked {
+            if let Some(&(_, _, panel)) = entries.get(i) {
+                self.show_panel(panel);
+            }
+        }
+    }
+
     /// Android entry: Chromebook shell. Phone vs desktop chrome is chosen from
     /// the physical screen size (see `apply_android_screen_class`).
     pub fn new_for_android(cc: &eframe::CreationContext<'_>) -> Self {
         // Handset default; tablets drop toward 1.0 in apply_android_screen_class.
         cc.egui_ctx.set_zoom_factor(1.15);
         let mut app = Self::default();
-        app.prefs.chromebook_mode = true;
+        app.prefs.set_layout_mode("chromebook");
         app.phone = true;
         // Optional folder name under the clone base — not a full path.
         app.clone_dest.clear();
@@ -12089,8 +12173,10 @@ impl QuickGitApp {
             // Force theme / spacing refresh for the new class.
             self.theme_applied = None;
             ctx.set_zoom_factor(if want_phone { 1.15 } else { 1.0 });
-            // Desktop Chromebook on large screens; still Chromebook mode either way.
-            self.prefs.chromebook_mode = true;
+            // Keep chrome-style shell on Android unless the user forced Classic.
+            if self.prefs.layout_mode_id() != "classic" {
+                self.prefs.chromebook_mode = true;
+            }
         }
     }
 }

@@ -483,3 +483,100 @@ pub fn title_bar_with_header(
     }
     title_bar(ui, tabs, active, header_label, items, false)
 }
+
+
+/// One destination in the Material (Kotlin NEXT) floating navigation bar.
+pub struct MaterialNavItem {
+    pub icon: ChromeIcon,
+    pub label: &'static str,
+    pub selected: bool,
+}
+
+/// Material 3 Expressive floating bottom nav — Kotlin `NextFloatingNavBar` parity.
+/// Returns the index of the item that was clicked, if any.
+pub fn material_floating_nav(
+    ui: &mut egui::Ui,
+    items: &[MaterialNavItem],
+    accent: Color32,
+) -> Option<usize> {
+    let pal = theme::current();
+    let max_w = 580.0_f32;
+    let outer_h_pad = 16.0_f32;
+    let outer_v_pad = 8.0_f32;
+    let bar_h = 64.0_f32;
+    let avail = ui.available_width();
+    let bar_w = (avail - outer_h_pad * 2.0).clamp(200.0, max_w);
+    let left = (avail - bar_w) * 0.5;
+
+    ui.add_space(outer_v_pad);
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.add_space(left.max(0.0));
+        let bar_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(bar_w, bar_h),
+        );
+        // Elevated surface pill
+        let rounding = Rounding::same(28.0);
+        ui.painter().rect_filled(
+            bar_rect,
+            rounding,
+            if pal.bg.r() as i16 + pal.bg.g() as i16 + pal.bg.b() as i16 < 380 {
+                Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+            },
+        );
+        ui.painter().rect_stroke(
+            bar_rect,
+            rounding,
+            Stroke::new(1.0, pal.border.gamma_multiply(0.7)),
+        );
+
+        let n = items.len().max(1) as f32;
+        let slot_w = bar_w / n;
+        for (i, item) in items.iter().enumerate() {
+            let slot = egui::Rect::from_min_size(
+                egui::pos2(bar_rect.min.x + slot_w * i as f32, bar_rect.min.y),
+                egui::vec2(slot_w, bar_h),
+            );
+            let resp = ui.interact(slot, ui.id().with(("mat_nav", i)), Sense::click());
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+            let content = if item.selected {
+                accent
+            } else {
+                pal.muted
+            };
+            // Active tonal pill behind icon
+            if item.selected {
+                let pill = egui::Rect::from_center_size(
+                    egui::pos2(slot.center().x, slot.min.y + 22.0),
+                    egui::vec2(40.0, 28.0),
+                );
+                ui.painter().rect_filled(
+                    pill,
+                    Rounding::same(14.0),
+                    accent.gamma_multiply(0.22),
+                );
+            }
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(slot.center().x, slot.min.y + 22.0),
+                egui::Vec2::splat(18.0),
+            );
+            paint_chrome_icon(ui.painter(), icon_rect, item.icon, content);
+            ui.painter().text(
+                egui::pos2(slot.center().x, slot.min.y + 48.0),
+                Align2::CENTER_CENTER,
+                item.label,
+                FontId::proportional(10.5),
+                content,
+            );
+        }
+        // Advance layout cursor past the bar
+        ui.allocate_exact_size(egui::vec2(bar_w, bar_h), Sense::hover());
+    });
+    ui.add_space(outer_v_pad);
+    clicked
+}
