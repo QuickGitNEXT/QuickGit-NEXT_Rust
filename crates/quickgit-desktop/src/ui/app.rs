@@ -4129,6 +4129,13 @@ impl QuickGitApp {
 
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Classic is desktop/large-tablet only (≥ 11″). Smaller devices stay on Chromebook.
+        if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
+            self.prefs.set_layout_mode("chromebook");
+            self.theme_applied = None;
+            let _ = self.prefs.save();
+        }
+
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
         self.poll_git_net_job();
@@ -9163,11 +9170,20 @@ impl QuickGitApp {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     let mode = self.prefs.layout_mode_id().to_string();
-                    for (id, label) in [
-                        ("classic", "Classic"),
-                        ("chromebook", "Chromebook"),
-                        ("material", "Material beta"),
-                    ] {
+                    let show_classic = allows_classic_layout(ui.ctx());
+                    let choices: &[(&str, &str)] = if show_classic {
+                        &[
+                            ("classic", "Classic"),
+                            ("chromebook", "Chromebook"),
+                            ("material", "Material beta"),
+                        ]
+                    } else {
+                        &[
+                            ("chromebook", "Chromebook"),
+                            ("material", "Material beta"),
+                        ]
+                    };
+                    for &(id, label) in choices {
                         let selected = mode == id;
                         let resp = if selected {
                             Self::chip_selected(ui, label)
@@ -9213,16 +9229,18 @@ impl QuickGitApp {
         ui.label("Layout");
         ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.prefs.layout_mode_id() == "classic", "Classic")
-                .clicked()
-            {
-                self.prefs.set_layout_mode("classic");
-                self.theme_applied = None;
-                if let Err(error) = self.prefs.save() {
-                    self.set_error(format!("Could not save UI mode: {error}"));
-                } else {
-                    self.set_status("Classic layout enabled.");
+            if allows_classic_layout(ui.ctx()) {
+                if ui
+                    .selectable_label(self.prefs.layout_mode_id() == "classic", "Classic")
+                    .clicked()
+                {
+                    self.prefs.set_layout_mode("classic");
+                    self.theme_applied = None;
+                    if let Err(error) = self.prefs.save() {
+                        self.set_error(format!("Could not save UI mode: {error}"));
+                    } else {
+                        self.set_status("Classic layout enabled.");
+                    }
                 }
             }
             if ui
@@ -12172,8 +12190,16 @@ impl QuickGitApp {
             self.phone = want_phone;
             // Force theme / spacing refresh for the new class.
             self.theme_applied = None;
-            ctx.set_zoom_factor(if want_phone { 1.15 } else { 1.0 });
-            // Keep chrome-style shell on Android unless the user forced Classic.
+            ctx.set_zoom_factor(if want_phone { 1.15_f32 } else { 1.0_f32 });
+        }
+        // Devices under 11″ cannot use Classic — default/force Chromebook chrome.
+        // Material beta stays available; only Classic is restricted.
+        if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
+            self.prefs.set_layout_mode("chromebook");
+            self.theme_applied = None;
+            let _ = self.prefs.save();
+        } else if !allows_classic_layout(ctx) {
+            // Keep chromebook_mode true for chrome-shell paths when not classic.
             if self.prefs.layout_mode_id() != "classic" {
                 self.prefs.chromebook_mode = true;
             }
@@ -12183,14 +12209,23 @@ impl QuickGitApp {
 
 /// Approximate physical diagonal in inches from egui's screen rect + pixels_per_point.
 /// On Android, `pixels_per_point` tracks density, so `dpi ≈ ppp * 160`.
-fn android_screen_at_least_inches(ctx: &egui::Context, min_inches: f32) -> bool {
+fn screen_diagonal_inches(ctx: &egui::Context) -> f32 {
     let rect = ctx.screen_rect();
     let ppp = ctx.pixels_per_point().max(0.1);
     let w_px = rect.width() * ppp;
     let h_px = rect.height() * ppp;
     let dpi = (ppp * 160.0).max(120.0);
-    let diag = (w_px * w_px + h_px * h_px).sqrt() / dpi;
-    diag + f32::EPSILON >= min_inches
+    (w_px * w_px + h_px * h_px).sqrt() / dpi
+}
+
+fn android_screen_at_least_inches(ctx: &egui::Context, min_inches: f32) -> bool {
+    screen_diagonal_inches(ctx) + f32::EPSILON >= min_inches
+}
+
+/// Classic sidebar/menu layout needs a large enough display (≥ 11″).
+/// Phones and smaller tablets stay on Chromebook (or Material beta).
+fn allows_classic_layout(ctx: &egui::Context) -> bool {
+    android_screen_at_least_inches(ctx, 11.0)
 }
 
 pub fn run_gui() -> eframe::Result<()> {
