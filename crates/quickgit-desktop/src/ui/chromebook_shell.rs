@@ -521,10 +521,13 @@ pub fn material_floating_nav(
         ui.painter().rect_filled(
             bar_rect,
             rounding,
-            if pal.bg.r() as i16 + pal.bg.g() as i16 + pal.bg.b() as i16 < 380 {
-                Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+            {
+                let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
+                if sum < 380 {
+                    Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 230)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+                }
             },
         );
         ui.painter().rect_stroke(

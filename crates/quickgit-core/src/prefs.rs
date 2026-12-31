@@ -67,7 +67,6 @@ fn default_layout_mode() -> String {
     }
 }
 
-
 /// True when we can create (or already have) the directory tree under `path`.
 fn can_create_under(path: &std::path::Path) -> bool {
     if path.exists() {
