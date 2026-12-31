@@ -136,7 +136,7 @@ pub fn title_bar(
     header: &str,
     items: &[MenuItem],
     phone: bool,
-    /// When true (Material phone): tabs only — no Home / hamburger in the title bar.
+    // When true (Material phone): tabs only — no Home / hamburger in the title bar.
     hide_side_controls: bool,
 ) -> Option<ShellAction> {
     let pal = theme::current();

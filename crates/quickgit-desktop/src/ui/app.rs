@@ -12210,7 +12210,7 @@ impl QuickGitApp {
                 .fixed_pos(rect.min)
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    egui::Frame::NONE
+                    egui::Frame::none()
                         .fill(pal.panel)
                         .stroke(egui::Stroke::new(1.0_f32, pal.border))
                         .rounding(egui::Rounding::same(16.0_f32))
