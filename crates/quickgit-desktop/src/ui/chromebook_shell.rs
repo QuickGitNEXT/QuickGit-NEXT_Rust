@@ -546,8 +546,11 @@ pub fn material_floating_nav(
                     egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
                     egui::vec2(40.0_f32, 28.0_f32),
                 );
-                ui.painter()
-                    .rect_filled(pill, Rounding::same(14.0_f32), accent.gamma_multiply(0.22_f32));
+                ui.painter().rect_filled(
+                    pill,
+                    Rounding::same(14.0_f32),
+                    accent.gamma_multiply(0.22_f32),
+                );
             }
             let icon_rect = egui::Rect::from_center_size(
                 egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
