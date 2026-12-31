@@ -450,6 +450,8 @@ pub struct QuickGitApp {
     phone: bool,
     /// Material phone: More FAB popup open.
     material_more_open: bool,
+    /// Material floating nav visible (hides on scroll-down, shows on scroll-up).
+    material_nav_visible: bool,
     /// Reads the system clipboard where egui cannot (Android). `None` elsewhere,
     /// which also hides the Paste buttons.
     clipboard: Option<ClipboardReader>,
@@ -493,6 +495,7 @@ impl Default for QuickGitApp {
             prefs,
             phone: false,
             material_more_open: false,
+            material_nav_visible: true,
             clipboard: None,
             clipboard_writer: None,
             storage_access_checker: None,
@@ -4220,17 +4223,19 @@ impl eframe::App for QuickGitApp {
             let palette = crate::ui::theme::resolve(&wanted.0, dark, chromebook);
             crate::ui::theme::apply(ctx, palette, dark);
             if material {
+                // Material 3 Expressive (M3E): larger, friendlier radii and spacing.
                 ctx.style_mut(|style| {
-                    let r = egui::Rounding::same(16.0_f32);
+                    let r = egui::Rounding::same(20.0_f32);
                     style.visuals.widgets.noninteractive.rounding = r;
                     style.visuals.widgets.inactive.rounding = r;
-                    style.visuals.widgets.hovered.rounding = r;
-                    style.visuals.widgets.active.rounding = r;
+                    style.visuals.widgets.hovered.rounding = egui::Rounding::same(24.0_f32);
+                    style.visuals.widgets.active.rounding = egui::Rounding::same(24.0_f32);
                     style.visuals.widgets.open.rounding = r;
-                    style.visuals.window_rounding = egui::Rounding::same(20.0_f32);
-                    style.visuals.menu_rounding = egui::Rounding::same(12.0_f32);
-                    style.spacing.button_padding = egui::vec2(14.0_f32, 10.0_f32);
-                    style.spacing.item_spacing = egui::vec2(10.0_f32, 10.0_f32);
+                    style.visuals.window_rounding = egui::Rounding::same(28.0_f32);
+                    style.visuals.menu_rounding = egui::Rounding::same(16.0_f32);
+                    style.spacing.button_padding = egui::vec2(16.0_f32, 12.0_f32);
+                    style.spacing.item_spacing = egui::vec2(12.0_f32, 12.0_f32);
+                    style.spacing.indent = 18.0_f32;
                 });
             }
             // Chromebook mode draws its own title bar.
@@ -4639,16 +4644,42 @@ impl eframe::App for QuickGitApp {
             self.poll_watched_run(ctx);
         }
 
+        let mat = self.prefs.is_material_layout();
+        let nav_pad = if mat && self.material_nav_visible {
+            80.0_f32
+        } else if mat {
+            12.0_f32
+        } else {
+            0.0_f32
+        };
+        let h_margin = if self.phone {
+            if mat {
+                10.0_f32
+            } else {
+                12.0_f32
+            }
+        } else {
+            20.0_f32
+        };
+        let v_margin = if self.phone { 8.0_f32 } else { 16.0_f32 };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(crate::ui::theme::current().bg)
-                    .inner_margin(egui::Margin::symmetric(
-                        if self.phone { 12.0_f32 } else { 20.0_f32 },
-                        if self.phone { 10.0_f32 } else { 16.0_f32 },
-                    )),
+                    .inner_margin(egui::Margin {
+                        left: h_margin,
+                        right: h_margin,
+                        top: v_margin,
+                        bottom: v_margin + nav_pad,
+                    }),
             )
             .show(ctx, |ui| {
+                // Material phone: keep content inside the safe width (no horizontal bleed).
+                if mat && self.phone {
+                    ui.set_max_width(ui.available_width());
+                    let clip = ui.max_rect();
+                    ui.set_clip_rect(clip);
+                }
                 // Top bar only while watching a live workflow / job log (back + title).
                 // History lives on the Changes/status action row, not every screen.
                 if self.prefs.chromebook_mode
@@ -12233,14 +12264,30 @@ fn format_size(n: u64) -> String {
 }
 
 impl QuickGitApp {
-    /// Kotlin Material / NEXT floating bottom nav for phone (≤8″) and small tablets.
+    /// Material 3 Expressive floating bottom nav.
+    /// Hides when the user scrolls down; reappears when they scroll up.
     fn ui_material_bottom_nav(&mut self, ctx: &egui::Context) {
         use crate::ui::chrome_icons::ChromeIcon;
         use crate::ui::chromebook_shell::{material_floating_nav, MaterialNavItem};
 
+        // Scroll / drag direction → show / hide the bar (mouse wheel + touch).
+        let dy = ctx.input(|i| {
+            let scroll = i.raw_scroll_delta.y;
+            let drag = if i.pointer.is_decidedly_dragging() {
+                i.pointer.delta().y
+            } else {
+                0.0_f32
+            };
+            scroll + drag
+        });
+        if dy < -4.0_f32 {
+            self.material_nav_visible = false;
+            self.material_more_open = false;
+        } else if dy > 4.0_f32 {
+            self.material_nav_visible = true;
+        }
+
         let in_repo = self.repo.is_some() && Self::is_repo_panel(self.panel);
-        // In-repo: Status · Files · Branches · Actions + More FAB (Issues/PRs/Releases/Wiki).
-        // Home: Repos · Browse · Profiles · Search + Settings FAB.
         let entries: &[(&str, ChromeIcon, Panel)] = if in_repo {
             &[
                 ("Status", ChromeIcon::Status, Panel::Status),
@@ -12268,35 +12315,42 @@ impl QuickGitApp {
             .collect();
 
         let accent = crate::ui::theme::current().accent;
-        let show_more = true; // always a right-side FAB (More or Settings)
-        let mut outcome = None;
-        egui::TopBottomPanel::bottom("material_nav")
-            .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
-            .show(ctx, |ui| {
-                outcome = Some(material_floating_nav(ui, &items, accent, show_more));
-            });
-        if let Some(out) = outcome {
-            if let Some(i) = out.main {
-                if let Some(&(_, _, panel)) = entries.get(i) {
-                    self.material_more_open = false;
-                    self.show_panel(panel);
+        let screen = ctx.screen_rect();
+
+        if self.material_nav_visible {
+            let bar_h = 80.0_f32;
+            let mut outcome = None;
+            egui::Area::new(egui::Id::new("material_nav_overlay"))
+                .fixed_pos(egui::pos2(screen.left(), screen.bottom() - bar_h))
+                .order(egui::Order::Foreground)
+                .interactable(true)
+                .show(ctx, |ui| {
+                    ui.set_min_width(screen.width());
+                    ui.set_max_width(screen.width());
+                    outcome = Some(material_floating_nav(ui, &items, accent, true));
+                });
+            if let Some(out) = outcome {
+                if let Some(i) = out.main {
+                    if let Some(&(_, _, panel)) = entries.get(i) {
+                        self.material_more_open = false;
+                        self.show_panel(panel);
+                    }
                 }
-            }
-            if out.more_clicked {
-                self.material_more_open = !self.material_more_open;
+                if out.more_clicked {
+                    self.material_more_open = !self.material_more_open;
+                }
             }
         }
 
         // More / Settings popup anchored above the FAB.
         if self.material_more_open {
             let pal = crate::ui::theme::current();
-            let screen = ctx.screen_rect();
             let popup_w = 200.0_f32;
-            let popup_h = if in_repo { 220.0_f32 } else { 120.0_f32 };
+            let popup_h = if in_repo { 220.0_f32 } else { 80.0_f32 };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(
                     screen.right() - popup_w - 16.0_f32,
-                    screen.bottom() - popup_h - 88.0_f32,
+                    screen.bottom() - popup_h - 96.0_f32,
                 ),
                 egui::vec2(popup_w, popup_h),
             );
@@ -12308,12 +12362,14 @@ impl QuickGitApp {
                     egui::Frame::none()
                         .fill(pal.panel)
                         .stroke(egui::Stroke::NONE)
-                        .rounding(egui::Rounding::same(16.0_f32))
-                        .inner_margin(10.0)
+                        .rounding(egui::Rounding::same(20.0_f32))
+                        .inner_margin(12.0)
                         .show(ui, |ui| {
-                            ui.set_min_width(popup_w - 20.0);
+                            ui.set_min_width(popup_w - 24.0);
                             if in_repo {
-                                ui.label(egui::RichText::new("More").strong().color(pal.muted));
+                                ui.label(
+                                    egui::RichText::new("More").strong().color(pal.muted),
+                                );
                                 ui.add_space(6.0);
                                 for (label, panel) in [
                                     ("Issues", Panel::Issues),
@@ -12326,7 +12382,9 @@ impl QuickGitApp {
                                     }
                                 }
                             } else {
-                                ui.label(egui::RichText::new("App").strong().color(pal.muted));
+                                ui.label(
+                                    egui::RichText::new("App").strong().color(pal.muted),
+                                );
                                 ui.add_space(6.0);
                                 if ui
                                     .selectable_label(self.panel == Panel::Settings, "Settings")
@@ -12334,21 +12392,9 @@ impl QuickGitApp {
                                 {
                                     go = Some(Panel::Settings);
                                 }
-                                if ui
-                                    .selectable_label(self.panel == Panel::Clone, "Clone")
-                                    .clicked()
-                                {
-                                    go = Some(Panel::Clone);
-                                }
                             }
                         });
                 });
-            // Dismiss on outside click (any click not handled above).
-            if ctx.input(|i| i.pointer.any_click()) && go.is_none() {
-                // Keep open if the click was the FAB toggle handled earlier this frame —
-                // only close when navigating or empty outside. Simplified: close next frame
-                // unless a destination was chosen.
-            }
             if let Some(panel) = go {
                 self.material_more_open = false;
                 self.show_panel(panel);

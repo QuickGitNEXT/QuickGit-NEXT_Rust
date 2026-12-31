@@ -517,7 +517,7 @@ pub fn material_floating_nav(
     let pal = theme::current();
     let outer_h_pad = 12.0_f32;
     let outer_v_pad = 8.0_f32;
-    let bar_h = 64.0_f32;
+    let bar_h = 68.0_f32;
     let fab_size = 56.0_f32;
     let gap = 10.0_f32;
     let avail = ui.available_width();
@@ -546,7 +546,7 @@ pub fn material_floating_nav(
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 210)
         };
-        let rounding = Rounding::same(28.0_f32);
+        let rounding = Rounding::same(32.0_f32);
         ui.painter().rect_filled(bar_rect, rounding, fill);
         // No outline stroke on the floating bar.
 
@@ -564,14 +564,15 @@ pub fn material_floating_nav(
             // Green / accent highlight on active destination.
             let content = if item.selected { accent } else { pal.muted };
             if item.selected {
+                // M3E active indicator — wider tonal pill.
                 let pill = egui::Rect::from_center_size(
                     egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
-                    egui::vec2(40.0_f32, 28.0_f32),
+                    egui::vec2(56.0_f32, 32.0_f32),
                 );
                 ui.painter().rect_filled(
                     pill,
-                    Rounding::same(14.0_f32),
-                    accent.gamma_multiply(0.28_f32),
+                    Rounding::same(16.0_f32),
+                    accent.gamma_multiply(0.32_f32),
                 );
             }
             let icon_rect = egui::Rect::from_center_size(
