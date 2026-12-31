@@ -9166,7 +9166,7 @@ impl QuickGitApp {
                     for (id, label) in [
                         ("classic", "Classic"),
                         ("chromebook", "Chromebook"),
-                        ("material", "Material"),
+                        ("material", "Material beta"),
                     ] {
                         let selected = mode == id;
                         let resp = if selected {
@@ -9238,7 +9238,7 @@ impl QuickGitApp {
                 }
             }
             if ui
-                .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
+                .selectable_label(self.prefs.layout_mode_id() == "material", "Material beta")
                 .clicked()
             {
                 self.prefs.set_layout_mode("material");
