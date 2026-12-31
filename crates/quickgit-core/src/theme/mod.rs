@@ -122,26 +122,27 @@ pub fn apply(ctx: &egui::Context, p: Palette, dark: bool) {
     v.override_text_color = Some(p.text);
     v.panel_fill = p.bg;
     v.window_fill = p.panel;
-    v.window_stroke = Stroke::new(1.0_f32, p.border);
+    // Soft borders only — no cyan/accent outlines on windows or widgets.
+    v.window_stroke = Stroke::NONE;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.card;
     v.code_bg_color = p.card;
     v.hyperlink_color = p.accent;
     v.error_fg_color = p.danger;
     v.selection.bg_fill = p.accent.gamma_multiply(0.3);
-    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    v.selection.stroke = Stroke::NONE;
 
     let widgets = &mut v.widgets;
-    for (w, fill, edge) in [
-        (&mut widgets.noninteractive, p.panel, p.border),
-        (&mut widgets.inactive, p.card, p.border),
-        (&mut widgets.hovered, p.high, p.accent),
-        (&mut widgets.active, p.high, p.accent),
-        (&mut widgets.open, p.card, p.accent),
+    for (w, fill) in [
+        (&mut widgets.noninteractive, p.panel),
+        (&mut widgets.inactive, p.card),
+        (&mut widgets.hovered, p.high),
+        (&mut widgets.active, p.high),
+        (&mut widgets.open, p.card),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
-        w.bg_stroke = Stroke::new(1.0_f32, edge);
+        w.bg_stroke = Stroke::NONE;
         w.fg_stroke.color = p.text;
         w.rounding = egui::Rounding::same(8.0);
     }

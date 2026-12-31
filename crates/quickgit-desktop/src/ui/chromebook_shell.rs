@@ -269,9 +269,7 @@ pub fn title_bar(
         );
     }
 
-    // Accent edge under the title bar.
-    let (edge, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), Sense::hover());
-    ui.painter().rect_filled(edge, 0.0, pal.accent);
+    // No accent underline under the title bar (avoids cyan outline strip).
     out
 }
 
@@ -489,9 +487,6 @@ pub fn title_bar_with_header(
                     }
                 },
             );
-
-            let (edge, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), Sense::hover());
-            ui.painter().rect_filled(edge, 0.0, pal.accent);
             return out;
         }
     }
@@ -553,12 +548,7 @@ pub fn material_floating_nav(
         };
         let rounding = Rounding::same(28.0_f32);
         ui.painter().rect_filled(bar_rect, rounding, fill);
-        // Subtle inner lift instead of a coloured outline.
-        ui.painter().rect_stroke(
-            bar_rect,
-            rounding,
-            Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
-        );
+        // No outline stroke on the floating bar.
 
         let n = items.len().max(1) as f32;
         let slot_w = bar_w / n;
@@ -611,11 +601,7 @@ pub fn material_floating_nav(
             let fab_resp = ui.interact(fab_rect, ui.id().with("mat_more_fab"), Sense::click());
             ui.painter()
                 .circle_filled(fab_rect.center(), fab_size * 0.5, fill);
-            ui.painter().circle_stroke(
-                fab_rect.center(),
-                fab_size * 0.5,
-                Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
-            );
+            // No outline on the More FAB.
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
             paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Menu, accent);

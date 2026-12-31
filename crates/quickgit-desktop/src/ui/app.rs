@@ -2941,6 +2941,12 @@ impl QuickGitApp {
     }
 
     fn show_panel(&mut self, panel: Panel) {
+        // Material: Clone lives inside Browse & Clone.
+        let panel = if self.prefs.is_material_layout() && panel == Panel::Clone {
+            Panel::Browse
+        } else {
+            panel
+        };
         self.panel = panel;
         self.material_more_open = false;
         self.ensure_panel_data(panel);
@@ -3011,6 +3017,16 @@ impl QuickGitApp {
                 ("Releases", I::Releases, Panel::Releases),
                 ("Wiki", I::Wiki, Panel::Wiki),
                 ("History", I::History, Panel::History),
+            ]
+        } else if self.prefs.is_material_layout() {
+            // Material: Clone is merged into Browse — no separate menu entry.
+            &[
+                ("Repos", I::Files, Panel::Home),
+                ("Browse", I::Remotes, Panel::Browse),
+                ("Search", I::History, Panel::Search),
+                ("Profiles", I::Home, Panel::Profile),
+                ("Settings", I::Settings, Panel::Settings),
+                ("Credentials", I::Status, Panel::Credentials),
             ]
         } else {
             // Match Kotlin App menu order from Chromebook shell screenshots.
@@ -6350,12 +6366,20 @@ impl QuickGitApp {
     }
 
     fn ui_browse(&mut self, ui: &mut egui::Ui) {
-        if self.prefs.chromebook_mode {
+        if self.prefs.is_material_layout() {
+            Self::page_title(ui, "Browse & Clone", self.prefs.dark);
+            self.ui_clone_inline(ui);
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Repositories").strong());
+            ui.add_space(6.0);
+        } else if self.prefs.chromebook_mode {
             self.ui_browse_chromebook(ui);
             return;
+        } else {
+            Self::page_title(ui, "Browse", self.prefs.dark);
         }
-
-        Self::page_title(ui, "Browse", self.prefs.dark);
         if !(self.prefs.is_github_logged_in()
             || self.prefs.is_gitlab_logged_in()
             || self.prefs.is_gerrit_logged_in())
@@ -8817,6 +8841,77 @@ impl QuickGitApp {
                 });
             });
             ui.add_space(4.0);
+        }
+    }
+
+    /// Compact clone form for Material Browse & Clone.
+    fn ui_clone_inline(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::theme::current();
+        ui.label(egui::RichText::new("Clone repository").strong());
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Repository URL")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.clone_url,
+                    &mut self.status_msg,
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.clone_url)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Repository URL")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+            });
+        });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Folder name (optional)")
+                .size(12.0)
+                .color(pal.muted),
+        );
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::paste_button(
+                    ui,
+                    &self.clipboard,
+                    &mut self.clone_dest,
+                    &mut self.status_msg,
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.clone_dest)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Folder name under base (or leave empty)")
+                        .margin(egui::vec2(12.0, 10.0)),
+                );
+            });
+        });
+        ui.add_space(6.0);
+        let preview = {
+            let dest = self.resolve_clone_dest();
+            format!("Clones into: {}", dest.display())
+        };
+        ui.label(egui::RichText::new(preview).size(12.0).color(pal.muted));
+        ui.add_space(8.0);
+        let can = !self.clone_url.trim().is_empty();
+        if ui
+            .add_enabled(can, egui::Button::new("Clone"))
+            .clicked()
+        {
+            let dest = self.resolve_clone_dest();
+            match CloneService::clone(&self.clone_url, &dest, self.token_opt()) {
+                Ok(()) => {
+                    self.status_msg = format!("Cloned into {}", dest.display());
+                    let _ = self.try_open_path(dest);
+                }
+                Err(e) => self.error_msg = e.to_string(),
+            }
         }
     }
 
@@ -12212,7 +12307,7 @@ impl QuickGitApp {
                 .show(ctx, |ui| {
                     egui::Frame::none()
                         .fill(pal.panel)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                        .stroke(egui::Stroke::NONE)
                         .rounding(egui::Rounding::same(16.0_f32))
                         .inner_margin(10.0)
                         .show(ui, |ui| {
