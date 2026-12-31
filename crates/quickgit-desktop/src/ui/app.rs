@@ -8931,10 +8931,7 @@ impl QuickGitApp {
         ui.label(egui::RichText::new(preview).size(12.0).color(pal.muted));
         ui.add_space(8.0);
         let can = !self.clone_url.trim().is_empty();
-        if ui
-            .add_enabled(can, egui::Button::new("Clone"))
-            .clicked()
-        {
+        if ui.add_enabled(can, egui::Button::new("Clone")).clicked() {
             let dest = self.resolve_clone_dest();
             match CloneService::clone(&self.clone_url, &dest, self.token_opt()) {
                 Ok(()) => {
