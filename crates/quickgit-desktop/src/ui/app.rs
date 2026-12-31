@@ -12367,9 +12367,7 @@ impl QuickGitApp {
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w - 24.0);
                             if in_repo {
-                                ui.label(
-                                    egui::RichText::new("More").strong().color(pal.muted),
-                                );
+                                ui.label(egui::RichText::new("More").strong().color(pal.muted));
                                 ui.add_space(6.0);
                                 for (label, panel) in [
                                     ("Issues", Panel::Issues),
@@ -12382,9 +12380,7 @@ impl QuickGitApp {
                                     }
                                 }
                             } else {
-                                ui.label(
-                                    egui::RichText::new("App").strong().color(pal.muted),
-                                );
+                                ui.label(egui::RichText::new("App").strong().color(pal.muted));
                                 ui.add_space(6.0);
                                 if ui
                                     .selectable_label(self.panel == Panel::Settings, "Settings")
