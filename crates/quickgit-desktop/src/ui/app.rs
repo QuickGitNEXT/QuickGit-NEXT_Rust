@@ -9178,10 +9178,7 @@ impl QuickGitApp {
                             ("material", "Material beta"),
                         ]
                     } else {
-                        &[
-                            ("chromebook", "Chromebook"),
-                            ("material", "Material beta"),
-                        ]
+                        &[("chromebook", "Chromebook"), ("material", "Material beta")]
                     };
                     for &(id, label) in choices {
                         let selected = mode == id;
