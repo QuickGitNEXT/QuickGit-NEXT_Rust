@@ -129,6 +129,7 @@ fn tab(ui: &mut egui::Ui, title: &str, selected: bool, i: usize, out: &mut Optio
 
 /// Draw the title bar. The window is undecorated, so this also handles
 /// dragging, maximising and the window buttons.
+#[allow(clippy::too_many_arguments)]
 pub fn title_bar(
     ui: &mut egui::Ui,
     tabs: &[String],
