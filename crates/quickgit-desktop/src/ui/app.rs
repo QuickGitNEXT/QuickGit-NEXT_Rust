@@ -6505,7 +6505,6 @@ impl QuickGitApp {
                             .as_deref()
                             .unwrap_or("(select org)"),
                     )
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for org in self.browse_orgs.clone() {
                             let selected = self.browse_selected_org.as_deref() == Some(&org.login);
@@ -6562,7 +6561,6 @@ impl QuickGitApp {
                             .clone()
                             .unwrap_or_else(|| "(select)".into()),
                     )
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for g in self.browse_gl_groups.clone() {
                             let path = g.full_path.clone().unwrap_or(g.path.clone());
@@ -6879,7 +6877,6 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
                 .width((ui.available_width() - 64.0).clamp(160.0, 280.0))
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
@@ -8397,7 +8394,6 @@ impl QuickGitApp {
                 egui::ComboBox::from_id_salt("history_branch_dropdown")
                     .width(ui.available_width().max(160.0) - 60.0)
                     .selected_text(&selected_label)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         let current = self.history_log_ref.is_none();
                         if ui.selectable_label(current, "Current branch").clicked()
@@ -9140,7 +9136,6 @@ impl QuickGitApp {
             .selected_text(current)
             .width(260.0)
             .height(360.0)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 let needle = self.theme_search.to_lowercase();
                 for t in CHOICES {
@@ -10382,7 +10377,6 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
                 .width(combo_w)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
@@ -11225,7 +11219,6 @@ impl QuickGitApp {
                             egui::ComboBox::from_id_salt("wf_picker")
                                 .selected_text(selected_label)
                                 .width(280.0_f32)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                 .show_ui(ui, |ui| {
                                     let mut pick = None;
                                     for w in &self.workflows {
