@@ -109,34 +109,47 @@ impl Prefs {
     pub fn layout_mode_id(&self) -> &str {
         match self.layout_mode.to_ascii_lowercase().as_str() {
             "material" | "next" | "tablet" => "material",
+            // Material Classic (A11): Android 11 fixed bottom nav (not M3 floating).
+            "material_classic" | "classic_a11" | "a11" | "compact" => "material_classic",
             "chromebook" | "chrome" => "chromebook",
             "classic" | "rust" => "classic",
             _ => "classic",
         }
     }
 
+    /// M3 Expressive floating bottom nav.
     pub fn is_material_layout(&self) -> bool {
-        self.layout_mode_id() == "material"
+        matches!(self.layout_mode_id(), "material" | "material_classic")
+    }
+
+    /// Android 11-style fixed bottom navigation (Material Classic).
+    pub fn is_material_classic_layout(&self) -> bool {
+        self.layout_mode_id() == "material_classic"
     }
 
     pub fn is_chromebook_layout(&self) -> bool {
         self.layout_mode_id() == "chromebook"
     }
 
-    /// Chromebook top-chrome or Material floating-nav — both use chrome-style panels.
+    /// Chromebook top-chrome or Material bottom-nav — both use chrome-style panels.
     pub fn uses_chrome_shell(&self) -> bool {
-        matches!(self.layout_mode_id(), "chromebook" | "material") || self.chromebook_mode
+        matches!(
+            self.layout_mode_id(),
+            "chromebook" | "material" | "material_classic"
+        ) || self.chromebook_mode
     }
 
     /// Apply a layout mode and keep `chromebook_mode` in sync for older code paths.
     pub fn set_layout_mode(&mut self, mode: &str) {
         let id = match mode.to_ascii_lowercase().as_str() {
             "material" | "next" | "tablet" => "material",
+            "material_classic" | "classic_a11" | "a11" | "compact" => "material_classic",
             "chromebook" | "chrome" => "chromebook",
             "classic" | "rust" => "classic",
             _ => "classic",
         };
         self.layout_mode = id.to_string();
+        // Rust classic uses native chrome; Material / Material Classic / Chromebook do not.
         self.chromebook_mode = id != "classic";
     }
 

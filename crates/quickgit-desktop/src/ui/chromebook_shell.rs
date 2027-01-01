@@ -554,6 +554,75 @@ pub(crate) fn paint_frosted_rect(
     crate::ui::glass::backdrop(painter, rect, rounding.nw, fill);
 }
 
+/// Material Classic (A11): fixed full-width Android 11 bottom navigation.
+/// Elevated surface, top divider, icon + label per tab, primary tint when selected.
+/// No floating capsule / frosted pill — denser controls, restrained radii.
+pub fn classic_a11_bottom_nav(
+    ui: &mut egui::Ui,
+    items: &[MaterialNavItem],
+    accent: Color32,
+) -> MaterialNavOutcome {
+    let pal = theme::current();
+    let bar_h = 56.0_f32;
+    let mut outcome = MaterialNavOutcome {
+        main: None,
+        more_clicked: false,
+    };
+    let avail = ui.available_width().max(1.0_f32);
+    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(avail, bar_h + 1.0_f32), Sense::hover());
+    // Surface + soft elevation (opaque, not frosted floating).
+    ui.painter()
+        .rect_filled(bar_rect, Rounding::ZERO, pal.panel);
+    // Top divider
+    ui.painter().hline(
+        bar_rect.x_range(),
+        bar_rect.min.y,
+        egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.55_f32)),
+    );
+    // Soft upward shadow
+    for i in 0..4 {
+        let y = bar_rect.min.y - 1.0_f32 - i as f32;
+        ui.painter().hline(
+            bar_rect.x_range(),
+            y,
+            egui::Stroke::new(1.0_f32, Color32::from_black_alpha(28 - 6 * i)),
+        );
+    }
+    let n = items.len().max(1) as f32;
+    let slot_w = bar_rect.width() / n;
+    for (i, item) in items.iter().enumerate() {
+        let slot = egui::Rect::from_min_size(
+            egui::pos2(bar_rect.min.x + slot_w * i as f32, bar_rect.min.y + 1.0_f32),
+            egui::vec2(slot_w, bar_h),
+        );
+        let resp = ui.interact(slot, ui.id().with(("a11_nav", i)), Sense::click());
+        if resp.clicked() {
+            outcome.main = Some(i);
+        }
+        let content = if item.selected { accent } else { pal.muted };
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(slot.center().x, slot.min.y + 18.0_f32),
+            egui::Vec2::splat(22.0_f32),
+        );
+        paint_chrome_icon(ui.painter(), icon_rect, item.icon, content);
+        let label = if item.label == "Credentials" {
+            "Creds"
+        } else if item.label.len() > 9 {
+            &item.label[..9]
+        } else {
+            item.label
+        };
+        ui.painter().text(
+            egui::pos2(slot.center().x, slot.min.y + 42.0_f32),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.0_f32),
+            content,
+        );
+    }
+    outcome
+}
+
 /// Material 3 Expressive floating bottom nav — left-aligned pill + optional More FAB.
 /// Blur-style surface (no outline stroke); green/accent highlight on the active item.
 pub fn material_floating_nav(

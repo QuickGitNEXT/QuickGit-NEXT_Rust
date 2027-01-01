@@ -4221,7 +4221,8 @@ impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Rust (classic) layout is for screens ≥ 8″. Material is phone-only (≤ 7″).
         if (!allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic")
-            || (!allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material")
+            || (!allows_material_layout(ctx)
+                && matches!(self.prefs.layout_mode_id(), "material" | "material_classic"))
         {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
@@ -9192,42 +9193,224 @@ impl QuickGitApp {
     }
 
     fn ui_theme_picker(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::theme::CHOICES;
-        let current = CHOICES
+        use crate::ui::theme::{current, CHOICES};
+        let pal = current();
+        let categories: &[&str] = &[
+            "All",
+            "Essentials",
+            "Cool",
+            "Warm",
+            "Nature",
+            "Vibrant",
+            "Minimal",
+            "Classic",
+        ];
+        // Persist category filter on the app via theme_search prefix trick is fragile;
+        // store category in a local static for the session.
+        thread_local! {
+            static THEME_CATEGORY: std::cell::Cell<&'static str> = const { std::cell::Cell::new("All") };
+        }
+        let selected_cat = THEME_CATEGORY.with(|c| c.get());
+
+        let current_name = CHOICES
             .iter()
             .find(|t| t.id == self.prefs.color_style)
             .map_or("System accent", |t| t.name);
-        let mut picked = None;
-        ui.label("Theme");
-        // Search filters the open list; popup stays open until outside tap or pick.
-        ui.add(egui::TextEdit::singleline(&mut self.theme_search).hint_text("Search themes"));
-        egui::ComboBox::from_id_salt("theme_picker")
-            .selected_text(current)
-            .width(260.0)
-            .height(360.0)
-            .show_ui(ui, |ui| {
-                let needle = self.theme_search.to_lowercase();
-                for t in CHOICES {
-                    let hidden = if self.prefs.dark {
-                        t.light_only
+        let mode_count = CHOICES
+            .iter()
+            .filter(|t| {
+                if self.prefs.dark {
+                    !t.light_only
+                } else {
+                    !t.dark_only
+                }
+            })
+            .count();
+
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(if self.prefs.dark {
+                        "Choose a dark theme"
                     } else {
-                        t.dark_only
-                    };
-                    let matches = t.name.to_lowercase().contains(&needle)
-                        || t.category.to_lowercase().contains(&needle);
-                    if hidden || !matches {
-                        continue;
-                    }
+                        "Choose a light theme"
+                    })
+                    .size(15.0)
+                    .strong()
+                    .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{current_name} selected · {mode_count} {} themes",
+                        if self.prefs.dark { "dark" } else { "light" }
+                    ))
+                    .size(12.0)
+                    .color(pal.muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Frame::none()
+                    .fill(crate::ui::theme::tint(40))
+                    .rounding(egui::Rounding::same(20.0_f32))
+                    .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{mode_count}"))
+                                .size(12.5)
+                                .strong()
+                                .color(pal.accent),
+                        );
+                    });
+            });
+        });
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.theme_search)
+                .desired_width(f32::INFINITY)
+                .hint_text("Search themes…")
+                .margin(egui::vec2(10.0, 8.0)),
+        );
+        ui.add_space(6.0);
+        // Category chips (scrollable row)
+        ui.horizontal_wrapped(|ui| {
+            for &cat in categories {
+                let selected = selected_cat == cat;
+                let resp = if selected {
+                    Self::chip_selected(ui, cat)
+                } else {
+                    Self::chip_outline(ui, cat)
+                };
+                if resp.clicked() {
+                    THEME_CATEGORY.with(|c| c.set(cat));
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        let needle = self.theme_search.to_lowercase();
+        let filtered: Vec<_> = CHOICES
+            .iter()
+            .filter(|t| {
+                let hidden = if self.prefs.dark {
+                    t.light_only
+                } else {
+                    t.dark_only
+                };
+                if hidden {
+                    return false;
+                }
+                let cat_ok = selected_cat == "All" || t.category == selected_cat;
+                let q_ok = needle.is_empty()
+                    || t.name.to_lowercase().contains(&needle)
+                    || t.id.to_lowercase().contains(&needle)
+                    || t.category.to_lowercase().contains(&needle);
+                cat_ok && q_ok
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            ui.label(
+                egui::RichText::new("No matching themes")
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.label(
+                egui::RichText::new("Try another name or choose a different category.")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
+            return;
+        }
+
+        let mut picked: Option<&'static str> = None;
+        // Two-column card grid
+        let cols = if ui.available_width() < 420.0 { 1 } else { 2 };
+        egui::Grid::new("theme_picker_grid")
+            .num_columns(cols)
+            .spacing([10.0, 10.0])
+            .min_col_width((ui.available_width() - 10.0) / cols as f32)
+            .show(ui, |ui| {
+                for (idx, t) in filtered.iter().enumerate() {
                     let selected = t.id == self.prefs.color_style;
-                    if ui.selectable_label(selected, t.name).clicked() {
+                    let fill = if selected {
+                        crate::ui::theme::tint(55)
+                    } else {
+                        pal.card
+                    };
+                    let stroke = if selected {
+                        egui::Stroke::new(2.0, pal.accent)
+                    } else {
+                        egui::Stroke::new(1.0, pal.border)
+                    };
+                    let resp = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(egui::Rounding::same(12.0_f32))
+                        .inner_margin(egui::Margin::same(11.0_f32))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            // Colour swatches from palette (or accent placeholders for System)
+                            ui.horizontal(|ui| {
+                                let swatches: [egui::Color32; 5] =
+                                    if let Some((dark, light)) = t.colors {
+                                        let p = if self.prefs.dark { dark } else { light };
+                                        [p.bg, p.panel, p.accent, p.secondary, p.text]
+                                    } else {
+                                        let p = pal;
+                                        [p.bg, p.panel, p.accent, p.secondary, p.text]
+                                    };
+                                for c in swatches {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width() / 5.0 - 2.0, 9.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(rect, egui::Rounding::same(4.0), c);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(t.name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.text),
+                                );
+                                if selected {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new("✓").color(pal.accent).strong(),
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+                            ui.label(egui::RichText::new(t.category).size(11.5).color(pal.muted));
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
                         picked = Some(t.id);
                     }
+                    if cols == 2 && idx % 2 == 1 {
+                        ui.end_row();
+                    } else if cols == 1 {
+                        ui.end_row();
+                    }
+                }
+                if cols == 2 && filtered.len() % 2 == 1 {
+                    ui.end_row();
                 }
             });
+
         if let Some(id) = picked {
             self.prefs.color_style = id.to_string();
+            self.theme_applied = None;
             if let Err(error) = self.prefs.save() {
                 self.set_error(format!("Could not save theme: {error}"));
+            } else {
+                self.set_status(format!("Theme: {id}"));
             }
         }
     }
@@ -9370,7 +9553,7 @@ impl QuickGitApp {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Material: M3 floating bottom nav (optional). Chromebook: browser tabs, Home + ☰. Rust: menu bar / sidebar.",
+                        "Material: M3 floating bottom nav. Material Classic (A11): Android 11 fixed bottom nav. Chromebook: browser tabs, Home + ☰. Rust: menu bar / sidebar.",
                     )
                     .size(11.5)
                     .color(pal.muted),
@@ -9379,16 +9562,21 @@ impl QuickGitApp {
                 ui.horizontal_wrapped(|ui| {
                     let mode = self.prefs.layout_mode_id().to_string();
                     let show_classic = allows_classic_layout(ui.ctx());
-                    // Material is phone-only (≤ 7″); hide the toggle on larger screens.
+                    // Material + Material Classic are phone-only (≤ 7″).
                     let show_material = allows_material_layout(ui.ctx());
                     let choices: &[(&str, &str)] = match (show_classic, show_material) {
                         (true, true) => &[
                             ("classic", "Rust"),
                             ("chromebook", "Chromebook"),
                             ("material", "Material"),
+                            ("material_classic", "Material Classic (A11)"),
                         ],
                         (true, false) => &[("classic", "Rust"), ("chromebook", "Chromebook")],
-                        (false, true) => &[("chromebook", "Chromebook"), ("material", "Material")],
+                        (false, true) => &[
+                            ("chromebook", "Chromebook"),
+                            ("material", "Material"),
+                            ("material_classic", "Material Classic (A11)"),
+                        ],
                         (false, false) => &[("chromebook", "Chromebook")],
                     };
                     for &(id, label) in choices {
@@ -9473,6 +9661,22 @@ impl QuickGitApp {
                     self.set_error(format!("Could not save UI mode: {error}"));
                 } else {
                     self.set_status("Material layout enabled.");
+                }
+            }
+            if allows_material_layout(ui.ctx())
+                && ui
+                    .selectable_label(
+                        self.prefs.layout_mode_id() == "material_classic",
+                        "Material Classic (A11)",
+                    )
+                    .clicked()
+            {
+                self.prefs.set_layout_mode("material_classic");
+                self.theme_applied = None;
+                if let Err(error) = self.prefs.save() {
+                    self.set_error(format!("Could not save UI mode: {error}"));
+                } else {
+                    self.set_status("Material Classic (A11) layout enabled.");
                 }
             }
         });
@@ -12372,7 +12576,7 @@ impl QuickGitApp {
             ]
         };
 
-        let items: Vec<MaterialNavItem> = entries
+        let mut items: Vec<MaterialNavItem> = entries
             .iter()
             .map(|&(label, icon, panel)| MaterialNavItem {
                 icon,
@@ -12381,6 +12585,14 @@ impl QuickGitApp {
                     || (label == "Browse" && matches!(self.panel, Panel::Browse | Panel::Clone)),
             })
             .collect();
+        // Classic A11 has no Settings FAB — expose Settings as a tab on home chrome.
+        if self.prefs.is_material_classic_layout() && !in_repo {
+            items.push(MaterialNavItem {
+                icon: ChromeIcon::Settings,
+                label: "Settings",
+                selected: self.panel == Panel::Settings,
+            });
+        }
 
         let accent = crate::ui::theme::current().accent;
         let screen = ctx.screen_rect();
@@ -12390,7 +12602,9 @@ impl QuickGitApp {
         let settings_fab = !in_repo;
 
         if self.material_nav_visible {
-            let bar_h = 96.0_f32;
+            // M3 floating needs room for the pill + FAB; A11 is a fixed 56dp bar.
+            let classic = self.prefs.is_material_classic_layout();
+            let bar_h = if classic { 60.0_f32 } else { 96.0_f32 };
             let mut outcome = None;
             egui::Area::new(egui::Id::new("material_nav_overlay"))
                 .fixed_pos(egui::pos2(screen.left(), screen.bottom() - bar_h))
@@ -12399,19 +12613,31 @@ impl QuickGitApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(screen.width());
                     ui.set_max_width(screen.width());
-                    outcome = Some(material_floating_nav(
-                        ui,
-                        &items,
-                        accent,
-                        true,
-                        settings_fab,
-                    ));
+                    if classic {
+                        use crate::ui::chromebook_shell::classic_a11_bottom_nav;
+                        outcome = Some(classic_a11_bottom_nav(ui, &items, accent));
+                    } else {
+                        outcome = Some(material_floating_nav(
+                            ui,
+                            &items,
+                            accent,
+                            true,
+                            settings_fab,
+                        ));
+                    }
                 });
             if let Some(out) = outcome {
                 if let Some(i) = out.main {
                     if let Some(&(_, _, panel)) = entries.get(i) {
                         self.material_more_open = false;
                         self.show_panel(panel);
+                    } else if self.prefs.is_material_classic_layout()
+                        && !in_repo
+                        && i == entries.len()
+                    {
+                        // Extra Settings tab appended for Classic A11 home chrome.
+                        self.material_more_open = false;
+                        self.show_panel(Panel::Settings);
                     }
                 }
                 if out.more_clicked {
@@ -12470,36 +12696,34 @@ impl QuickGitApp {
                         egui::Rounding::same(28.0),
                         glass,
                     );
-                    let r = egui::Frame::none()
-                        .inner_margin(12.0_f32)
-                        .show(ui, |ui| {
-                            ui.set_min_width(popup_w - 24.0_f32);
-                            ui.set_min_height(popup_h - 24.0_f32);
-                            ui.label(egui::RichText::new("More").strong().color(pal.muted));
-                            ui.add_space(6.0_f32);
-                            for (label, panel) in [
-                                ("Issues", Panel::Issues),
-                                ("Pull requests", Panel::Pulls),
-                                ("Releases", Panel::Releases),
-                                ("Wiki", Panel::Wiki),
-                            ] {
-                                if ui
-                                    .add_sized(
-                                        egui::vec2(popup_w - 32.0, 36.0),
-                                        egui::Button::new(label)
-                                            .fill(if self.panel == panel {
-                                                pal.high
-                                            } else {
-                                                pal.card
-                                            })
-                                            .stroke(egui::Stroke::NONE),
-                                    )
-                                    .clicked()
-                                {
-                                    go = Some(panel);
-                                }
+                    let r = egui::Frame::none().inner_margin(12.0_f32).show(ui, |ui| {
+                        ui.set_min_width(popup_w - 24.0_f32);
+                        ui.set_min_height(popup_h - 24.0_f32);
+                        ui.label(egui::RichText::new("More").strong().color(pal.muted));
+                        ui.add_space(6.0_f32);
+                        for (label, panel) in [
+                            ("Issues", Panel::Issues),
+                            ("Pull requests", Panel::Pulls),
+                            ("Releases", Panel::Releases),
+                            ("Wiki", Panel::Wiki),
+                        ] {
+                            if ui
+                                .add_sized(
+                                    egui::vec2(popup_w - 32.0, 36.0),
+                                    egui::Button::new(label)
+                                        .fill(if self.panel == panel {
+                                            pal.high
+                                        } else {
+                                            pal.card
+                                        })
+                                        .stroke(egui::Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                go = Some(panel);
                             }
-                        });
+                        }
+                    });
                     popup_rect = r.response.rect;
                 });
             if let Some(panel) = go {
@@ -12566,7 +12790,8 @@ impl QuickGitApp {
         // Rust (classic) needs ≥ 8″; Material is phone-only (≤ 7″).
         let force_chromebook = (!allows_classic_layout(ctx)
             && self.prefs.layout_mode_id() == "classic")
-            || (!allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material");
+            || (!allows_material_layout(ctx)
+                && matches!(self.prefs.layout_mode_id(), "material" | "material_classic"));
         if force_chromebook {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
