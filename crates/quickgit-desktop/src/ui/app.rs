@@ -12398,26 +12398,26 @@ impl QuickGitApp {
                     // Soft shadow under the frosted more sheet.
                     let shadow_rect =
                         egui::Rect::from_min_size(ui.cursor().min, egui::vec2(popup_w, popup_h));
-                    for (expand, alpha) in [(12.0_f32, 20u8), (7.0, 32), (3.0, 40)] {
+                    for (expand, alpha) in [(12.0_f32, 20u8), (7.0_f32, 32), (3.0_f32, 40)] {
                         ui.painter().rect_filled(
                             shadow_rect.expand(expand),
-                            egui::Rounding::same(20.0 + expand * 0.3),
+                            egui::Rounding::same(20.0_f32 + expand * 0.3_f32),
                             egui::Color32::from_black_alpha(alpha),
                         );
                     }
                     let r = egui::Frame::none()
                         .fill(glass)
                         .stroke(egui::Stroke::new(
-                            1.0,
+                            1.0_f32,
                             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36),
                         ))
                         .rounding(egui::Rounding::same(20.0_f32))
-                        .inner_margin(12.0)
+                        .inner_margin(12.0_f32)
                         .show(ui, |ui| {
-                            ui.set_min_width(popup_w - 24.0);
-                            ui.set_min_height(popup_h - 24.0);
+                            ui.set_min_width(popup_w - 24.0_f32);
+                            ui.set_min_height(popup_h - 24.0_f32);
                             ui.label(egui::RichText::new("More").strong().color(pal.muted));
-                            ui.add_space(6.0);
+                            ui.add_space(6.0_f32);
                             for (label, panel) in [
                                 ("Issues", Panel::Issues),
                                 ("Pull requests", Panel::Pulls),

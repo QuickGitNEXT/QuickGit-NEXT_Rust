@@ -544,17 +544,17 @@ fn paint_frosted_rect(
     fill: Color32,
 ) {
     // Soft drop shadow stack under the surface.
-    for (expand, a) in [(10.0_f32, 18u8), (6.0, 28), (3.0, 40)] {
+    for (expand, a) in [(10.0_f32, 18u8), (6.0_f32, 28), (3.0_f32, 40)] {
         painter.rect_filled(
             rect.expand(expand),
-            Rounding::same(rounding.nw + expand * 0.35),
+            Rounding::same(rounding.nw + expand * 0.35_f32),
             Color32::from_black_alpha(a),
         );
     }
     // Outer haze ring (extra translucency around the edge).
     painter.rect_filled(
-        rect.expand(2.0),
-        Rounding::same(rounding.nw + 2.0),
+        rect.expand(2.0_f32),
+        Rounding::same(rounding.nw + 2.0_f32),
         Color32::from_rgba_unmultiplied(
             fill.r(),
             fill.g(),
@@ -566,27 +566,27 @@ fn paint_frosted_rect(
     // Subtle top highlight for glass edge.
     let highlight = egui::Rect::from_min_max(
         rect.min,
-        egui::pos2(rect.max.x, rect.min.y + (rect.height() * 0.45).min(28.0)),
+        egui::pos2(rect.max.x, rect.min.y + (rect.height() * 0.45_f32).min(28.0_f32)),
     );
     painter.rect_filled(
         highlight,
         Rounding {
             nw: rounding.nw,
             ne: rounding.ne,
-            sw: 0.0,
-            se: 0.0,
+            sw: 0.0_f32,
+            se: 0.0_f32,
         },
         Color32::from_rgba_unmultiplied(255, 255, 255, 28),
     );
 }
 
 fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: Color32) {
-    for (expand, a) in [(8.0_f32, 18u8), (4.0, 30), (2.0, 42)] {
+    for (expand, a) in [(8.0_f32, 18u8), (4.0_f32, 30), (2.0_f32, 42)] {
         painter.circle_filled(center, radius + expand, Color32::from_black_alpha(a));
     }
     painter.circle_filled(
         center,
-        radius + 1.5,
+        radius + 1.5_f32,
         Color32::from_rgba_unmultiplied(
             fill.r(),
             fill.g(),
@@ -597,8 +597,8 @@ fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32
     painter.circle_filled(center, radius, fill);
     // Specular highlight
     painter.circle_filled(
-        center + egui::vec2(-radius * 0.18, -radius * 0.22),
-        radius * 0.42,
+        center + egui::vec2(-radius * 0.18_f32, -radius * 0.22_f32),
+        radius * 0.42_f32,
         Color32::from_rgba_unmultiplied(255, 255, 255, 32),
     );
 }
