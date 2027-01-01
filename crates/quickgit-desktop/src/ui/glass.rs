@@ -11,6 +11,7 @@ struct Gpu {
     program: glow::Program,
     quad: glow::Buffer,
     tex: glow::Texture,
+    vao: Option<glow::VertexArray>, // None only before GL/GLES 3
 }
 thread_local!(static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) });
 
@@ -83,7 +84,12 @@ unsafe fn create(gl: &glow::Context, owner: usize) -> Option<Gpu> {
     ] {
         gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
     }
-    Some(Gpu { owner, program, quad, tex })
+    let vao = if gl.version().major >= 3 {
+        gl.create_vertex_array().ok()
+    } else {
+        None // egui has no native VAO there and rebinds attributes itself
+    };
+    Some(Gpu { owner, program, quad, tex, vao })
 }
 
 /// Paint a blurred, tinted rounded rectangle over whatever is already drawn.
@@ -110,11 +116,20 @@ pub fn backdrop(painter: &egui::Painter, rect: egui::Rect, radius: f32, tint: eg
             gl.uniform_1_f32(u("radius").as_ref(), radius * ppp);
             gl.uniform_1_f32(u("blur").as_ref(), 22.0 * ppp);
             gl.uniform_4_f32(u("tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
+            // egui's own vertex array is still bound inside callbacks. Editing
+            // attribute 0 there breaks every later mesh (blank screen), so
+            // draw from a private one; egui rebinds its own afterwards.
+            if let Some(vao) = g.vao {
+                gl.bind_vertex_array(Some(vao));
+            }
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(g.quad));
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.disable_vertex_attrib_array(0);
+            if g.vao.is_some() {
+                gl.bind_vertex_array(None);
+            }
         });
     });
     painter.add(egui::PaintCallback { rect, callback: Arc::new(callback) });
