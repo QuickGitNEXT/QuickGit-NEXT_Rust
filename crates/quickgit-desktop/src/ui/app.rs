@@ -10382,8 +10382,8 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
                 .width(combo_w)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show_ui(ui, |ui| {
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
                         .clicked()
@@ -11225,8 +11225,8 @@ impl QuickGitApp {
                             egui::ComboBox::from_id_salt("wf_picker")
                                 .selected_text(selected_label)
                                 .width(280.0_f32)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show_ui(ui, |ui| {
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show_ui(ui, |ui| {
                                     let mut pick = None;
                                     for w in &self.workflows {
                                         let id = w.id;
