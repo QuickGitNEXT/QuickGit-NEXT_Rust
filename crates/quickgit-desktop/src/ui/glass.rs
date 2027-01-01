@@ -89,7 +89,13 @@ unsafe fn create(gl: &glow::Context, owner: usize) -> Option<Gpu> {
     } else {
         None // egui has no native VAO there and rebinds attributes itself
     };
-    Some(Gpu { owner, program, quad, tex, vao })
+    Some(Gpu {
+        owner,
+        program,
+        quad,
+        tex,
+        vao,
+    })
 }
 
 /// Paint a blurred, tinted rounded rectangle over whatever is already drawn.
@@ -108,7 +114,16 @@ pub fn backdrop(painter: &egui::Painter, rect: egui::Rect, radius: f32, tint: eg
             let Some(g) = *slot else { return };
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));
-            gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px, 0);
+            gl.copy_tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGB,
+                vp.left_px,
+                vp.from_bottom_px,
+                vp.width_px,
+                vp.height_px,
+                0,
+            );
             gl.use_program(Some(g.program));
             let u = |n| gl.get_uniform_location(g.program, n);
             gl.uniform_1_i32(u("tex").as_ref(), 0);
@@ -132,5 +147,8 @@ pub fn backdrop(painter: &egui::Painter, rect: egui::Rect, radius: f32, tint: eg
             }
         });
     });
-    painter.add(egui::PaintCallback { rect, callback: Arc::new(callback) });
+    painter.add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(callback),
+    });
 }
