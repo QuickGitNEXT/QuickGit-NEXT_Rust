@@ -4220,12 +4220,9 @@ impl QuickGitApp {
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Rust (classic) layout is for screens ≥ 8″. Material is phone-only (≤ 7″).
-        if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
-            self.prefs.set_layout_mode("chromebook");
-            self.theme_applied = None;
-            let _ = self.prefs.save();
-        }
-        if !allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material" {
+        if (!allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic")
+            || (!allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material")
+        {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
             let _ = self.prefs.save();
@@ -12483,11 +12480,10 @@ impl QuickGitApp {
             ctx.set_zoom_factor(if want_phone { 1.15_f32 } else { 1.0_f32 });
         }
         // Rust (classic) needs ≥ 8″; Material is phone-only (≤ 7″).
-        if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
-            self.prefs.set_layout_mode("chromebook");
-            self.theme_applied = None;
-            let _ = self.prefs.save();
-        } else if !allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material" {
+        let force_chromebook = (!allows_classic_layout(ctx)
+            && self.prefs.layout_mode_id() == "classic")
+            || (!allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material");
+        if force_chromebook {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
             let _ = self.prefs.save();
