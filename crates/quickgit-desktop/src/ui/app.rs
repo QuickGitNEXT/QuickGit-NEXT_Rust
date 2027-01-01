@@ -12343,12 +12343,8 @@ impl QuickGitApp {
 
         // Close any lingering Material popup on outside tap (legacy state).
         if self.material_more_open {
-            let pointer_down = ctx.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some()
-            });
+            let pointer_down =
+                ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some());
             if pointer_down {
                 self.material_more_open = false;
             }
@@ -12362,9 +12358,7 @@ impl QuickGitApp {
         // Background pointer click while a popup is open → close it.
         // Menu row clicks run first in the same frame and navigate away.
         if ctx.input(|i| {
-            i.pointer.any_click()
-                && i.pointer
-                    .button_clicked(egui::PointerButton::Primary)
+            i.pointer.any_click() && i.pointer.button_clicked(egui::PointerButton::Primary)
         }) && ctx.memory(|m| m.any_popup_open())
         {
             let pos = ctx.input(|i| i.pointer.interact_pos());
@@ -12381,7 +12375,6 @@ impl QuickGitApp {
                 }
             }
         }
-
     }
 
     /// Android entry: Chromebook shell. Phone vs desktop chrome is chosen from
