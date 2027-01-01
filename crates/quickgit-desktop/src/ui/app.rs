@@ -4219,8 +4219,13 @@ impl QuickGitApp {
 
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Rust (classic) layout is for screens ≥ 8″. Phones stay on Chromebook / Material.
+        // Rust (classic) layout is for screens ≥ 8″. Material is phone-only (≤ 7″).
         if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
+            self.prefs.set_layout_mode("chromebook");
+            self.theme_applied = None;
+            let _ = self.prefs.save();
+        }
+        if !allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material" {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
             let _ = self.prefs.save();
@@ -9318,10 +9323,10 @@ impl QuickGitApp {
                         &[
                             ("classic", "Rust"),
                             ("chromebook", "Chromebook"),
-                            ("material", "Material beta"),
+                            ("material", "Material"),
                         ]
                     } else {
-                        &[("chromebook", "Chromebook"), ("material", "Material beta")]
+                        &[("chromebook", "Chromebook"), ("material", "Material")]
                     };
                     for &(id, label) in choices {
                         let selected = mode == id;
@@ -9395,7 +9400,7 @@ impl QuickGitApp {
                 }
             }
             if ui
-                .selectable_label(self.prefs.layout_mode_id() == "material", "Material beta")
+                .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
                 .clicked()
             {
                 self.prefs.set_layout_mode("material");
@@ -12477,8 +12482,12 @@ impl QuickGitApp {
             self.theme_applied = None;
             ctx.set_zoom_factor(if want_phone { 1.15_f32 } else { 1.0_f32 });
         }
-        // Devices under 8″ cannot use Rust (classic) layout — stay on Chromebook/Material.
+        // Rust (classic) needs ≥ 8″; Material is phone-only (≤ 7″).
         if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
+            self.prefs.set_layout_mode("chromebook");
+            self.theme_applied = None;
+            let _ = self.prefs.save();
+        } else if !allows_material_layout(ctx) && self.prefs.layout_mode_id() == "material" {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
             let _ = self.prefs.save();
@@ -12509,6 +12518,11 @@ fn android_screen_at_least_inches(ctx: &egui::Context, min_inches: f32) -> bool 
 /// Rust (classic) sidebar/menu layout needs ≥ 8″. Smaller phones hide it.
 fn allows_classic_layout(ctx: &egui::Context) -> bool {
     android_screen_at_least_inches(ctx, 8.0)
+}
+
+/// Material floating-nav layout is for compact phones (≤ 7″ diagonal).
+fn allows_material_layout(ctx: &egui::Context) -> bool {
+    screen_diagonal_inches(ctx) <= 7.0
 }
 
 pub fn run_gui() -> eframe::Result<()> {
