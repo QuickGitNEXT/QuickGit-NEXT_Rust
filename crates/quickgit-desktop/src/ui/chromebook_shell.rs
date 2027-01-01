@@ -566,7 +566,10 @@ fn paint_frosted_rect(
     // Subtle top highlight for glass edge.
     let highlight = egui::Rect::from_min_max(
         rect.min,
-        egui::pos2(rect.max.x, rect.min.y + (rect.height() * 0.45_f32).min(28.0_f32)),
+        egui::pos2(
+            rect.max.x,
+            rect.min.y + (rect.height() * 0.45_f32).min(28.0_f32),
+        ),
     );
     painter.rect_filled(
         highlight,
