@@ -9324,11 +9324,15 @@ impl QuickGitApp {
 
         let mut picked: Option<&'static str> = None;
         // Two-column card grid
-        let cols = if ui.available_width() < 420.0 { 1 } else { 2 };
+        let cols = if ui.available_width() < 420.0_f32 {
+            1
+        } else {
+            2
+        };
         egui::Grid::new("theme_picker_grid")
             .num_columns(cols)
-            .spacing([10.0, 10.0])
-            .min_col_width((ui.available_width() - 10.0) / cols as f32)
+            .spacing([10.0_f32, 10.0_f32])
+            .min_col_width((ui.available_width() - 10.0_f32) / cols as f32)
             .show(ui, |ui| {
                 for (idx, t) in filtered.iter().enumerate() {
                     let selected = t.id == self.prefs.color_style;
@@ -9338,9 +9342,9 @@ impl QuickGitApp {
                         pal.card
                     };
                     let stroke = if selected {
-                        egui::Stroke::new(2.0, pal.accent)
+                        egui::Stroke::new(2.0_f32, pal.accent)
                     } else {
-                        egui::Stroke::new(1.0, pal.border)
+                        egui::Stroke::new(1.0_f32, pal.border)
                     };
                     let resp = egui::Frame::none()
                         .fill(fill)
@@ -9361,17 +9365,24 @@ impl QuickGitApp {
                                     };
                                 for c in swatches {
                                     let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width() / 5.0 - 2.0, 9.0),
+                                        egui::vec2(
+                                            ui.available_width() / 5.0_f32 - 2.0_f32,
+                                            9.0_f32,
+                                        ),
                                         egui::Sense::hover(),
                                     );
-                                    ui.painter().rect_filled(rect, egui::Rounding::same(4.0), c);
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::Rounding::same(4.0_f32),
+                                        c,
+                                    );
                                 }
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(6.0_f32);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(t.name)
-                                        .size(13.0)
+                                        .size(13.0_f32)
                                         .strong()
                                         .color(pal.text),
                                 );
@@ -9386,16 +9397,19 @@ impl QuickGitApp {
                                     );
                                 }
                             });
-                            ui.label(egui::RichText::new(t.category).size(11.5).color(pal.muted));
+                            ui.label(
+                                egui::RichText::new(t.category)
+                                    .size(11.5_f32)
+                                    .color(pal.muted),
+                            );
                         })
                         .response
                         .interact(egui::Sense::click());
                     if resp.clicked() {
                         picked = Some(t.id);
                     }
-                    if cols == 2 && idx % 2 == 1 {
-                        ui.end_row();
-                    } else if cols == 1 {
+                    // End the grid row after each card in 1-col, or after every second in 2-col.
+                    if cols == 1 || idx % 2 == 1 {
                         ui.end_row();
                     }
                 }

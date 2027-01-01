@@ -546,9 +546,9 @@ pub(crate) fn paint_frosted_rect(
     // Shadow as rings *outside* the surface, so the blur never samples it.
     for i in 0..6 {
         painter.rect_stroke(
-            rect.expand(0.75 + 1.5 * i as f32),
-            Rounding::same(rounding.nw + 1.5 * i as f32),
-            egui::Stroke::new(1.5, Color32::from_black_alpha(36 - 6 * i)),
+            rect.expand(0.75_f32 + 1.5_f32 * i as f32),
+            Rounding::same(rounding.nw + 1.5_f32 * i as f32),
+            egui::Stroke::new(1.5_f32, Color32::from_black_alpha(36 - 6 * i)),
         );
     }
     crate::ui::glass::backdrop(painter, rect, rounding.nw, fill);
