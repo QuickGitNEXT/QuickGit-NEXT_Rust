@@ -12447,7 +12447,8 @@ impl QuickGitApp {
     pub fn new_for_android(cc: &eframe::CreationContext<'_>) -> Self {
         // Handset default; tablets drop toward 1.0 in apply_android_screen_class.
         cc.egui_ctx.set_zoom_factor(1.15);
-        let mut app = Self::default(); // loads prefs — keep saved Material / Chromebook
+        // Load prefs so Material / Chromebook selection is preserved across launches.
+        let mut app = Self::default();
         // Classic is not available on phone-class screens; map it to Chromebook once.
         if app.prefs.layout_mode_id() == "classic" {
             app.prefs.set_layout_mode("chromebook");
