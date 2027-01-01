@@ -7656,49 +7656,92 @@ impl QuickGitApp {
                     ui.add_space(24.0);
                 });
             } else {
-                // No scroll area of its own: the page already scrolls, and a nested one
-                // gives a second scroll bar that captures swipes meant for the page.
-                for e in &entries {
-                    // A phone has no room for the path and both buttons on one line.
-                    let phone = self.phone;
-                    let layout = if phone {
-                        egui::Layout::top_down(egui::Align::Min)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.monospace(format!("{:>4}  {}", e.status, e.path));
-                        let actions = if phone {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        } else {
-                            egui::Layout::right_to_left(egui::Align::Center)
-                        };
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 28.0),
-                            actions,
-                            |ui| {
-                                if ui.small_button("Unstage").clicked() {
-                                    match CommitService::unstage_paths(repo, &[&e.path]) {
-                                        Ok(()) => {
-                                            self.status_msg = format!("Unstaged {}", e.path);
-                                            self.refresh_after_worktree_change();
+                // Phone: page scrolls. Tablet/desktop (8"+): cap list height so each
+                // staged/unstaged row stays compact instead of stretching top-to-bottom.
+                let list_max_h = if self.phone {
+                    f32::INFINITY
+                } else {
+                    (ui.available_height() * 0.45_f32).clamp(160.0_f32, 320.0_f32)
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("status_changed_files")
+                    .auto_shrink([false, true])
+                    .max_height(list_max_h)
+                    .show(ui, |ui| {
+                        for e in &entries {
+                            let phone = self.phone;
+                            if phone {
+                                ui.vertical(|ui| {
+                                    ui.set_min_height(0.0_f32);
+                                    ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Unstage").clicked() {
+                                            match CommitService::unstage_paths(repo, &[&e.path]) {
+                                                Ok(()) => {
+                                                    self.status_msg =
+                                                        format!("Unstaged {}", e.path);
+                                                    self.refresh_after_worktree_change();
+                                                }
+                                                Err(err) => self.error_msg = err.to_string(),
+                                            }
                                         }
-                                        Err(err) => self.error_msg = err.to_string(),
-                                    }
-                                }
-                                if ui.small_button("Stage").clicked() {
-                                    match CommitService::stage_paths(repo, &[&e.path]) {
-                                        Ok(()) => {
-                                            self.status_msg = format!("Staged {}", e.path);
-                                            self.refresh_after_worktree_change();
+                                        if ui.small_button("Stage").clicked() {
+                                            match CommitService::stage_paths(repo, &[&e.path]) {
+                                                Ok(()) => {
+                                                    self.status_msg =
+                                                        format!("Staged {}", e.path);
+                                                    self.refresh_after_worktree_change();
+                                                }
+                                                Err(err) => self.error_msg = err.to_string(),
+                                            }
                                         }
-                                        Err(err) => self.error_msg = err.to_string(),
-                                    }
-                                }
-                            },
-                        );
+                                    });
+                                });
+                                ui.add_space(4.0_f32);
+                            } else {
+                                // Single compact horizontal row — fixed visual height.
+                                ui.horizontal(|ui| {
+                                    ui.set_height(28.0_f32);
+                                    ui.monospace(format!("{:>4}  {}", e.status, e.path));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Stage").clicked() {
+                                                match CommitService::stage_paths(
+                                                    repo,
+                                                    &[&e.path],
+                                                ) {
+                                                    Ok(()) => {
+                                                        self.status_msg =
+                                                            format!("Staged {}", e.path);
+                                                        self.refresh_after_worktree_change();
+                                                    }
+                                                    Err(err) => {
+                                                        self.error_msg = err.to_string()
+                                                    }
+                                                }
+                                            }
+                                            if ui.small_button("Unstage").clicked() {
+                                                match CommitService::unstage_paths(
+                                                    repo,
+                                                    &[&e.path],
+                                                ) {
+                                                    Ok(()) => {
+                                                        self.status_msg =
+                                                            format!("Unstaged {}", e.path);
+                                                        self.refresh_after_worktree_change();
+                                                    }
+                                                    Err(err) => {
+                                                        self.error_msg = err.to_string()
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
                     });
-                }
             }
         });
 
@@ -9316,14 +9359,17 @@ impl QuickGitApp {
                 ui.horizontal_wrapped(|ui| {
                     let mode = self.prefs.layout_mode_id().to_string();
                     let show_classic = allows_classic_layout(ui.ctx());
-                    let choices: &[(&str, &str)] = if show_classic {
-                        &[
+                    // Material is phone-only (≤ 7″); hide the toggle on larger screens.
+                    let show_material = allows_material_layout(ui.ctx());
+                    let choices: &[(&str, &str)] = match (show_classic, show_material) {
+                        (true, true) => &[
                             ("classic", "Rust"),
                             ("chromebook", "Chromebook"),
                             ("material", "Material"),
-                        ]
-                    } else {
-                        &[("chromebook", "Chromebook"), ("material", "Material")]
+                        ],
+                        (true, false) => &[("classic", "Rust"), ("chromebook", "Chromebook")],
+                        (false, true) => &[("chromebook", "Chromebook"), ("material", "Material")],
+                        (false, false) => &[("chromebook", "Chromebook")],
                     };
                     for &(id, label) in choices {
                         let selected = mode == id;
@@ -9396,9 +9442,10 @@ impl QuickGitApp {
                     self.set_status("Chromebook layout enabled.");
                 }
             }
-            if ui
-                .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
-                .clicked()
+            if allows_material_layout(ui.ctx())
+                && ui
+                    .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
+                    .clicked()
             {
                 self.prefs.set_layout_mode("material");
                 self.theme_applied = None;
