@@ -4844,6 +4844,8 @@ impl eframe::App for QuickGitApp {
 impl QuickGitApp {
     /// One recent-repo row: trash is reserved on the right (no text overlap);
     /// delete is handled on the icon only; the rest of the row opens the repo.
+    /// One recent-repo row: name + path on the left, trash on the right.
+    /// Compact height — trash sits beside the text, not on its own full-width line.
     fn ui_recent_repo_row(&mut self, ui: &mut egui::Ui, path: &str, phone: bool) {
         let exists = PathBuf::from(path).exists();
         let name = PathBuf::from(path)
@@ -4851,77 +4853,75 @@ impl QuickGitApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string());
         let pal = crate::ui::theme::current();
-        let trash_size = if phone { 32.0_f32 } else { 28.0_f32 };
+        let trash_size = if phone { 28.0_f32 } else { 24.0_f32 };
         let mut delete_it = false;
         let mut open_it = false;
 
-        let row = egui::Frame::none()
+        let frame = egui::Frame::none()
             .fill(if self.prefs.chromebook_mode {
                 pal.panel
             } else {
                 egui::Color32::TRANSPARENT
             })
             .rounding(egui::Rounding::same(12.0_f32))
-            .inner_margin(egui::Margin::same(if phone { 12.0_f32 } else { 8.0_f32 }))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // right_to_left: allocate trash first so the label never runs under it.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let del = crate::ui::chrome_icons::chrome_icon_button(
-                        ui,
-                        crate::ui::chrome_icons::ChromeIcon::Trash,
-                        trash_size,
-                        "Delete repo from list and disk",
-                        false,
-                        true,
-                        egui::Color32::from_rgb(0xDA, 0x36, 0x33),
-                    );
-                    if del.clicked() {
-                        delete_it = true;
-                    }
-                    // Remaining width for name + path (clickable to open).
-                    let text_w = ui.available_width().max(40.0_f32);
-                    let text_resp = ui
-                        .allocate_ui_with_layout(
-                            egui::vec2(text_w, ui.available_height().max(trash_size + 8.0)),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.set_max_width(text_w);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&name).strong().size(if phone {
-                                            15.0
-                                        } else {
-                                            14.0
-                                        }),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(path).size(11.5).color(pal.muted),
-                                    )
-                                    .truncate(),
-                                );
-                                if !exists {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(180, 120, 80),
-                                        "missing on disk",
-                                    );
-                                }
-                            },
-                        )
-                        .response;
-                    // Only open when the text area was clicked, not the trash.
-                    if text_resp.interact(egui::Sense::click()).clicked() && exists && !delete_it {
-                        open_it = true;
-                    }
-                });
-            })
-            .response;
+            .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32));
 
-        // Ignore whole-row clicks when trash handled the pointer.
-        let _ = row;
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                // Text takes remaining width after the trash control.
+                let text_w = (ui.available_width() - trash_size - 12.0_f32).max(40.0_f32);
+                let text_resp = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(text_w, trash_size + 18.0_f32),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(text_w);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&name).strong().size(if phone {
+                                        15.0
+                                    } else {
+                                        14.0
+                                    }),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(path).size(11.5).color(pal.muted),
+                                )
+                                .truncate(),
+                            );
+                            if !exists {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(180, 120, 80),
+                                    "missing on disk",
+                                );
+                            }
+                        },
+                    )
+                    .response;
+
+                ui.add_space(8.0_f32);
+                let del = crate::ui::chrome_icons::chrome_icon_button(
+                    ui,
+                    crate::ui::chrome_icons::ChromeIcon::Trash,
+                    trash_size,
+                    "Delete repo from list and disk",
+                    false,
+                    true,
+                    egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                );
+                if del.clicked() {
+                    delete_it = true;
+                }
+
+                if text_resp.interact(egui::Sense::click()).clicked() && exists && !delete_it {
+                    open_it = true;
+                }
+            });
+        });
 
         if delete_it {
             self.delete_repo_from_list_and_disk(path);
@@ -12311,6 +12311,10 @@ impl QuickGitApp {
         let accent = crate::ui::theme::current().accent;
         let screen = ctx.screen_rect();
 
+        // Home screens (Repos/Browse/Profiles/Search/Settings): Settings FAB.
+        // In-repo screens: More FAB with Issues/PRs/Releases/Wiki menu.
+        let settings_fab = !in_repo;
+
         if self.material_nav_visible {
             let bar_h = 96.0_f32;
             let mut outcome = None;
@@ -12321,8 +12325,8 @@ impl QuickGitApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(screen.width());
                     ui.set_max_width(screen.width());
-                    // Right circle is Settings (not a More menu) on every Material screen.
-                    outcome = Some(material_floating_nav(ui, &items, accent, true));
+                    outcome =
+                        Some(material_floating_nav(ui, &items, accent, true, settings_fab));
                 });
             if let Some(out) = outcome {
                 if let Some(i) = out.main {
@@ -12332,22 +12336,71 @@ impl QuickGitApp {
                     }
                 }
                 if out.more_clicked {
-                    // Settings FAB — go straight to Settings (no popup menu).
-                    self.material_more_open = false;
-                    self.show_panel(Panel::Settings);
+                    if settings_fab {
+                        self.material_more_open = false;
+                        self.show_panel(Panel::Settings);
+                    } else {
+                        self.material_more_open = !self.material_more_open;
+                    }
                 }
             }
         } else {
             self.material_more_open = false;
         }
 
-        // Close any lingering Material popup on outside tap (legacy state).
-        if self.material_more_open {
-            let pointer_down =
-                ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some());
-            if pointer_down {
+        // In-repo More menu (Issues / PRs / Releases / Wiki).
+        if self.material_more_open && in_repo {
+            let pal = crate::ui::theme::current();
+            let popup_w = 200.0_f32;
+            let popup_h = 220.0_f32;
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    screen.right() - popup_w - 16.0_f32,
+                    screen.bottom() - popup_h - 100.0_f32,
+                ),
+                egui::vec2(popup_w, popup_h),
+            );
+            let mut go: Option<Panel> = None;
+            let mut popup_rect = rect;
+            egui::Area::new(egui::Id::new("material_more_popup"))
+                .fixed_pos(rect.min)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let r = egui::Frame::none()
+                        .fill(pal.panel)
+                        .stroke(egui::Stroke::NONE)
+                        .rounding(egui::Rounding::same(20.0_f32))
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(popup_w - 24.0);
+                            ui.label(egui::RichText::new("More").strong().color(pal.muted));
+                            ui.add_space(6.0);
+                            for (label, panel) in [
+                                ("Issues", Panel::Issues),
+                                ("Pull requests", Panel::Pulls),
+                                ("Releases", Panel::Releases),
+                                ("Wiki", Panel::Wiki),
+                            ] {
+                                if ui.selectable_label(self.panel == panel, label).clicked() {
+                                    go = Some(panel);
+                                }
+                            }
+                        });
+                    popup_rect = r.response.rect;
+                });
+            if let Some(panel) = go {
                 self.material_more_open = false;
+                self.show_panel(panel);
+            } else if ctx.input(|i| i.pointer.any_click()) {
+                // Outside tap closes the More menu.
+                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                    if !popup_rect.contains(pos) {
+                        self.material_more_open = false;
+                    }
+                }
             }
+        } else if !in_repo {
+            self.material_more_open = false;
         }
 
         // Escape always dismisses menus / Material leftovers.

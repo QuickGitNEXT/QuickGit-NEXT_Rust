@@ -520,6 +520,8 @@ pub fn material_floating_nav(
     items: &[MaterialNavItem],
     accent: Color32,
     show_more: bool,
+    // When true the right FAB is Settings; otherwise the More (menu) icon.
+    settings_fab: bool,
 ) -> MaterialNavOutcome {
     let pal = theme::current();
     let outer_h_pad = 12.0_f32;
@@ -612,7 +614,12 @@ pub fn material_floating_nav(
             // No outline on the More FAB.
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
-            paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Settings, accent);
+            let fab_icon = if settings_fab {
+                ChromeIcon::Settings
+            } else {
+                ChromeIcon::Menu
+            };
+            paint_chrome_icon(ui.painter(), icon_rect, fab_icon, accent);
             if fab_resp.clicked() {
                 outcome.more_clicked = true;
             }
