@@ -12396,7 +12396,8 @@ impl QuickGitApp {
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 165)
                     };
                     // Soft shadow under the frosted more sheet.
-                    let shadow_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(popup_w, popup_h));
+                    let shadow_rect =
+                        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(popup_w, popup_h));
                     for (expand, alpha) in [(12.0_f32, 20u8), (7.0, 32), (3.0, 40)] {
                         ui.painter().rect_filled(
                             shadow_rect.expand(expand),

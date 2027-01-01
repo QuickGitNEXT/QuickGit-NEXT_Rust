@@ -537,7 +537,12 @@ pub struct MaterialNavOutcome {
 
 /// Soft frosted-glass surface (translucent fill + multi-layer soft shadow).
 /// egui has no real backdrop blur; layered alpha + shadow approximates Material blur UI.
-fn paint_frosted_rect(painter: &egui::Painter, rect: egui::Rect, rounding: Rounding, fill: Color32) {
+fn paint_frosted_rect(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    rounding: Rounding,
+    fill: Color32,
+) {
     // Soft drop shadow stack under the surface.
     for (expand, a) in [(10.0_f32, 18u8), (6.0, 28), (3.0, 40)] {
         painter.rect_filled(
@@ -550,7 +555,12 @@ fn paint_frosted_rect(painter: &egui::Painter, rect: egui::Rect, rounding: Round
     painter.rect_filled(
         rect.expand(2.0),
         Rounding::same(rounding.nw + 2.0),
-        Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), fill.a().saturating_sub(40).max(40)),
+        Color32::from_rgba_unmultiplied(
+            fill.r(),
+            fill.g(),
+            fill.b(),
+            fill.a().saturating_sub(40).max(40),
+        ),
     );
     painter.rect_filled(rect, rounding, fill);
     // Subtle top highlight for glass edge.
@@ -574,7 +584,16 @@ fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32
     for (expand, a) in [(8.0_f32, 18u8), (4.0, 30), (2.0, 42)] {
         painter.circle_filled(center, radius + expand, Color32::from_black_alpha(a));
     }
-    painter.circle_filled(center, radius + 1.5, Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), fill.a().saturating_sub(35).max(40)));
+    painter.circle_filled(
+        center,
+        radius + 1.5,
+        Color32::from_rgba_unmultiplied(
+            fill.r(),
+            fill.g(),
+            fill.b(),
+            fill.a().saturating_sub(35).max(40),
+        ),
+    );
     painter.circle_filled(center, radius, fill);
     // Specular highlight
     painter.circle_filled(
