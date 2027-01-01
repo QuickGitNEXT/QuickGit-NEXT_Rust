@@ -12325,8 +12325,13 @@ impl QuickGitApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(screen.width());
                     ui.set_max_width(screen.width());
-                    outcome =
-                        Some(material_floating_nav(ui, &items, accent, true, settings_fab));
+                    outcome = Some(material_floating_nav(
+                        ui,
+                        &items,
+                        accent,
+                        true,
+                        settings_fab,
+                    ));
                 });
             if let Some(out) = outcome {
                 if let Some(i) = out.main {
