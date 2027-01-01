@@ -4634,15 +4634,17 @@ impl eframe::App for QuickGitApp {
                     .id_salt("nav_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        Self::section_label(ui, "WORKSPACE", dark);
+                        Self::section_label(ui, "APP", dark);
+                        // Same entries and order as the Chromebook App menu.
+                        // The app log is opened from Settings, so it has no entry.
                         for (label, panel) in [
-                            ("Home", Panel::Home),
+                            ("Repos", Panel::Home),
                             ("Clone", Panel::Clone),
-                            ("Browse GitHub", Panel::Browse),
-                            ("Credentials", Panel::Credentials),
-                            ("Profile", Panel::Profile),
+                            ("Browse", Panel::Browse),
+                            ("Search", Panel::Search),
+                            ("Profiles", Panel::Profile),
                             ("Settings", Panel::Settings),
-                            ("App log", Panel::AppLog),
+                            ("Credentials", Panel::Credentials),
                         ] {
                             let selected = self.panel == panel;
                             if Self::nav_item(ui, selected, label, dark).clicked() {
@@ -4654,16 +4656,16 @@ impl eframe::App for QuickGitApp {
                         if has_repo {
                             Self::section_label(ui, "REPOSITORY", dark);
                             for (label, panel) in [
-                                ("Status", Panel::Status),
-                                ("Branches", Panel::Branches),
-                                ("History", Panel::History),
-                                ("Remotes", Panel::Remotes),
+                                ("Changes", Panel::Status),
                                 ("Files", Panel::Files),
+                                // Remotes are listed under Branches, as on Chromebook.
+                                ("Branches", Panel::Branches),
                                 ("Issues", Panel::Issues),
-                                ("Pull requests", Panel::Pulls),
+                                ("PRs", Panel::Pulls),
                                 ("Actions", Panel::Actions),
                                 ("Releases", Panel::Releases),
                                 ("Wiki", Panel::Wiki),
+                                ("History", Panel::History),
                             ] {
                                 let selected = self.panel == panel;
                                 if Self::nav_item(ui, selected, label, dark).clicked() {
@@ -4814,7 +4816,15 @@ impl eframe::App for QuickGitApp {
                             Panel::Settings => self.ui_settings(ui),
                             Panel::AppLog => self.ui_app_log(ui),
                             Panel::Status => self.ui_status(ui),
-                            Panel::Branches => self.ui_branches(ui),
+                            Panel::Branches => {
+                                self.ui_branches(ui);
+                                // Rust layout: remotes follow the branch list.
+                                if !self.prefs.chromebook_mode {
+                                    self.ensure_panel_data(Panel::Remotes);
+                                    ui.separator();
+                                    self.ui_remotes(ui);
+                                }
+                            }
                             Panel::History => self.ui_history(ui),
                             Panel::Remotes => self.ui_remotes(ui),
                             Panel::Files => self.ui_files(ui),
@@ -4828,7 +4838,7 @@ impl eframe::App for QuickGitApp {
                     });
 
                 // Git Actions modal (Pull / Push / Status / LFS) — Kotlin parity.
-                if (self.prefs.chromebook_mode || self.phone) && self.git_actions_step.is_some() {
+                if self.git_actions_step.is_some() {
                     self.ui_git_actions_sheet(ui);
                 }
             });
@@ -4941,7 +4951,12 @@ impl QuickGitApp {
             self.ui_home_chromebook(ui);
             return;
         }
-        Self::page_title(ui, "Home", self.prefs.dark);
+        // The Chromebook home draws only the dialog while it is open.
+        if self.show_new_repo {
+            self.ui_home_chromebook(ui);
+            return;
+        }
+        Self::page_title(ui, "Repos", self.prefs.dark);
         ui.label(
             "Open several repositories as tabs. The last one you open or select is active in the left sidebar.",
         );
@@ -4951,7 +4966,14 @@ impl QuickGitApp {
             if ui.button("Open repository…").clicked() {
                 self.open_folder_dialog();
             }
-            if ui.button("Init new…").clicked() {
+            if ui.button("+ New repository").clicked() {
+                self.show_new_repo = true;
+                self.modal_suppress_outside = true;
+                if self.new_repo_branch.is_empty() {
+                    self.new_repo_branch = "main".into();
+                }
+            }
+            if ui.button("Init in folder…").clicked() {
                 if let Some(path) = native_dialogs::pick_folder("Create new Git repository") {
                     match OpenRepo::init(&path) {
                         Ok(repo) => {
@@ -7172,7 +7194,12 @@ impl QuickGitApp {
             return;
         }
 
-        Self::page_title(ui, "Status", self.prefs.dark);
+        Self::page_title(ui, "Changes", self.prefs.dark);
+        // Force push, push with rebase and LFS live in the shared sheet.
+        if ui.button("Git actions…").clicked() {
+            self.git_actions_step = Some("root".into());
+            self.modal_suppress_outside = true;
+        }
         let remote_name = self
             .remotes
             .first()
