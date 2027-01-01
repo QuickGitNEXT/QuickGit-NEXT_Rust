@@ -7688,8 +7688,7 @@ impl QuickGitApp {
                                         if ui.small_button("Stage").clicked() {
                                             match CommitService::stage_paths(repo, &[&e.path]) {
                                                 Ok(()) => {
-                                                    self.status_msg =
-                                                        format!("Staged {}", e.path);
+                                                    self.status_msg = format!("Staged {}", e.path);
                                                     self.refresh_after_worktree_change();
                                                 }
                                                 Err(err) => self.error_msg = err.to_string(),
@@ -7707,33 +7706,24 @@ impl QuickGitApp {
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui.small_button("Stage").clicked() {
-                                                match CommitService::stage_paths(
-                                                    repo,
-                                                    &[&e.path],
-                                                ) {
+                                                match CommitService::stage_paths(repo, &[&e.path]) {
                                                     Ok(()) => {
                                                         self.status_msg =
                                                             format!("Staged {}", e.path);
                                                         self.refresh_after_worktree_change();
                                                     }
-                                                    Err(err) => {
-                                                        self.error_msg = err.to_string()
-                                                    }
+                                                    Err(err) => self.error_msg = err.to_string(),
                                                 }
                                             }
                                             if ui.small_button("Unstage").clicked() {
-                                                match CommitService::unstage_paths(
-                                                    repo,
-                                                    &[&e.path],
-                                                ) {
+                                                match CommitService::unstage_paths(repo, &[&e.path])
+                                                {
                                                     Ok(()) => {
                                                         self.status_msg =
                                                             format!("Unstaged {}", e.path);
                                                         self.refresh_after_worktree_change();
                                                     }
-                                                    Err(err) => {
-                                                        self.error_msg = err.to_string()
-                                                    }
+                                                    Err(err) => self.error_msg = err.to_string(),
                                                 }
                                             }
                                         },
