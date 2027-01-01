@@ -139,7 +139,7 @@ pub fn title_bar(
     phone: bool,
     // When true (Material phone): tabs only — no Home / hamburger in the title bar.
     hide_side_controls: bool,
-    // Material: Home control immediately after the tab strip (Repos / repos).
+    // Material: Home control on the right end of the title bar (Repos / repos).
     show_home_after_tabs: bool,
 ) -> Option<ShellAction> {
     let pal = theme::current();
@@ -168,11 +168,16 @@ pub fn title_bar(
     let show_win_btns = !phone && !cfg!(target_os = "android");
     let right_width = {
         let mut w = 0.0_f32;
+        if show_home_after_tabs {
+            // Single Home control on the far right in Material mode.
+            w += if phone { 44.0 } else { 40.0 };
+        }
         if show_nav_btns {
+            let nav_n = if show_home_after_tabs { 1.0 } else { 2.0 };
             w += if phone {
-                44.0 * 2.0 + 4.0
+                44.0 * nav_n + 4.0
             } else {
-                40.0 * 2.0 + 4.0
+                40.0 * nav_n + 4.0
             };
         }
         if show_win_btns {
@@ -217,18 +222,6 @@ pub fn title_bar(
                     if button(ui, Glyph::Icon(ChromeIcon::Plus), 32.0, 14.0, "New tab").clicked() {
                         out = Some(ShellAction::NewTab);
                     }
-                    if show_home_after_tabs
-                        && button(
-                            ui,
-                            Glyph::Icon(ChromeIcon::Home),
-                            if phone { 36.0 } else { 32.0 },
-                            16.0,
-                            "Repositories",
-                        )
-                        .clicked()
-                    {
-                        out = Some(ShellAction::Home);
-                    }
                 });
             });
     });
@@ -239,7 +232,7 @@ pub fn title_bar(
             egui::UiBuilder::new().max_rect(right).layout(layout),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if show_nav_btns {
+                if show_home_after_tabs {
                     if button(
                         ui,
                         Glyph::Icon(ChromeIcon::Home),
@@ -248,6 +241,21 @@ pub fn title_bar(
                         "Repositories",
                     )
                     .clicked()
+                    {
+                        out = Some(ShellAction::Home);
+                    }
+                }
+                if show_nav_btns {
+                    // Chromebook shell Home (Material already places Home via show_home_after_tabs).
+                    if !show_home_after_tabs
+                        && button(
+                            ui,
+                            Glyph::Icon(ChromeIcon::Home),
+                            target,
+                            18.0,
+                            "Repositories",
+                        )
+                        .clicked()
                     {
                         out = Some(ShellAction::Home);
                     }
