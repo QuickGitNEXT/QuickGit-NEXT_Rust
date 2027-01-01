@@ -537,49 +537,21 @@ pub struct MaterialNavOutcome {
 
 /// Soft frosted-glass surface (translucent fill + multi-layer soft shadow).
 /// egui has no real backdrop blur; layered alpha + shadow approximates Material blur UI.
-fn paint_frosted_rect(
+pub(crate) fn paint_frosted_rect(
     painter: &egui::Painter,
     rect: egui::Rect,
     rounding: Rounding,
     fill: Color32,
 ) {
-    // Soft drop shadow stack under the surface.
-    for (expand, a) in [(10.0_f32, 18u8), (6.0_f32, 28), (3.0_f32, 40)] {
-        painter.rect_filled(
-            rect.expand(expand),
-            Rounding::same(rounding.nw + expand * 0.35_f32),
-            Color32::from_black_alpha(a),
+    // Shadow as rings *outside* the surface, so the blur never samples it.
+    for i in 0..6 {
+        painter.rect_stroke(
+            rect.expand(0.75 + 1.5 * i as f32),
+            Rounding::same(rounding.nw + 1.5 * i as f32),
+            egui::Stroke::new(1.5, Color32::from_black_alpha(36 - 6 * i)),
         );
     }
-    // Outer haze ring (extra translucency around the edge).
-    painter.rect_filled(
-        rect.expand(2.0_f32),
-        Rounding::same(rounding.nw + 2.0_f32),
-        Color32::from_rgba_unmultiplied(
-            fill.r(),
-            fill.g(),
-            fill.b(),
-            fill.a().saturating_sub(40).max(40),
-        ),
-    );
-    painter.rect_filled(rect, rounding, fill);
-}
-
-fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: Color32) {
-    for (expand, a) in [(8.0_f32, 18u8), (4.0_f32, 30), (2.0_f32, 42)] {
-        painter.circle_filled(center, radius + expand, Color32::from_black_alpha(a));
-    }
-    painter.circle_filled(
-        center,
-        radius + 1.5_f32,
-        Color32::from_rgba_unmultiplied(
-            fill.r(),
-            fill.g(),
-            fill.b(),
-            fill.a().saturating_sub(35).max(40),
-        ),
-    );
-    painter.circle_filled(center, radius, fill);
+    crate::ui::glass::backdrop(painter, rect, rounding.nw, fill);
 }
 
 /// Material 3 Expressive floating bottom nav — left-aligned pill + optional More FAB.
@@ -620,9 +592,9 @@ pub fn material_floating_nav(
         // Frosted blur UI surface for Material floating navbar.
         let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
         let fill = if sum < 380 {
-            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 240)
+            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 175)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 175)
         };
         let rounding = Rounding::same(32.0_f32);
         paint_frosted_rect(ui.painter(), bar_rect, rounding, fill);
@@ -641,15 +613,18 @@ pub fn material_floating_nav(
             // Green / accent highlight on active destination.
             let content = if item.selected { accent } else { pal.muted };
             if item.selected {
-                // M3E active indicator — wider tonal pill.
-                let pill = egui::Rect::from_center_size(
-                    egui::pos2(slot.center().x, slot.min.y + 22.0_f32),
-                    egui::vec2(56.0_f32, 32.0_f32),
+                let x = ui.ctx().animate_value_with_time(
+                    egui::Id::new("mat_nav_indicator"),
+                    slot.center().x,
+                    0.22,
                 );
                 ui.painter().rect_filled(
-                    pill,
-                    Rounding::same(16.0_f32),
-                    accent.gamma_multiply(0.32_f32),
+                    egui::Rect::from_center_size(
+                        egui::pos2(x, slot.min.y + 22.0),
+                        egui::vec2(64.0, 32.0),
+                    ),
+                    Rounding::same(16.0),
+                    accent.gamma_multiply(0.32),
                 );
             }
             let icon_rect = egui::Rect::from_center_size(
@@ -672,7 +647,8 @@ pub fn material_floating_nav(
             // Allocate a real clickable region (ui.interact alone is easy to miss on touch).
             let (fab_rect, fab_resp) =
                 ui.allocate_exact_size(egui::vec2(fab_size, fab_size), Sense::click());
-            paint_frosted_circle(ui.painter(), fab_rect.center(), fab_size * 0.5_f32, fill);
+            // M3E FAB: rounded square rather than a circle.
+            paint_frosted_rect(ui.painter(), fab_rect, Rounding::same(18.0), fill);
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
             let fab_icon = if settings_fab {

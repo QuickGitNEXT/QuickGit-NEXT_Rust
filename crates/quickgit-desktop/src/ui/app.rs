@@ -4729,7 +4729,7 @@ impl eframe::App for QuickGitApp {
                         left: h_margin,
                         right: h_margin,
                         top: v_margin,
-                        bottom: v_margin + nav_pad,
+                        bottom: v_margin,
                     }),
             )
             .show(ctx, |ui| {
@@ -4834,6 +4834,9 @@ impl eframe::App for QuickGitApp {
                             Panel::Releases => self.ui_releases(ui),
                             Panel::Wiki => self.ui_wiki(ui),
                         }
+                        // Scroll room, not a margin: content must pass behind the
+                        // floating bar for the blur to have something to show.
+                        ui.add_space(nav_pad);
                         Self::keep_focus_visible(ui);
                     });
 
@@ -12459,23 +12462,15 @@ impl QuickGitApp {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 165)
                     };
-                    // Soft shadow under the frosted more sheet.
-                    let shadow_rect =
+                    let sheet =
                         egui::Rect::from_min_size(ui.cursor().min, egui::vec2(popup_w, popup_h));
-                    for (expand, alpha) in [(12.0_f32, 20u8), (7.0_f32, 32), (3.0_f32, 40)] {
-                        ui.painter().rect_filled(
-                            shadow_rect.expand(expand),
-                            egui::Rounding::same(20.0_f32 + expand * 0.3_f32),
-                            egui::Color32::from_black_alpha(alpha),
-                        );
-                    }
+                    crate::ui::chromebook_shell::paint_frosted_rect(
+                        ui.painter(),
+                        sheet,
+                        egui::Rounding::same(28.0),
+                        glass,
+                    );
                     let r = egui::Frame::none()
-                        .fill(glass)
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                        ))
-                        .rounding(egui::Rounding::same(20.0_f32))
                         .inner_margin(12.0_f32)
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w - 24.0_f32);

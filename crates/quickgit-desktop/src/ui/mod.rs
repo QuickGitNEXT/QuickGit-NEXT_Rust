@@ -1,6 +1,7 @@
 //! Native graphical shell (egui / eframe).
 
 mod app;
+mod glass;
 pub use app::QuickGitApp;
 pub mod launch;
 
