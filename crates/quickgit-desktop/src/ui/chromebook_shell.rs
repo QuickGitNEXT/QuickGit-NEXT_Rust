@@ -232,8 +232,8 @@ pub fn title_bar(
             egui::UiBuilder::new().max_rect(right).layout(layout),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if show_home_after_tabs {
-                    if button(
+                if show_home_after_tabs
+                    && button(
                         ui,
                         Glyph::Icon(ChromeIcon::Home),
                         target,
@@ -241,9 +241,8 @@ pub fn title_bar(
                         "Repositories",
                     )
                     .clicked()
-                    {
-                        out = Some(ShellAction::Home);
-                    }
+                {
+                    out = Some(ShellAction::Home);
                 }
                 if show_nav_btns {
                     // Chromebook shell Home (Material already places Home via show_home_after_tabs).
