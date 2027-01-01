@@ -601,17 +601,11 @@ pub fn material_floating_nav(
 
         if show_more {
             ui.add_space(gap);
-            let fab_rect =
-                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(fab_size, fab_size));
-            // Centre FAB vertically with the bar.
-            let fab_rect = egui::Rect::from_center_size(
-                egui::pos2(fab_rect.center().x, bar_rect.center().y),
-                egui::vec2(fab_size, fab_size),
-            );
-            let fab_resp = ui.interact(fab_rect, ui.id().with("mat_more_fab"), Sense::click());
+            // Allocate a real clickable region (ui.interact alone is easy to miss on touch).
+            let (fab_rect, fab_resp) =
+                ui.allocate_exact_size(egui::vec2(fab_size, fab_size), Sense::click());
             ui.painter()
-                .circle_filled(fab_rect.center(), fab_size * 0.5, fill);
-            // No outline on the More FAB.
+                .circle_filled(fab_rect.center(), fab_size * 0.5_f32, fill);
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
             let fab_icon = if settings_fab {
@@ -623,7 +617,6 @@ pub fn material_floating_nav(
             if fab_resp.clicked() {
                 outcome.more_clicked = true;
             }
-            ui.allocate_exact_size(egui::vec2(fab_size, bar_h), Sense::hover());
         }
     });
     ui.add_space(outer_v_pad);

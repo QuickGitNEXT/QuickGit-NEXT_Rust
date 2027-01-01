@@ -10377,6 +10377,7 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
                 .width(combo_w)
+                .height(280.0_f32)
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
@@ -12346,6 +12347,10 @@ impl QuickGitApp {
                         self.show_panel(Panel::Settings);
                     } else {
                         self.material_more_open = !self.material_more_open;
+                        // Same-frame outside-tap must not dismiss the menu we just opened.
+                        if self.material_more_open {
+                            self.modal_suppress_outside = true;
+                        }
                     }
                 }
             }
@@ -12370,6 +12375,7 @@ impl QuickGitApp {
             egui::Area::new(egui::Id::new("material_more_popup"))
                 .fixed_pos(rect.min)
                 .order(egui::Order::Foreground)
+                .interactable(true)
                 .show(ctx, |ui| {
                     let r = egui::Frame::none()
                         .fill(pal.panel)
@@ -12378,6 +12384,7 @@ impl QuickGitApp {
                         .inner_margin(12.0)
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w - 24.0);
+                            ui.set_min_height(popup_h - 24.0);
                             ui.label(egui::RichText::new("More").strong().color(pal.muted));
                             ui.add_space(6.0);
                             for (label, panel) in [
@@ -12386,7 +12393,19 @@ impl QuickGitApp {
                                 ("Releases", Panel::Releases),
                                 ("Wiki", Panel::Wiki),
                             ] {
-                                if ui.selectable_label(self.panel == panel, label).clicked() {
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(popup_w - 32.0, 36.0),
+                                        egui::Button::new(label)
+                                            .fill(if self.panel == panel {
+                                                pal.high
+                                            } else {
+                                                pal.card
+                                            })
+                                            .stroke(egui::Stroke::NONE),
+                                    )
+                                    .clicked()
+                                {
                                     go = Some(panel);
                                 }
                             }
@@ -12395,11 +12414,16 @@ impl QuickGitApp {
                 });
             if let Some(panel) = go {
                 self.material_more_open = false;
+                self.modal_suppress_outside = false;
                 self.show_panel(panel);
+            } else if self.modal_suppress_outside {
+                // Swallow the opening tap; clear on next frame without pointer press.
+                if !ctx.input(|i| i.pointer.any_pressed()) {
+                    self.modal_suppress_outside = false;
+                }
             } else if ctx.input(|i| i.pointer.any_click()) {
-                // Outside tap closes the More menu.
                 if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                    if !popup_rect.contains(pos) {
+                    if !popup_rect.expand(8.0).contains(pos) {
                         self.material_more_open = false;
                     }
                 }
@@ -12423,8 +12447,12 @@ impl QuickGitApp {
     pub fn new_for_android(cc: &eframe::CreationContext<'_>) -> Self {
         // Handset default; tablets drop toward 1.0 in apply_android_screen_class.
         cc.egui_ctx.set_zoom_factor(1.15);
-        let mut app = Self::default();
-        app.prefs.set_layout_mode("chromebook");
+        let mut app = Self::default(); // loads prefs — keep saved Material / Chromebook
+        // Classic is not available on phone-class screens; map it to Chromebook once.
+        if app.prefs.layout_mode_id() == "classic" {
+            app.prefs.set_layout_mode("chromebook");
+            let _ = app.prefs.save();
+        }
         app.phone = true;
         // Optional folder name under the clone base — not a full path.
         app.clone_dest.clear();
