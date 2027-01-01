@@ -1480,8 +1480,7 @@ impl QuickGitApp {
     fn load_profile_github(&mut self, append: bool) {
         let Some(client) = self.github_client() else {
             if !self.prefs.is_gitlab_logged_in() {
-                self.error_msg =
-                    "Sign in to GitHub or GitLab under Credentials.".into();
+                self.error_msg = "Sign in to GitHub or GitLab under Credentials.".into();
             }
             return;
         };
@@ -1543,8 +1542,7 @@ impl QuickGitApp {
     fn load_profile_gitlab(&mut self, append: bool) {
         let Some(client) = self.gitlab_client() else {
             if !self.prefs.is_github_logged_in() {
-                self.error_msg =
-                    "Sign in to GitHub or GitLab under Credentials.".into();
+                self.error_msg = "Sign in to GitHub or GitLab under Credentials.".into();
             }
             return;
         };
@@ -4905,17 +4903,17 @@ impl QuickGitApp {
                                 ui.set_max_width(text_w);
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(&name)
-                                            .strong()
-                                            .size(if phone { 15.0 } else { 14.0 }),
+                                        egui::RichText::new(&name).strong().size(if phone {
+                                            15.0
+                                        } else {
+                                            14.0
+                                        }),
                                     )
                                     .truncate(),
                                 );
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(path)
-                                            .size(11.5)
-                                            .color(pal.muted),
+                                        egui::RichText::new(path).size(11.5).color(pal.muted),
                                     )
                                     .truncate(),
                                 );
@@ -9584,10 +9582,7 @@ impl QuickGitApp {
         // Sub-tabs: Repos / Followers / Following
         ui.horizontal(|ui| {
             for (i, label) in [(0, "Repos"), (1, "Followers"), (2, "Following")] {
-                if ui
-                    .selectable_label(self.profile_tab == i, label)
-                    .clicked()
-                {
+                if ui.selectable_label(self.profile_tab == i, label).clicked() {
                     self.profile_tab = i;
                     self.profile_page = 1;
                     self.profile_has_more = false;
@@ -9635,9 +9630,7 @@ impl QuickGitApp {
                             if r.private {
                                 ui.colored_label(pal.danger, "private");
                             } else if r.fork {
-                                ui.label(
-                                    egui::RichText::new("fork").size(11.5).color(pal.muted),
-                                );
+                                ui.label(egui::RichText::new("fork").size(11.5).color(pal.muted));
                             }
                         });
                         if let Some(d) = &r.description {

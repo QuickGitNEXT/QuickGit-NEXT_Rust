@@ -166,7 +166,11 @@ pub fn title_bar(
     let right_width = {
         let mut w = 0.0_f32;
         if show_nav_btns {
-            w += if phone { 44.0 * 2.0 + 4.0 } else { 40.0 * 2.0 + 4.0 };
+            w += if phone {
+                44.0 * 2.0 + 4.0
+            } else {
+                40.0 * 2.0 + 4.0
+            };
         }
         if show_win_btns {
             w += 36.0 * 3.0 + 2.0;
@@ -246,8 +250,7 @@ pub fn title_bar(
                             ui.set_min_width(180.0);
                             ui.label(egui::RichText::new(header).small().color(pal.muted));
                             for (i, item) in items.iter().enumerate() {
-                                if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked()
-                                {
+                                if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked() {
                                     out = Some(ShellAction::Menu(i));
                                 }
                             }
@@ -264,8 +267,7 @@ pub fn title_bar(
                     if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     }
-                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked()
-                    {
+                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
