@@ -3108,6 +3108,7 @@ impl QuickGitApp {
         let header = if in_repo { "Repository" } else { "App" };
 
         let hide_side = self.prefs.is_material_layout() && self.phone;
+        let home_after_tabs = self.prefs.is_material_layout();
         match title_bar(
             ui,
             &titles,
@@ -3116,6 +3117,7 @@ impl QuickGitApp {
             &items,
             self.phone,
             hide_side,
+            home_after_tabs,
         ) {
             Some(ShellAction::Select(i)) => self.select_chrome_tab(i),
             Some(ShellAction::Close(i)) => self.close_chrome_tab(i),
@@ -3124,7 +3126,9 @@ impl QuickGitApp {
                 self.chrome_active = self.chrome_tabs.len() - 1;
                 self.panel = Panel::Home;
             }
-            Some(ShellAction::Home) => self.panel = Panel::Home,
+            Some(ShellAction::Home) => {
+                self.show_panel(Panel::Home);
+            }
             Some(ShellAction::Menu(i)) => self.show_panel(entries[i].2),
             Some(ShellAction::Back) => self.panel = Panel::Home,
             None => {}

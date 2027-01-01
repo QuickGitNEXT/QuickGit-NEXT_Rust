@@ -138,6 +138,8 @@ pub fn title_bar(
     phone: bool,
     // When true (Material phone): tabs only — no Home / hamburger in the title bar.
     hide_side_controls: bool,
+    // Material: Home control immediately after the tab strip (Repos / repos).
+    show_home_after_tabs: bool,
 ) -> Option<ShellAction> {
     let pal = theme::current();
     let mut out = None;
@@ -213,6 +215,18 @@ pub fn title_bar(
                     }
                     if button(ui, Glyph::Icon(ChromeIcon::Plus), 32.0, 14.0, "New tab").clicked() {
                         out = Some(ShellAction::NewTab);
+                    }
+                    if show_home_after_tabs
+                        && button(
+                            ui,
+                            Glyph::Icon(ChromeIcon::Home),
+                            if phone { 36.0 } else { 32.0 },
+                            16.0,
+                            "Repositories",
+                        )
+                        .clicked()
+                    {
+                        out = Some(ShellAction::Home);
                     }
                 });
             });
@@ -496,7 +510,7 @@ pub fn title_bar_with_header(
             return out;
         }
     }
-    title_bar(ui, tabs, active, header_label, items, false, false)
+    title_bar(ui, tabs, active, header_label, items, false, false, false)
 }
 
 /// One destination in the Material (Kotlin NEXT) floating navigation bar.
