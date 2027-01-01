@@ -159,16 +159,19 @@ pub fn title_bar(
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 
-    // Right cluster: Home, menu, then (desktop only) window buttons.
-    // Material phone: hide Home + hamburger — tabs only.
-    let right_width = if hide_side_controls {
-        0.0_f32
-    } else if phone {
-        44.0 * 2.0 + 4.0
-    } else if cfg!(target_os = "android") {
-        40.0 * 2.0 + 4.0
-    } else {
-        40.0 * 2.0 + 4.0 + 36.0 * 3.0 + 2.0
+    // Right cluster: optional Home/menu, then (desktop only) window buttons.
+    // Material phone: hide Home + hamburger only — never remove desktop window buttons.
+    let show_nav_btns = !hide_side_controls;
+    let show_win_btns = !phone && !cfg!(target_os = "android");
+    let right_width = {
+        let mut w = 0.0_f32;
+        if show_nav_btns {
+            w += if phone { 44.0 * 2.0 + 4.0 } else { 40.0 * 2.0 + 4.0 };
+        }
+        if show_win_btns {
+            w += 36.0 * 3.0 + 2.0;
+        }
+        w
     };
     let right = egui::Rect::from_min_max(egui::pos2(bar.right() - right_width, bar.top()), bar.max);
     let target = if phone { 44.0 } else { 40.0 };
@@ -184,10 +187,10 @@ pub fn title_bar(
             },
         ),
         egui::pos2(
-            if hide_side_controls {
-                bar.right() - 6.0
-            } else {
+            if right_width > 0.0 {
                 right.left() - 4.0
+            } else {
+                bar.right() - 6.0
             },
             bar.bottom(),
         ),
@@ -212,47 +215,47 @@ pub fn title_bar(
     });
 
     let layout = egui::Layout::left_to_right(egui::Align::Center);
-    if !hide_side_controls {
+    if right_width > 0.0 {
         ui.allocate_new_ui(
             egui::UiBuilder::new().max_rect(right).layout(layout),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if button(
-                    ui,
-                    Glyph::Icon(ChromeIcon::Home),
-                    target,
-                    18.0,
-                    "Repositories",
-                )
-                .clicked()
-                {
-                    out = Some(ShellAction::Home);
-                }
-                let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), target, 18.0, "Menu");
-                let popup = ui.make_persistent_id("chromebook_menu");
-                if menu.clicked() {
-                    ui.memory_mut(|m| m.toggle_popup(popup));
-                }
-                egui::popup_below_widget(
-                    ui,
-                    popup,
-                    &menu,
-                    egui::PopupCloseBehavior::CloseOnClick,
-                    |ui| {
-                        ui.set_min_width(180.0);
-                        ui.label(egui::RichText::new(header).small().color(pal.muted));
-                        for (i, item) in items.iter().enumerate() {
-                            if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked() {
-                                out = Some(ShellAction::Menu(i));
+                if show_nav_btns {
+                    if button(
+                        ui,
+                        Glyph::Icon(ChromeIcon::Home),
+                        target,
+                        18.0,
+                        "Repositories",
+                    )
+                    .clicked()
+                    {
+                        out = Some(ShellAction::Home);
+                    }
+                    let menu = button(ui, Glyph::Icon(ChromeIcon::Menu), target, 18.0, "Menu");
+                    let popup = ui.make_persistent_id("chromebook_menu");
+                    if menu.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        popup,
+                        &menu,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(180.0);
+                            ui.label(egui::RichText::new(header).small().color(pal.muted));
+                            for (i, item) in items.iter().enumerate() {
+                                if menu_row(ui, item, if phone { 44.0 } else { 30.0 }).clicked()
+                                {
+                                    out = Some(ShellAction::Menu(i));
+                                }
                             }
-                        }
-                    },
-                );
-                if phone {
-                    return;
+                        },
+                    );
                 }
-                #[cfg(not(target_os = "android"))]
-                {
+                // Window min/max/close — desktop only (never on Android / phone).
+                if show_win_btns {
                     ui.add_space(4.0);
                     let ctx = ui.ctx().clone();
                     if button(ui, Glyph::Minimize, 36.0, 12.0, "Minimize").clicked() {
@@ -261,7 +264,8 @@ pub fn title_bar(
                     if button(ui, Glyph::Maximize, 36.0, 12.0, "Maximize").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     }
-                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked() {
+                    if button(ui, Glyph::Icon(ChromeIcon::Close), 36.0, 12.0, "Close").clicked()
+                    {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }

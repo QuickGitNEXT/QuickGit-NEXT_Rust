@@ -4300,8 +4300,13 @@ impl eframe::App for QuickGitApp {
                     style.spacing.indent = 18.0_f32;
                 });
             }
-            // Chromebook mode draws its own title bar.
+            // Chromebook/Material draws a custom title bar. Only strip OS
+            // decorations on Android — desktop (Windows/Linux/macOS) keeps the
+            // system min/max/close buttons (or we draw them in the chrome bar).
+            #[cfg(target_os = "android")]
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!chromebook));
+            #[cfg(not(target_os = "android"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             if self.phone {
                 // Finger-sized controls. Tap places the caret; drag selects
                 // text so Copy can send the selection to the system clipboard.
@@ -4853,6 +4858,94 @@ impl eframe::App for QuickGitApp {
 }
 
 impl QuickGitApp {
+    /// One recent-repo row: trash is reserved on the right (no text overlap);
+    /// delete is handled on the icon only; the rest of the row opens the repo.
+    fn ui_recent_repo_row(&mut self, ui: &mut egui::Ui, path: &str, phone: bool) {
+        let exists = PathBuf::from(path).exists();
+        let name = PathBuf::from(path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string());
+        let pal = crate::ui::theme::current();
+        let trash_size = if phone { 32.0_f32 } else { 28.0_f32 };
+        let mut delete_it = false;
+        let mut open_it = false;
+
+        let row = egui::Frame::none()
+            .fill(if self.prefs.chromebook_mode {
+                pal.panel
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .rounding(egui::Rounding::same(12.0_f32))
+            .inner_margin(egui::Margin::same(if phone { 12.0_f32 } else { 8.0_f32 }))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // right_to_left: allocate trash first so the label never runs under it.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let del = crate::ui::chrome_icons::chrome_icon_button(
+                        ui,
+                        crate::ui::chrome_icons::ChromeIcon::Trash,
+                        trash_size,
+                        "Delete repo from list and disk",
+                        false,
+                        true,
+                        egui::Color32::from_rgb(0xDA, 0x36, 0x33),
+                    );
+                    if del.clicked() {
+                        delete_it = true;
+                    }
+                    // Remaining width for name + path (clickable to open).
+                    let text_w = ui.available_width().max(40.0_f32);
+                    let text_resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(text_w, ui.available_height().max(trash_size + 8.0)),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(text_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&name)
+                                            .strong()
+                                            .size(if phone { 15.0 } else { 14.0 }),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(path)
+                                            .size(11.5)
+                                            .color(pal.muted),
+                                    )
+                                    .truncate(),
+                                );
+                                if !exists {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(180, 120, 80),
+                                        "missing on disk",
+                                    );
+                                }
+                            },
+                        )
+                        .response;
+                    // Only open when the text area was clicked, not the trash.
+                    if text_resp.interact(egui::Sense::click()).clicked() && exists && !delete_it {
+                        open_it = true;
+                    }
+                });
+            })
+            .response;
+
+        // Ignore whole-row clicks when trash handled the pointer.
+        let _ = row;
+
+        if delete_it {
+            self.delete_repo_from_list_and_disk(path);
+        } else if open_it {
+            self.try_open_path(PathBuf::from(path));
+        }
+    }
+
     fn ui_home(&mut self, ui: &mut egui::Ui) {
         if self.prefs.chromebook_mode {
             self.ui_home_chromebook(ui);
@@ -4927,55 +5020,8 @@ impl QuickGitApp {
             let recent = self.prefs.recent_repos.clone();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for path in recent {
-                    let exists = PathBuf::from(&path).exists();
-                    let name = PathBuf::from(&path)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
-                    let mut open_it = false;
-                    let mut delete_it = false;
-                    let resp = ui
-                        .group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&name);
-                                if !exists {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(180, 120, 80),
-                                        "missing",
-                                    );
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if crate::ui::chrome_icons::chrome_icon_button(
-                                            ui,
-                                            crate::ui::chrome_icons::ChromeIcon::Trash,
-                                            22.0,
-                                            "Delete repo from list and disk",
-                                            false,
-                                            true,
-                                            egui::Color32::from_rgb(0xDA, 0x36, 0x33),
-                                        )
-                                        .clicked()
-                                        {
-                                            delete_it = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.label(&path);
-                        })
-                        .response;
-                    if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
-                        open_it = true;
-                    }
-                    if open_it {
-                        self.try_open_path(PathBuf::from(&path));
-                    }
-                    if delete_it {
-                        self.delete_repo_from_list_and_disk(&path);
-                    }
-                    ui.add_space(4.0);
+                    self.ui_recent_repo_row(ui, &path, self.phone);
+                    ui.add_space(6.0);
                 }
             });
         }
@@ -5297,84 +5343,8 @@ impl QuickGitApp {
 
         let recent = self.prefs.recent_repos.clone();
         for path in recent {
-            let exists = PathBuf::from(&path).exists();
-            let name = PathBuf::from(&path)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.clone());
-            let mut open_it = false;
-            let mut delete_it = false;
-            if self.phone {
-                let resp = Self::chrome_card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(&name).strong().size(15.0));
-                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
-                            if !exists {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(180, 120, 80),
-                                    "missing on disk",
-                                );
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::ui::chrome_icons::chrome_icon_button(
-                                ui,
-                                crate::ui::chrome_icons::ChromeIcon::Trash,
-                                28.0,
-                                "Delete repo from list and disk",
-                                false,
-                                true,
-                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
-                            )
-                            .clicked()
-                            {
-                                delete_it = true;
-                            }
-                        });
-                    });
-                });
-                // Whole card opens the repo; trash is handled separately.
-                if resp.interact(egui::Sense::click()).clicked() && !delete_it && exists {
-                    open_it = true;
-                }
-                ui.add_space(8.0);
-            } else {
-                Self::chrome_card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(&name).strong().size(14.0));
-                            ui.label(egui::RichText::new(&path).size(11.5).color(pal.muted));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::ui::chrome_icons::chrome_icon_button(
-                                ui,
-                                crate::ui::chrome_icons::ChromeIcon::Trash,
-                                24.0,
-                                "Delete repo from list and disk",
-                                false,
-                                true,
-                                egui::Color32::from_rgb(0xDA, 0x36, 0x33),
-                            )
-                            .clicked()
-                            {
-                                delete_it = true;
-                            }
-                            if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-                                open_it = true;
-                            }
-                        });
-                    });
-                });
-                ui.add_space(8.0);
-            }
-            if open_it {
-                self.try_open_path(PathBuf::from(&path));
-            }
-            if delete_it {
-                self.delete_repo_from_list_and_disk(&path);
-            }
+            self.ui_recent_repo_row(ui, &path, self.phone);
+            ui.add_space(8.0);
         }
     }
 
