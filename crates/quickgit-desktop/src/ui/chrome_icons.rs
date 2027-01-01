@@ -641,13 +641,7 @@ pub fn chrome_icon_button(
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, rounding, fill);
         }
-        if selected && enabled {
-            ui.painter().rect_stroke(
-                rect,
-                rounding,
-                egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.65_f32)),
-            );
-        }
+        // No outline — selected state is the tonal fill only.
 
         let tint = if !enabled {
             visuals.text_color().gamma_multiply(0.35_f32)

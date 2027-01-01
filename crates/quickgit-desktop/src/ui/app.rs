@@ -2603,13 +2603,13 @@ impl QuickGitApp {
         )
     }
 
-    /// Outlined secondary button matching Kotlin Chromebook chrome.
+    /// Secondary button — tonal fill, no outline.
     fn outline_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
         ui.add(
             egui::Button::new(egui::RichText::new(label).color(pal.text).size(13.5_f32))
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                .fill(pal.card)
+                .stroke(egui::Stroke::NONE)
                 .rounding(egui::Rounding::same(18.0_f32))
                 .min_size(egui::vec2(0.0_f32, 32.0_f32)),
         )
@@ -2664,13 +2664,13 @@ impl QuickGitApp {
         )
     }
 
-    /// Unselected chip (outlined).
+    /// Unselected chip — tonal fill, no outline.
     fn chip_outline(ui: &mut egui::Ui, label: &str) -> egui::Response {
         let pal = crate::ui::theme::current();
         ui.add(
             egui::Button::new(egui::RichText::new(label).color(pal.text).size(12.5_f32))
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                .fill(pal.card)
+                .stroke(egui::Stroke::NONE)
                 .rounding(egui::Rounding::same(14.0_f32))
                 .min_size(egui::vec2(0.0_f32, 28.0_f32)),
         )
@@ -2682,10 +2682,7 @@ impl QuickGitApp {
         egui::Frame::none()
             .fill(pal.panel)
             .rounding(egui::Rounding::same(12.0_f32))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                pal.border.gamma_multiply(0.5_f32),
-            ))
+            .stroke(egui::Stroke::NONE)
             .inner_margin(egui::Margin::same(16.0_f32))
             .show(ui, |ui| {
                 // Otherwise each card shrinks to its longest line.
@@ -2740,10 +2737,7 @@ impl QuickGitApp {
             egui::Frame::none()
                 .fill(pal.panel)
                 .rounding(egui::Rounding::same(16.0_f32))
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    pal.border.gamma_multiply(0.45_f32),
-                ))
+                .stroke(egui::Stroke::NONE)
                 .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                 .show(ui, |ui| {
                     ui.set_width(w);
@@ -4369,10 +4363,7 @@ impl eframe::App for QuickGitApp {
                     } else {
                         crate::ui::theme::current().panel
                     })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        crate::ui::theme::current().border,
-                    )),
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
                 if self.prefs.chromebook_mode {
@@ -4539,10 +4530,7 @@ impl eframe::App for QuickGitApp {
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(10.0_f32, 4.0_f32))
                         .fill(crate::ui::theme::current().bg)
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            crate::ui::theme::current().border,
-                        )),
+                        .stroke(egui::Stroke::NONE),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -4633,10 +4621,7 @@ impl eframe::App for QuickGitApp {
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(12.0_f32, 12.0_f32))
                     .fill(crate::ui::theme::current().panel)
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        crate::ui::theme::current().border,
-                    )),
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -4711,9 +4696,10 @@ impl eframe::App for QuickGitApp {
 
         let mat = self.prefs.is_material_layout();
         let nav_pad = if mat && self.material_nav_visible {
-            80.0_f32
+            // Clear the floating pill + Settings FAB so controls are never under the bar.
+            100.0_f32
         } else if mat {
-            12.0_f32
+            16.0_f32
         } else {
             0.0_f32
         };
@@ -5066,10 +5052,7 @@ impl QuickGitApp {
                 egui::Frame::none()
                     .fill(pal.panel)
                     .rounding(egui::Rounding::same(16.0_f32))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        pal.border.gamma_multiply(0.45_f32),
-                    ))
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                     .show(ui, |ui| {
                         ui.set_width(card_w);
@@ -7871,10 +7854,7 @@ impl QuickGitApp {
                 egui::Frame::none()
                     .fill(pal.panel)
                     .rounding(egui::Rounding::same(16.0_f32))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        pal.border.gamma_multiply(0.45_f32),
-                    ))
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                     .show(ui, |ui| {
                         ui.set_width(420.0_f32.min(ui.ctx().screen_rect().width() - 64.0));
@@ -8586,14 +8566,7 @@ impl QuickGitApp {
                                     })
                                     .rounding(egui::Rounding::same(8.0))
                                     .inner_margin(egui::Margin::same(8.0))
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        if selected {
-                                            pal.accent
-                                        } else {
-                                            egui::Color32::TRANSPARENT
-                                        },
-                                    ));
+                                    .stroke(egui::Stroke::NONE);
                                 let resp = frame.show(ui, |ui| {
                                     if stacked {
                                         ui.set_width(ui.available_width());
@@ -10273,7 +10246,7 @@ impl QuickGitApp {
         let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40);
         egui::Frame::none()
             .fill(fill)
-            .stroke(egui::Stroke::new(1.0_f32, color))
+            .stroke(egui::Stroke::NONE)
             .rounding(egui::Rounding::same(6.0_f32))
             .inner_margin(egui::Margin::symmetric(8.0_f32, 3.0_f32))
             .show(ui, |ui| {
@@ -10526,7 +10499,7 @@ impl QuickGitApp {
                         .fill(pal.card)
                         .inner_margin(egui::Margin::same(10.0))
                         .rounding(egui::Rounding::same(10.0))
-                        .stroke(egui::Stroke::new(1.0_f32, pal.border.gamma_multiply(0.4)))
+                        .stroke(egui::Stroke::NONE)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -11097,10 +11070,7 @@ impl QuickGitApp {
                 egui::Frame::none()
                     .fill(pal.panel)
                     .rounding(egui::Rounding::same(16.0_f32))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        pal.border.gamma_multiply(0.45_f32),
-                    ))
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(egui::Margin::symmetric(20.0_f32, 16.0_f32))
                     .show(ui, |ui| {
                         ui.set_width(480.0_f32.min(ui.ctx().screen_rect().width() - 64.0));
@@ -11524,10 +11494,7 @@ impl QuickGitApp {
                                     .fill(job_bg)
                                     .rounding(egui::Rounding::same(8.0_f32))
                                     .inner_margin(egui::Margin::symmetric(12.0_f32, 10.0_f32))
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        crate::ui::theme::current().border,
-                                    ))
+                                    .stroke(egui::Stroke::NONE)
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(
@@ -12345,7 +12312,7 @@ impl QuickGitApp {
         let screen = ctx.screen_rect();
 
         if self.material_nav_visible {
-            let bar_h = 80.0_f32;
+            let bar_h = 96.0_f32;
             let mut outcome = None;
             egui::Area::new(egui::Id::new("material_nav_overlay"))
                 .fixed_pos(egui::pos2(screen.left(), screen.bottom() - bar_h))
@@ -12354,6 +12321,7 @@ impl QuickGitApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(screen.width());
                     ui.set_max_width(screen.width());
+                    // Right circle is Settings (not a More menu) on every Material screen.
                     outcome = Some(material_floating_nav(ui, &items, accent, true));
                 });
             if let Some(out) = outcome {
@@ -12364,65 +12332,56 @@ impl QuickGitApp {
                     }
                 }
                 if out.more_clicked {
-                    self.material_more_open = !self.material_more_open;
+                    // Settings FAB — go straight to Settings (no popup menu).
+                    self.material_more_open = false;
+                    self.show_panel(Panel::Settings);
+                }
+            }
+        } else {
+            self.material_more_open = false;
+        }
+
+        // Close any lingering Material popup on outside tap (legacy state).
+        if self.material_more_open {
+            let pointer_down = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some()
+            });
+            if pointer_down {
+                self.material_more_open = false;
+            }
+        }
+
+        // Escape always dismisses menus / Material leftovers.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.memory_mut(|m| m.close_popup());
+            self.material_more_open = false;
+        }
+        // Background pointer click while a popup is open → close it.
+        // Menu row clicks run first in the same frame and navigate away.
+        if ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .button_clicked(egui::PointerButton::Primary)
+        }) && ctx.memory(|m| m.any_popup_open())
+        {
+            let pos = ctx.input(|i| i.pointer.interact_pos());
+            // Close when the click is not on an interactive widget (true outside tap).
+            let hit_widget = pos.is_some_and(|pos| ctx.layer_id_at(pos).is_some());
+            if !hit_widget {
+                ctx.memory_mut(|m| m.close_popup());
+            } else if let Some(pos) = pos {
+                // Also close when clicking ordinary app content (Middle layer),
+                // but not when interacting with the popup's own layer.
+                let order = ctx.layer_id_at(pos).map(|l| l.order);
+                if order == Some(egui::Order::Middle) || order == Some(egui::Order::Background) {
+                    ctx.memory_mut(|m| m.close_popup());
                 }
             }
         }
 
-        // More / Settings popup anchored above the FAB.
-        if self.material_more_open {
-            let pal = crate::ui::theme::current();
-            let popup_w = 200.0_f32;
-            let popup_h = if in_repo { 220.0_f32 } else { 80.0_f32 };
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    screen.right() - popup_w - 16.0_f32,
-                    screen.bottom() - popup_h - 96.0_f32,
-                ),
-                egui::vec2(popup_w, popup_h),
-            );
-            let mut go: Option<Panel> = None;
-            egui::Area::new(egui::Id::new("material_more_popup"))
-                .fixed_pos(rect.min)
-                .order(egui::Order::Foreground)
-                .show(ctx, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.panel)
-                        .stroke(egui::Stroke::NONE)
-                        .rounding(egui::Rounding::same(20.0_f32))
-                        .inner_margin(12.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(popup_w - 24.0);
-                            if in_repo {
-                                ui.label(egui::RichText::new("More").strong().color(pal.muted));
-                                ui.add_space(6.0);
-                                for (label, panel) in [
-                                    ("Issues", Panel::Issues),
-                                    ("Pull requests", Panel::Pulls),
-                                    ("Releases", Panel::Releases),
-                                    ("Wiki", Panel::Wiki),
-                                ] {
-                                    if ui.selectable_label(self.panel == panel, label).clicked() {
-                                        go = Some(panel);
-                                    }
-                                }
-                            } else {
-                                ui.label(egui::RichText::new("App").strong().color(pal.muted));
-                                ui.add_space(6.0);
-                                if ui
-                                    .selectable_label(self.panel == Panel::Settings, "Settings")
-                                    .clicked()
-                                {
-                                    go = Some(Panel::Settings);
-                                }
-                            }
-                        });
-                });
-            if let Some(panel) = go {
-                self.material_more_open = false;
-                self.show_panel(panel);
-            }
-        }
     }
 
     /// Android entry: Chromebook shell. Phone vs desktop chrome is chosen from

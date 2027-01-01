@@ -509,6 +509,7 @@ pub struct MaterialNavItem {
 /// Result of drawing the Material bottom chrome.
 pub struct MaterialNavOutcome {
     pub main: Option<usize>,
+    /// Settings FAB was tapped (right circle).
     pub more_clicked: bool,
 }
 
@@ -611,7 +612,7 @@ pub fn material_floating_nav(
             // No outline on the More FAB.
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
-            paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Menu, accent);
+            paint_chrome_icon(ui.painter(), icon_rect, ChromeIcon::Settings, accent);
             if fab_resp.clicked() {
                 outcome.more_clicked = true;
             }
