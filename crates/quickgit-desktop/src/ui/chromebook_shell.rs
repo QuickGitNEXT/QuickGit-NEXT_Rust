@@ -563,24 +563,6 @@ fn paint_frosted_rect(
         ),
     );
     painter.rect_filled(rect, rounding, fill);
-    // Subtle top highlight for glass edge.
-    let highlight = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(
-            rect.max.x,
-            rect.min.y + (rect.height() * 0.45_f32).min(28.0_f32),
-        ),
-    );
-    painter.rect_filled(
-        highlight,
-        Rounding {
-            nw: rounding.nw,
-            ne: rounding.ne,
-            sw: 0.0_f32,
-            se: 0.0_f32,
-        },
-        Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-    );
 }
 
 fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: Color32) {
@@ -598,12 +580,6 @@ fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32
         ),
     );
     painter.circle_filled(center, radius, fill);
-    // Specular highlight
-    painter.circle_filled(
-        center + egui::vec2(-radius * 0.18_f32, -radius * 0.22_f32),
-        radius * 0.42_f32,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 32),
-    );
 }
 
 /// Material 3 Expressive floating bottom nav — left-aligned pill + optional More FAB.
@@ -644,9 +620,9 @@ pub fn material_floating_nav(
         // Frosted blur UI surface for Material floating navbar.
         let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
         let fill = if sum < 380 {
-            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 150)
+            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 240)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 160)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 240)
         };
         let rounding = Rounding::same(32.0_f32);
         paint_frosted_rect(ui.painter(), bar_rect, rounding, fill);
