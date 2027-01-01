@@ -535,6 +535,55 @@ pub struct MaterialNavOutcome {
     pub more_clicked: bool,
 }
 
+/// Soft frosted-glass surface (translucent fill + multi-layer soft shadow).
+/// egui has no real backdrop blur; layered alpha + shadow approximates Material blur UI.
+fn paint_frosted_rect(painter: &egui::Painter, rect: egui::Rect, rounding: Rounding, fill: Color32) {
+    // Soft drop shadow stack under the surface.
+    for (expand, a) in [(10.0_f32, 18u8), (6.0, 28), (3.0, 40)] {
+        painter.rect_filled(
+            rect.expand(expand),
+            Rounding::same(rounding.nw + expand * 0.35),
+            Color32::from_black_alpha(a),
+        );
+    }
+    // Outer haze ring (extra translucency around the edge).
+    painter.rect_filled(
+        rect.expand(2.0),
+        Rounding::same(rounding.nw + 2.0),
+        Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), fill.a().saturating_sub(40).max(40)),
+    );
+    painter.rect_filled(rect, rounding, fill);
+    // Subtle top highlight for glass edge.
+    let highlight = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(rect.max.x, rect.min.y + (rect.height() * 0.45).min(28.0)),
+    );
+    painter.rect_filled(
+        highlight,
+        Rounding {
+            nw: rounding.nw,
+            ne: rounding.ne,
+            sw: 0.0,
+            se: 0.0,
+        },
+        Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+    );
+}
+
+fn paint_frosted_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: Color32) {
+    for (expand, a) in [(8.0_f32, 18u8), (4.0, 30), (2.0, 42)] {
+        painter.circle_filled(center, radius + expand, Color32::from_black_alpha(a));
+    }
+    painter.circle_filled(center, radius + 1.5, Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), fill.a().saturating_sub(35).max(40)));
+    painter.circle_filled(center, radius, fill);
+    // Specular highlight
+    painter.circle_filled(
+        center + egui::vec2(-radius * 0.18, -radius * 0.22),
+        radius * 0.42,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+    );
+}
+
 /// Material 3 Expressive floating bottom nav — left-aligned pill + optional More FAB.
 /// Blur-style surface (no outline stroke); green/accent highlight on the active item.
 pub fn material_floating_nav(
@@ -570,16 +619,15 @@ pub fn material_floating_nav(
         ui.add_space(outer_h_pad);
         let bar_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(bar_w, bar_h));
 
-        // Frosted / blur-style surface — soft translucent card, no outline.
+        // Frosted blur UI surface for Material floating navbar.
         let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
         let fill = if sum < 380 {
-            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 200)
+            Color32::from_rgba_unmultiplied(pal.card.r(), pal.card.g(), pal.card.b(), 150)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 160)
         };
         let rounding = Rounding::same(32.0_f32);
-        ui.painter().rect_filled(bar_rect, rounding, fill);
-        // No outline stroke on the floating bar.
+        paint_frosted_rect(ui.painter(), bar_rect, rounding, fill);
 
         let n = items.len().max(1) as f32;
         let slot_w = bar_w / n;
@@ -626,8 +674,7 @@ pub fn material_floating_nav(
             // Allocate a real clickable region (ui.interact alone is easy to miss on touch).
             let (fab_rect, fab_resp) =
                 ui.allocate_exact_size(egui::vec2(fab_size, fab_size), Sense::click());
-            ui.painter()
-                .circle_filled(fab_rect.center(), fab_size * 0.5_f32, fill);
+            paint_frosted_circle(ui.painter(), fab_rect.center(), fab_size * 0.5_f32, fill);
             let icon_rect =
                 egui::Rect::from_center_size(fab_rect.center(), egui::Vec2::splat(22.0_f32));
             let fab_icon = if settings_fab {

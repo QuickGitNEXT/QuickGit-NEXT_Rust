@@ -12383,9 +12383,33 @@ impl QuickGitApp {
                 .order(egui::Order::Foreground)
                 .interactable(true)
                 .show(ctx, |ui| {
+                    // Frosted blur container for More / Settings sheet.
+                    let sum = u16::from(pal.bg.r()) + u16::from(pal.bg.g()) + u16::from(pal.bg.b());
+                    let glass = if sum < 380 {
+                        egui::Color32::from_rgba_unmultiplied(
+                            pal.panel.r(),
+                            pal.panel.g(),
+                            pal.panel.b(),
+                            155,
+                        )
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+                    };
+                    // Soft shadow under the frosted more sheet.
+                    let shadow_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(popup_w, popup_h));
+                    for (expand, alpha) in [(12.0_f32, 20u8), (7.0, 32), (3.0, 40)] {
+                        ui.painter().rect_filled(
+                            shadow_rect.expand(expand),
+                            egui::Rounding::same(20.0 + expand * 0.3),
+                            egui::Color32::from_black_alpha(alpha),
+                        );
+                    }
                     let r = egui::Frame::none()
-                        .fill(pal.panel)
-                        .stroke(egui::Stroke::NONE)
+                        .fill(glass)
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                        ))
                         .rounding(egui::Rounding::same(20.0_f32))
                         .inner_margin(12.0)
                         .show(ui, |ui| {
