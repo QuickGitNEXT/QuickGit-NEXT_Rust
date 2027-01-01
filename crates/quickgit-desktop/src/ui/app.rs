@@ -4215,7 +4215,7 @@ impl QuickGitApp {
 
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Classic is desktop/large-tablet only (≥ 11″). Smaller devices stay on Chromebook.
+        // Rust (classic) layout is for screens ≥ 8″. Phones stay on Chromebook / Material.
         if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
@@ -9301,7 +9301,7 @@ impl QuickGitApp {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Material: M3 floating bottom nav (optional). Chromebook: browser tabs, Home + ☰. Classic: menu bar / sidebar.",
+                        "Material: M3 floating bottom nav (optional). Chromebook: browser tabs, Home + ☰. Rust: menu bar / sidebar.",
                     )
                     .size(11.5)
                     .color(pal.muted),
@@ -9312,7 +9312,7 @@ impl QuickGitApp {
                     let show_classic = allows_classic_layout(ui.ctx());
                     let choices: &[(&str, &str)] = if show_classic {
                         &[
-                            ("classic", "Classic"),
+                            ("classic", "Rust"),
                             ("chromebook", "Chromebook"),
                             ("material", "Material beta"),
                         ]
@@ -9367,7 +9367,7 @@ impl QuickGitApp {
         ui.horizontal(|ui| {
             if allows_classic_layout(ui.ctx())
                 && ui
-                    .selectable_label(self.prefs.layout_mode_id() == "classic", "Classic")
+                    .selectable_label(self.prefs.layout_mode_id() == "classic", "Rust")
                     .clicked()
             {
                 self.prefs.set_layout_mode("classic");
@@ -9375,7 +9375,7 @@ impl QuickGitApp {
                 if let Err(error) = self.prefs.save() {
                     self.set_error(format!("Could not save UI mode: {error}"));
                 } else {
-                    self.set_status("Classic layout enabled.");
+                    self.set_status("Rust layout enabled.");
                 }
             }
             if ui
@@ -12449,7 +12449,7 @@ impl QuickGitApp {
         cc.egui_ctx.set_zoom_factor(1.15);
         // Load prefs so Material / Chromebook selection is preserved across launches.
         let mut app = Self::default();
-        // Classic is not available on phone-class screens; map it to Chromebook once.
+        // Rust layout is not available under 8″; map classic → Chromebook once.
         if app.prefs.layout_mode_id() == "classic" {
             app.prefs.set_layout_mode("chromebook");
             let _ = app.prefs.save();
@@ -12473,8 +12473,7 @@ impl QuickGitApp {
             self.theme_applied = None;
             ctx.set_zoom_factor(if want_phone { 1.15_f32 } else { 1.0_f32 });
         }
-        // Devices under 11″ cannot use Classic — default/force Chromebook chrome.
-        // Material beta stays available; only Classic is restricted.
+        // Devices under 8″ cannot use Rust (classic) layout — stay on Chromebook/Material.
         if !allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic" {
             self.prefs.set_layout_mode("chromebook");
             self.theme_applied = None;
@@ -12503,10 +12502,9 @@ fn android_screen_at_least_inches(ctx: &egui::Context, min_inches: f32) -> bool 
     screen_diagonal_inches(ctx) + f32::EPSILON >= min_inches
 }
 
-/// Classic sidebar/menu layout needs a large enough display (≥ 11″).
-/// Phones and smaller tablets stay on Chromebook (or Material beta).
+/// Rust (classic) sidebar/menu layout needs ≥ 8″. Smaller phones hide it.
 fn allows_classic_layout(ctx: &egui::Context) -> bool {
-    android_screen_at_least_inches(ctx, 11.0)
+    android_screen_at_least_inches(ctx, 8.0)
 }
 
 pub fn run_gui() -> eframe::Result<()> {

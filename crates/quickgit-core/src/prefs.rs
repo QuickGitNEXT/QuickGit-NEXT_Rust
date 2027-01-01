@@ -10,7 +10,7 @@ pub struct Prefs {
     /// Missing in older prefs files, so those continue to default to Rust Mode.
     #[serde(default)]
     pub chromebook_mode: bool,
-    /// Layout shell: "classic" | "chromebook" | "material".
+    /// Layout shell: "classic" (Rust UI) | "chromebook" | "material".
     /// Material is the Kotlin M3 Expressive floating-nav layout (optional, not default).
     /// Older prefs without this field migrate from `chromebook_mode`.
     #[serde(default = "default_layout_mode")]
@@ -110,6 +110,7 @@ impl Prefs {
         match self.layout_mode.to_ascii_lowercase().as_str() {
             "material" | "next" | "tablet" => "material",
             "chromebook" | "chrome" => "chromebook",
+            "classic" | "rust" => "classic",
             _ => "classic",
         }
     }
@@ -132,6 +133,7 @@ impl Prefs {
         let id = match mode.to_ascii_lowercase().as_str() {
             "material" | "next" | "tablet" => "material",
             "chromebook" | "chrome" => "chromebook",
+            "classic" | "rust" => "classic",
             _ => "classic",
         };
         self.layout_mode = id.to_string();
