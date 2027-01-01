@@ -6505,6 +6505,7 @@ impl QuickGitApp {
                             .as_deref()
                             .unwrap_or("(select org)"),
                     )
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for org in self.browse_orgs.clone() {
                             let selected = self.browse_selected_org.as_deref() == Some(&org.login);
@@ -6561,6 +6562,7 @@ impl QuickGitApp {
                             .clone()
                             .unwrap_or_else(|| "(select)".into()),
                     )
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for g in self.browse_gl_groups.clone() {
                             let path = g.full_path.clone().unwrap_or(g.path.clone());
@@ -6877,6 +6879,7 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("org_picker_cb")
                 .selected_text(selected_label)
                 .width((ui.available_width() - 64.0).clamp(160.0, 280.0))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     let personal_sel = self.browse_source == BrowseSource::Personal
                         && self.browse_selected_org.is_none();
@@ -8394,6 +8397,7 @@ impl QuickGitApp {
                 egui::ComboBox::from_id_salt("history_branch_dropdown")
                     .width(ui.available_width().max(160.0) - 60.0)
                     .selected_text(&selected_label)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         let current = self.history_log_ref.is_none();
                         if ui.selectable_label(current, "Current branch").clicked()
@@ -9130,12 +9134,13 @@ impl QuickGitApp {
             .map_or("System accent", |t| t.name);
         let mut picked = None;
         ui.label("Theme");
-        // Beside the drop-down: egui closes a combo popup on any click inside it.
+        // Search filters the open list; popup stays open until outside tap or pick.
         ui.add(egui::TextEdit::singleline(&mut self.theme_search).hint_text("Search themes"));
         egui::ComboBox::from_id_salt("theme_picker")
             .selected_text(current)
             .width(260.0)
             .height(360.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 let needle = self.theme_search.to_lowercase();
                 for t in CHOICES {
@@ -10377,7 +10382,8 @@ impl QuickGitApp {
             egui::ComboBox::from_id_salt("actions_wf_picker")
                 .selected_text(selected_wf_label)
                 .width(combo_w)
-                .show_ui(ui, |ui| {
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(self.workflow_selected.is_none(), "All workflows")
                         .clicked()
@@ -11219,7 +11225,8 @@ impl QuickGitApp {
                             egui::ComboBox::from_id_salt("wf_picker")
                                 .selected_text(selected_label)
                                 .width(280.0_f32)
-                                .show_ui(ui, |ui| {
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
                                     let mut pick = None;
                                     for w in &self.workflows {
                                         let id = w.id;
@@ -12408,30 +12415,13 @@ impl QuickGitApp {
             self.material_more_open = false;
         }
 
-        // Escape always dismisses menus / Material leftovers.
+        // Escape dismisses menus. Outside taps are handled by
+        // PopupCloseBehavior::CloseOnClickOutside on ComboBox / title-bar menus
+        // and by the Material More popup rect check above — do not force-close
+        // here or selecting a theme / menu row will dismiss the popup first.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.memory_mut(|m| m.close_popup());
             self.material_more_open = false;
-        }
-        // Background pointer click while a popup is open → close it.
-        // Menu row clicks run first in the same frame and navigate away.
-        if ctx.input(|i| {
-            i.pointer.any_click() && i.pointer.button_clicked(egui::PointerButton::Primary)
-        }) && ctx.memory(|m| m.any_popup_open())
-        {
-            let pos = ctx.input(|i| i.pointer.interact_pos());
-            // Close when the click is not on an interactive widget (true outside tap).
-            let hit_widget = pos.is_some_and(|pos| ctx.layer_id_at(pos).is_some());
-            if !hit_widget {
-                ctx.memory_mut(|m| m.close_popup());
-            } else if let Some(pos) = pos {
-                // Also close when clicking ordinary app content (Middle layer),
-                // but not when interacting with the popup's own layer.
-                let order = ctx.layer_id_at(pos).map(|l| l.order);
-                if order == Some(egui::Order::Middle) || order == Some(egui::Order::Background) {
-                    ctx.memory_mut(|m| m.close_popup());
-                }
-            }
         }
     }
 

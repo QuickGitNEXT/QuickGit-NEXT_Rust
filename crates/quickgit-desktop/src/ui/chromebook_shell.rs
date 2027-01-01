@@ -245,7 +245,7 @@ pub fn title_bar(
                         ui,
                         popup,
                         &menu,
-                        egui::PopupCloseBehavior::CloseOnClick,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
                         |ui| {
                             ui.set_min_width(180.0);
                             ui.label(egui::RichText::new(header).small().color(pal.muted));
@@ -465,7 +465,7 @@ pub fn title_bar_with_header(
                         ui,
                         popup,
                         &menu,
-                        egui::PopupCloseBehavior::CloseOnClick,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
                         |ui| {
                             ui.set_min_width(180.0);
                             ui.label(egui::RichText::new(header_label).small().color(pal.muted));
