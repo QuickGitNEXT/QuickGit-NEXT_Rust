@@ -4857,7 +4857,6 @@ impl eframe::App for QuickGitApp {
         }
 
         // Theme browser dialog (Kotlin SharedThemePicker).
-        self.ui_theme_picker_modal(ctx);
 
         // Recorded once per frame rather than at each `self.panel = …` site, so
         // every way of changing panel (menu, buttons, tabs) is covered.
@@ -9199,553 +9198,124 @@ impl QuickGitApp {
             });
     }
 
+    /// Inline port of Kotlin `SharedThemePicker`: header with count badge,
+    /// search, category chips and a two-column grid of preview cards.
     fn ui_theme_picker(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::theme::{current, CHOICES};
+        use crate::ui::theme::{current, resolve, theme_description, CHOICES};
         let pal = current();
-        let current_name = CHOICES
+        let dark = self.prefs.dark;
+        let mode = if dark { "dark" } else { "light" };
+        let fits = |t: &&_| {
+            let t: &quickgit_core::theme::ThemeChoice = t;
+            if dark { !t.light_only } else { !t.dark_only }
+        };
+        let count = CHOICES.iter().filter(fits).count();
+        let name = CHOICES
             .iter()
-            .find(|t| t.id == self.prefs.color_style)
-            .map_or("System accent", |t| t.name);
-
-        ui.label(
-            egui::RichText::new("Theme")
-                .size(13.0)
-                .strong()
-                .color(pal.text),
-        );
-        ui.add_space(4.0);
+            .find(|t| t.id.eq_ignore_ascii_case(&self.prefs.color_style))
+            .map_or(self.prefs.color_style.as_str(), |t| t.name)
+            .to_string();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(current_name).size(13.0).color(pal.text));
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(format!("Choose a {mode} theme")).size(16.0).strong().color(pal.text));
+                ui.label(egui::RichText::new(format!("{name} selected · {count} {mode} themes")).size(12.0).color(pal.muted));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if Self::outline_button(ui, "Themes & layout…").clicked() {
-                    self.theme_search.clear();
-                    self.theme_picker_open = true;
-                    self.modal_suppress_outside = true;
+                egui::Frame::none()
+                    .fill(pal.accent.gamma_multiply(0.3))
+                    .rounding(50.0)
+                    .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                    .show(ui, |ui| ui.label(egui::RichText::new(count.to_string()).strong().color(pal.text)));
+            });
+        });
+        ui.add_space(10.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.theme_search)
+                .hint_text("🔍 Search themes…")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(10.0);
+        let cat_id = egui::Id::new("theme_category");
+        let mut category: &'static str = ui.data(|d| d.get_temp(cat_id)).unwrap_or("All");
+        egui::ScrollArea::horizontal().id_salt("theme_categories").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for c in ["All", "Essentials", "Cool", "Warm", "Nature", "Vibrant", "Minimal", "Classic"] {
+                    if ui.selectable_label(category == c, c).clicked() {
+                        category = c;
+                    }
                 }
             });
         });
-        ui.label(
-            egui::RichText::new("Opens colour styles and navigation chrome in one place.")
-                .size(11.5)
-                .color(pal.muted),
-        );
-    }
+        ui.data_mut(|d| d.insert_temp(cat_id, category));
+        ui.add_space(10.0);
 
-    /// Full-screen-ish dialog matching Kotlin SharedThemePicker.
-    fn ui_theme_picker_modal(&mut self, ctx: &egui::Context) {
-        if !self.theme_picker_open {
-            return;
-        }
-        use crate::ui::theme::{current, theme_description, CHOICES};
-        let pal = current();
-        let categories: &[&str] = &[
-            "All",
-            "Essentials",
-            "Cool",
-            "Warm",
-            "Nature",
-            "Vibrant",
-            "Minimal",
-            "Classic",
-        ];
-        thread_local! {
-            static THEME_CATEGORY: std::cell::Cell<&'static str> =
-                const { std::cell::Cell::new("All") };
-        }
-        let selected_cat = THEME_CATEGORY.with(|c| c.get());
-        let current_name = CHOICES
+        let query = self.theme_search.trim().to_lowercase();
+        let shown: Vec<_> = CHOICES
             .iter()
-            .find(|t| t.id == self.prefs.color_style)
-            .map_or("System accent", |t| t.name);
-        let mode_count = CHOICES
-            .iter()
+            .filter(fits)
+            .filter(|t| category == "All" || t.category == category)
             .filter(|t| {
-                if self.prefs.dark {
-                    !t.light_only
-                } else {
-                    !t.dark_only
-                }
+                [t.name, t.id, theme_description(t.id)]
+                    .iter()
+                    .any(|v| v.to_lowercase().contains(&query))
             })
-            .count();
-
-        let screen = ctx.screen_rect();
-        // Android status bar is typically ~24–28 dp; keep the sheet below it.
-        // Extra top padding on phone avoids drawing under the system clock/notch.
-        let status_inset = if self.phone { 36.0_f32 } else { 0.0_f32 };
-        let side_pad = if self.phone { 12.0_f32 } else { 32.0_f32 };
-        let bottom_pad = if self.phone { 12.0_f32 } else { 24.0_f32 };
-        // Outer frame width — must fit between side pads with no expansion.
-        let outer_w = (screen.width() - side_pad * 2.0_f32).max(260.0_f32);
-        let frame_margin = if self.phone { 12.0_f32 } else { 16.0_f32 };
-        // Content width inside the frame (margins are inside outer_w).
-        let content_w = (outer_w - frame_margin * 2.0_f32).max(220.0_f32);
-        let max_h = (screen.height() - status_inset - bottom_pad).max(280.0_f32);
-
-        let mut close = false;
-        let mut picked: Option<&'static str> = None;
-        let mut layout_picked: Option<&'static str> = None;
-
-        // Constrain the floating area so egui cannot grow past the safe rect.
-        let safe = egui::Rect::from_min_max(
-            egui::pos2(screen.left() + side_pad, screen.top() + status_inset),
-            egui::pos2(screen.right() - side_pad, screen.bottom() - bottom_pad),
-        );
-
-        let modal_resp = egui::Area::new(egui::Id::new("theme_picker_modal"))
-            .order(egui::Order::Foreground)
-            .interactable(true)
-            .constrain_to(safe)
-            .fixed_pos(safe.min)
-            .show(ctx, |ui| {
-                // Clip everything to the safe region (stops right-edge bleed).
-                ui.set_clip_rect(safe);
-                ui.set_max_width(outer_w);
-                ui.set_width(outer_w);
-
-                egui::Frame::none()
-                    .fill(pal.panel)
-                    .rounding(egui::Rounding::same(18.0_f32))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        pal.border.gamma_multiply(0.45_f32),
-                    ))
-                    .inner_margin(egui::Margin::same(frame_margin))
-                    .show(ui, |ui| {
-                        ui.set_max_width(content_w);
-                        ui.set_width(content_w);
-                        ui.set_max_height(max_h - 4.0_f32);
-
-                        // Header
-                        ui.horizontal(|ui| {
-                            ui.set_max_width(content_w);
-                            let title_w = content_w - 56.0_f32;
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(title_w.max(120.0_f32), 40.0_f32),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new("Themes & layout")
-                                            .size(17.0_f32)
-                                            .strong()
-                                            .color(pal.text),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Colour styles and navigation chrome",
-                                        )
-                                        .size(11.5_f32)
-                                        .color(pal.muted),
-                                    );
-                                },
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::TOP),
-                                |ui| {
-                                    let done = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Done")
-                                                .size(14.0_f32)
-                                                .color(pal.accent)
-                                                .strong(),
-                                        )
-                                        .frame(false),
-                                    );
-                                    if done.clicked() {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(8.0_f32);
-                        ui.separator();
-                        ui.add_space(8.0_f32);
-
-                        let body_h = (max_h - 72.0_f32).max(200.0_f32);
-                        egui::ScrollArea::vertical()
-                            .id_salt("themes_layout_scroll")
-                            .max_height(body_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.set_max_width(content_w);
-                                ui.set_width(content_w);
-
-                                // Layout radios
-                                if allows_material_layout(ui.ctx()) || self.phone {
-                                    ui.label(
-                                        egui::RichText::new("Layout")
-                                            .size(13.5_f32)
-                                            .strong()
-                                            .color(pal.text),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Material: floating M3 bar. Classic (A11): fixed bottom nav. Chrome: top toolbar + tabs.",
-                                        )
-                                        .size(11.0_f32)
-                                        .color(pal.muted),
-                                    );
-                                    ui.add_space(6.0_f32);
-                                    let mode = self.prefs.layout_mode_id();
-                                    let layout_opts: &[(&str, &str)] = &[
-                                        ("material", "Material (floating nav)"),
-                                        ("material_classic", "Material Classic (A11)"),
-                                        ("chromebook", "Chrome mode (top chrome)"),
-                                    ];
-                                    for &(id, label) in layout_opts {
-                                        let selected = mode == id;
-                                        ui.horizontal(|ui| {
-                                            let (r, resp) = ui.allocate_exact_size(
-                                                egui::vec2(20.0_f32, 20.0_f32),
-                                                egui::Sense::click(),
-                                            );
-                                            let c = r.center();
-                                            ui.painter().circle_stroke(
-                                                c,
-                                                8.0_f32,
-                                                egui::Stroke::new(
-                                                    1.5_f32,
-                                                    if selected {
-                                                        pal.accent
-                                                    } else {
-                                                        pal.muted
-                                                    },
-                                                ),
-                                            );
-                                            if selected {
-                                                ui.painter().circle_filled(
-                                                    c,
-                                                    4.5_f32,
-                                                    pal.accent,
-                                                );
-                                            }
-                                            let lab = ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(label)
-                                                        .size(13.0_f32)
-                                                        .color(pal.text),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            );
-                                            if resp.clicked() || lab.clicked() {
-                                                layout_picked = Some(id);
-                                            }
-                                        });
-                                        ui.add_space(4.0_f32);
-                                    }
-                                    ui.add_space(8.0_f32);
-                                    ui.separator();
-                                    ui.add_space(8.0_f32);
-                                }
-
-                                // Theme header
-                                ui.horizontal(|ui| {
-                                    ui.set_max_width(content_w);
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(if self.prefs.dark {
-                                                "Choose a dark theme"
-                                            } else {
-                                                "Choose a light theme"
-                                            })
-                                            .size(13.5_f32)
-                                            .strong()
-                                            .color(pal.text),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{current_name} · {mode_count} themes"
-                                            ))
-                                            .size(11.0_f32)
-                                            .color(pal.muted),
-                                        );
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            egui::Frame::none()
-                                                .fill(pal.accent)
-                                                .rounding(egui::Rounding::same(12.0_f32))
-                                                .inner_margin(egui::Margin::symmetric(
-                                                    9.0_f32, 3.0_f32,
-                                                ))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "{mode_count}"
-                                                        ))
-                                                        .size(11.5_f32)
-                                                        .strong()
-                                                        .color(pal.on_accent),
-                                                    );
-                                                });
-                                        },
-                                    );
-                                });
-                                ui.add_space(6.0_f32);
-
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.theme_search)
-                                        .desired_width(content_w)
-                                        .hint_text("Search themes…")
-                                        .margin(egui::vec2(10.0_f32, 8.0_f32)),
-                                );
-                                ui.add_space(6.0_f32);
-
-                                egui::ScrollArea::horizontal()
-                                    .id_salt("theme_cat_scroll")
-                                    .max_height(36.0_f32)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            for &cat in categories {
-                                                let selected = selected_cat == cat;
-                                                let resp = if selected {
-                                                    Self::chip_selected(ui, cat)
-                                                } else {
-                                                    Self::chip_outline(ui, cat)
-                                                };
-                                                if resp.clicked() {
-                                                    THEME_CATEGORY.with(|c| c.set(cat));
-                                                }
-                                            }
-                                        });
-                                    });
-                                ui.add_space(10.0_f32);
-
-                                let needle = self.theme_search.to_lowercase();
-                                let filtered: Vec<_> = CHOICES
-                                    .iter()
-                                    .filter(|t| {
-                                        let hidden = if self.prefs.dark {
-                                            t.light_only
-                                        } else {
-                                            t.dark_only
-                                        };
-                                        if hidden {
-                                            return false;
-                                        }
-                                        let cat_ok = selected_cat == "All"
-                                            || t.category == selected_cat;
-                                        let q_ok = needle.is_empty()
-                                            || t.name.to_lowercase().contains(&needle)
-                                            || t.id.to_lowercase().contains(&needle)
-                                            || t.category.to_lowercase().contains(&needle)
-                                            || theme_description(t.id)
-                                                .to_lowercase()
-                                                .contains(&needle);
-                                        cat_ok && q_ok
-                                    })
-                                    .collect();
-
-                                if filtered.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new("No matching themes")
-                                            .strong()
-                                            .color(pal.text),
-                                    );
-                                    return;
-                                }
-
-                                // Compact 2-column cards (Kotlin style). 1 col only if tiny.
-                                let cols: usize = if content_w < 300.0_f32 { 1 } else { 2 };
-                                let gap = 8.0_f32;
-                                let card_w = if cols == 1 {
-                                    content_w
-                                } else {
-                                    (content_w - gap) / 2.0_f32
-                                };
-
-                                let mut idx = 0usize;
-                                while idx < filtered.len() {
-                                    ui.horizontal(|ui| {
-                                        ui.set_max_width(content_w);
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        for col in 0..cols {
-                                            let i = idx + col;
-                                            if i >= filtered.len() {
-                                                // spacer to keep column alignment
-                                                ui.allocate_exact_size(
-                                                    egui::vec2(card_w, 1.0_f32),
-                                                    egui::Sense::hover(),
-                                                );
-                                                continue;
-                                            }
-                                            let t = filtered[i];
-                                            let selected =
-                                                t.id == self.prefs.color_style;
-                                            let fill = if selected {
-                                                crate::ui::theme::tint(50)
-                                            } else {
-                                                pal.card
-                                            };
-                                            let stroke = if selected {
-                                                egui::Stroke::new(2.0_f32, pal.accent)
-                                            } else {
-                                                egui::Stroke::new(
-                                                    1.0_f32,
-                                                    pal.border.gamma_multiply(0.4_f32),
-                                                )
-                                            };
-                                            let desc = theme_description(t.id);
-                                            let inner = (card_w - 14.0_f32).max(72.0_f32);
-
-                                            let resp = egui::Frame::none()
-                                                .fill(fill)
-                                                .stroke(stroke)
-                                                .rounding(egui::Rounding::same(12.0_f32))
-                                                .inner_margin(egui::Margin::same(8.0_f32))
-                                                .show(ui, |ui| {
-                                                    ui.set_width(inner);
-                                                    ui.set_max_width(inner);
-                                                    // Colour palette row on top
-                                                    ui.horizontal(|ui| {
-                                                        let swatches: [egui::Color32;
-                                                            4] = if let Some((
-                                                            dark,
-                                                            light,
-                                                        )) =
-                                                            t.colors
-                                                        {
-                                                            let p = if self.prefs.dark
-                                                            {
-                                                                dark
-                                                            } else {
-                                                                light
-                                                            };
-                                                            [
-                                                                p.bg,
-                                                                p.panel,
-                                                                p.accent,
-                                                                p.high,
-                                                            ]
-                                                        } else {
-                                                            let p = pal;
-                                                            [
-                                                                p.bg,
-                                                                p.panel,
-                                                                p.accent,
-                                                                p.high,
-                                                            ]
-                                                        };
-                                                        let sw = ((inner - 8.0_f32)
-                                                            / 4.0_f32)
-                                                            .clamp(10.0_f32, 28.0_f32);
-                                                        for c in swatches {
-                                                            let (rect, _) = ui
-                                                                .allocate_exact_size(
-                                                                    egui::vec2(
-                                                                        sw, 9.0_f32,
-                                                                    ),
-                                                                    egui::Sense::hover(),
-                                                                );
-                                                            ui.painter()
-                                                                .rect_filled(
-                                                                    rect.shrink2(
-                                                                        egui::vec2(
-                                                                            1.0_f32,
-                                                                            0.0_f32,
-                                                                        ),
-                                                                    ),
-                                                                    egui::Rounding::same(
-                                                                        4.0_f32,
-                                                                    ),
-                                                                    c,
-                                                                );
-                                                        }
-                                                    });
-                                                    ui.add_space(6.0_f32);
-                                                    // Name + check
-                                                    ui.horizontal(|ui| {
-                                                        ui.set_max_width(inner);
-                                                        let name_w = if selected {
-                                                            inner - 18.0_f32
-                                                        } else {
-                                                            inner
-                                                        };
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                egui::RichText::new(
-                                                                    t.name,
-                                                                )
-                                                                .size(12.5_f32)
-                                                                .strong()
-                                                                .color(pal.text),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                        if selected {
-                                                            ui.with_layout(
-                                                                egui::Layout::right_to_left(
-                                                                    egui::Align::Center,
-                                                                ),
-                                                                |ui| {
-                                                                    let _ = name_w;
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            "✓",
-                                                                        )
-                                                                        .size(13.0_f32)
-                                                                        .color(
-                                                                            pal.accent,
-                                                                        )
-                                                                        .strong(),
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    });
-                                                    ui.add_space(2.0_f32);
-                                                    // Description underneath
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(desc)
-                                                                .size(11.0_f32)
-                                                                .color(pal.muted),
-                                                        )
-                                                        .wrap(),
-                                                    );
-                                                })
-                                                .response
-                                                .interact(egui::Sense::click());
-                                            if resp.clicked() {
-                                                picked = Some(t.id);
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(gap);
-                                    idx += cols;
-                                }
-                            });
-                    });
-            });
-
-        if let Some(id) = layout_picked {
-            self.prefs.set_layout_mode(id);
-            self.theme_applied = None;
-            if let Err(error) = self.prefs.save() {
-                self.set_error(format!("Could not save layout: {error}"));
-            } else {
-                self.set_status(format!("Layout: {id}"));
-            }
+            .collect();
+        if shown.is_empty() {
+            ui.label(egui::RichText::new("No matching themes").strong().color(pal.text));
+            ui.label(egui::RichText::new("Try another name or choose a different category.").size(12.0).color(pal.muted));
         }
-
+        let mut picked = None;
+        let width = (ui.available_width() - 10.0) / 2.0;
+        for row in shown.chunks(2) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for t in row {
+                    let selected = t.id.eq_ignore_ascii_case(&self.prefs.color_style);
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 96.0), egui::Sense::click());
+                    if resp.clicked() {
+                        picked = Some(t.id);
+                    }
+                    let painter = ui.painter_at(r);
+                    let fill = if selected { pal.accent.gamma_multiply(0.22) } else { pal.card };
+                    let stroke = if selected {
+                        egui::Stroke::new(2.0, pal.accent)
+                    } else {
+                        egui::Stroke::new(1.0, pal.border)
+                    };
+                    painter.rect(r.shrink(1.0), 16.0, fill, stroke);
+                    let inner = r.shrink(11.0);
+                    let p = resolve(t.id, dark, false);
+                    let sw = (inner.width() - 12.0) / 4.0;
+                    for (i, c) in [p.bg, p.accent, p.secondary, p.high].into_iter().enumerate() {
+                        let min = inner.min + egui::vec2(i as f32 * (sw + 4.0), 0.0);
+                        painter.rect_filled(egui::Rect::from_min_size(min, egui::vec2(sw, 9.0)), 4.5, c);
+                    }
+                    let text = |y: f32, value: &str, size: f32, color, rows: usize| {
+                        let mut job = egui::text::LayoutJob::simple(
+                            value.to_string(),
+                            egui::FontId::proportional(size),
+                            color,
+                            inner.width() - 18.0,
+                        );
+                        job.wrap.max_rows = rows;
+                        let galley = painter.layout_job(job);
+                        painter.galley(inner.min + egui::vec2(0.0, y), galley, color);
+                    };
+                    text(17.0, t.name, 13.5, pal.text, 1);
+                    text(38.0, theme_description(t.id), 11.5, pal.muted, 2);
+                    if selected {
+                        painter.text(egui::pos2(inner.right(), inner.top() + 25.0), egui::Align2::RIGHT_CENTER, "✔", egui::FontId::proportional(15.0), pal.accent);
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
         if let Some(id) = picked {
             self.prefs.color_style = id.to_string();
             self.theme_applied = None;
             if let Err(error) = self.prefs.save() {
                 self.set_error(format!("Could not save theme: {error}"));
-            } else {
-                self.set_status(format!("Theme: {id}"));
             }
-        }
-
-        if close || self.modal_dim_wants_close(ctx, "theme_picker_dim", modal_resp.response.rect) {
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-            self.theme_picker_open = false;
-            self.theme_search.clear();
         }
     }
 
