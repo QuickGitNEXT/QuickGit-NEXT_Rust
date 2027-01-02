@@ -15,6 +15,9 @@ pub struct Prefs {
     /// Older prefs without this field migrate from `chromebook_mode`.
     #[serde(default = "default_layout_mode")]
     pub layout_mode: String,
+    /// True once the user has picked a layout; until then it follows screen size.
+    #[serde(default)]
+    pub layout_chosen: bool,
     /// Theme id as used by the Kotlin apps ("ACCENT", "NORD", ...).
     #[serde(default = "default_style")]
     pub color_style: String,
@@ -88,6 +91,7 @@ impl Default for Prefs {
             #[cfg(target_os = "android")]
             chromebook_mode: true,
             layout_mode: default_layout_mode(),
+            layout_chosen: false,
             color_style: default_style(),
             default_clone_dir: None,
             github_token: None,

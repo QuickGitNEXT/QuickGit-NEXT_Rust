@@ -4229,15 +4229,7 @@ impl QuickGitApp {
 
 impl eframe::App for QuickGitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Rust (classic) layout is for screens ≥ 8″. Material is phone-only (≤ 7″).
-        if (!allows_classic_layout(ctx) && self.prefs.layout_mode_id() == "classic")
-            || (!allows_material_layout(ctx)
-                && matches!(self.prefs.layout_mode_id(), "material" | "material_classic"))
-        {
-            self.prefs.set_layout_mode("chromebook");
-            self.theme_applied = None;
-            let _ = self.prefs.save();
-        }
+        self.apply_layout_rules(ctx);
 
         // Polled here so a job finishes even if the user has left the Status panel.
         self.poll_lfs_job();
@@ -9264,6 +9256,7 @@ impl QuickGitApp {
                 };
                 if resp.clicked() {
                     self.prefs.set_layout_mode(id);
+                    self.prefs.layout_chosen = true;
                     self.theme_applied = None;
                     if let Err(error) = self.prefs.save() {
                         self.set_error(format!("Could not save layout: {error}"));
@@ -12637,11 +12630,6 @@ impl QuickGitApp {
         cc.egui_ctx.set_zoom_factor(1.15);
         // Load prefs so Material / Chromebook selection is preserved across launches.
         let mut app = Self::default();
-        // Rust layout is not available under 8″; map classic → Chromebook once.
-        if app.prefs.layout_mode_id() == "classic" {
-            app.prefs.set_layout_mode("chromebook");
-            let _ = app.prefs.save();
-        }
         app.phone = true;
         // Optional folder name under the clone base — not a full path.
         app.clone_dest.clear();
@@ -12652,6 +12640,38 @@ impl QuickGitApp {
     /// 8" and larger (typical tablets) use the desktop Chromebook layout; smaller
     /// devices keep the compact phone chrome. Safe to call every frame so rotation
     /// between portrait and landscape is reflected immediately.
+    /// Default layout by screen size until the user picks one: ≤7″ Material,
+    /// under 12″ Chromebook, 12″ and over Rust. Never writes to disk: Android's
+    /// first frames report a placeholder screen size, and saving an override
+    /// made from it is what lost the chosen layout after a force close.
+    fn apply_layout_rules(&mut self, ctx: &egui::Context) {
+        let size = ctx.screen_rect().size();
+        if !(1.0..9000.0).contains(&size.x) || !(1.0..9000.0).contains(&size.y) {
+            return;
+        }
+        let inches = screen_diagonal_inches(ctx);
+        let mode = self.prefs.layout_mode_id();
+        let target = if !self.prefs.layout_chosen && cfg!(target_os = "android") {
+            if inches <= 7.0 {
+                "material"
+            } else if inches < 12.0 {
+                "chromebook"
+            } else {
+                "classic"
+            }
+        } else if (mode == "classic" && !allows_classic_layout(ctx))
+            || (mode.starts_with("material") && !allows_material_layout(ctx))
+        {
+            "chromebook"
+        } else {
+            return;
+        };
+        if mode != target {
+            self.prefs.set_layout_mode(target);
+            self.theme_applied = None;
+        }
+    }
+
     pub fn apply_android_screen_class(&mut self, ctx: &egui::Context) {
         let large = android_screen_at_least_inches(ctx, 8.0);
         let want_phone = !large;
@@ -12660,21 +12680,6 @@ impl QuickGitApp {
             // Force theme / spacing refresh for the new class.
             self.theme_applied = None;
             ctx.set_zoom_factor(if want_phone { 1.15_f32 } else { 1.0_f32 });
-        }
-        // Rust (classic) needs ≥ 8″; Material is phone-only (≤ 7″).
-        let force_chromebook = (!allows_classic_layout(ctx)
-            && self.prefs.layout_mode_id() == "classic")
-            || (!allows_material_layout(ctx)
-                && matches!(self.prefs.layout_mode_id(), "material" | "material_classic"));
-        if force_chromebook {
-            self.prefs.set_layout_mode("chromebook");
-            self.theme_applied = None;
-            let _ = self.prefs.save();
-        } else if !allows_classic_layout(ctx) {
-            // Keep chromebook_mode true for chrome-shell paths when not classic.
-            if self.prefs.layout_mode_id() != "classic" {
-                self.prefs.chromebook_mode = true;
-            }
         }
     }
 }
@@ -12686,7 +12691,7 @@ fn screen_diagonal_inches(ctx: &egui::Context) -> f32 {
     let ppp = ctx.pixels_per_point().max(0.1);
     let w_px = rect.width() * ppp;
     let h_px = rect.height() * ppp;
-    let dpi = (ppp * 160.0).max(120.0);
+    let dpi = (ppp / ctx.zoom_factor() * 160.0).max(120.0);
     (w_px * w_px + h_px * h_px).sqrt() / dpi
 }
 
