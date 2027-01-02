@@ -4387,8 +4387,7 @@ impl eframe::App for QuickGitApp {
                             egui::Sense::hover(),
                         );
                         let logo_id = egui::Id::new("brand_logo");
-                        let cached: Option<egui::TextureHandle> =
-                            ui.data(|d| d.get_temp(logo_id));
+                        let cached: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(logo_id));
                         let logo = cached.or_else(|| {
                             let png = include_bytes!("../../assets/icon-rust.png");
                             let img = eframe::icon_data::from_png_bytes(png).ok()?;
@@ -5711,7 +5710,7 @@ impl QuickGitApp {
                     egui::ScrollArea::vertical()
                         .id_salt("fm_list")
                         .auto_shrink([false, false])
-                        .show(col, |ui| list_body(ui));
+                        .show(col, list_body);
                 }
             }
             1 => {
@@ -5735,7 +5734,7 @@ impl QuickGitApp {
                 } else {
                     egui::ScrollArea::both()
                         .id_salt("fm_preview")
-                        .show(col, |ui| preview_body(ui));
+                        .show(col, preview_body);
                 }
             }
             _ => {
@@ -9213,9 +9212,12 @@ impl QuickGitApp {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
                             ui.heading("Themes & layout");
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                close = ui.button("✕").on_hover_text("Close").clicked();
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    close = ui.button("✕").on_hover_text("Close").clicked();
+                                },
+                            );
                         });
                         ui.separator();
                         egui::ScrollArea::vertical()
@@ -9275,7 +9277,11 @@ impl QuickGitApp {
         let mode = if dark { "dark" } else { "light" };
         let fits = |t: &&_| {
             let t: &quickgit_core::theme::ThemeChoice = t;
-            if dark { !t.light_only } else { !t.dark_only }
+            if dark {
+                !t.light_only
+            } else {
+                !t.dark_only
+            }
         };
         let count = CHOICES.iter().filter(fits).count();
         let name = CHOICES
@@ -9285,15 +9291,30 @@ impl QuickGitApp {
             .to_string();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(format!("Choose a {mode} theme")).size(16.0).strong().color(pal.text));
-                ui.label(egui::RichText::new(format!("{name} selected · {count} {mode} themes")).size(12.0).color(pal.muted));
+                ui.label(
+                    egui::RichText::new(format!("Choose a {mode} theme"))
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{name} selected · {count} {mode} themes"))
+                        .size(12.0)
+                        .color(pal.muted),
+                );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::none()
                     .fill(pal.accent.gamma_multiply(0.3))
                     .rounding(50.0)
                     .inner_margin(egui::Margin::symmetric(10.0, 5.0))
-                    .show(ui, |ui| ui.label(egui::RichText::new(count.to_string()).strong().color(pal.text)));
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(count.to_string())
+                                .strong()
+                                .color(pal.text),
+                        )
+                    });
             });
         });
         ui.add_space(10.0);
@@ -9305,15 +9326,26 @@ impl QuickGitApp {
         ui.add_space(10.0);
         let cat_id = egui::Id::new("theme_category");
         let mut category: &'static str = ui.data(|d| d.get_temp(cat_id)).unwrap_or("All");
-        egui::ScrollArea::horizontal().id_salt("theme_categories").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for c in ["All", "Essentials", "Cool", "Warm", "Nature", "Vibrant", "Minimal", "Classic"] {
-                    if ui.selectable_label(category == c, c).clicked() {
-                        category = c;
+        egui::ScrollArea::horizontal()
+            .id_salt("theme_categories")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for c in [
+                        "All",
+                        "Essentials",
+                        "Cool",
+                        "Warm",
+                        "Nature",
+                        "Vibrant",
+                        "Minimal",
+                        "Classic",
+                    ] {
+                        if ui.selectable_label(category == c, c).clicked() {
+                            category = c;
+                        }
                     }
-                }
+                });
             });
-        });
         ui.data_mut(|d| d.insert_temp(cat_id, category));
         ui.add_space(10.0);
 
@@ -9329,8 +9361,16 @@ impl QuickGitApp {
             })
             .collect();
         if shown.is_empty() {
-            ui.label(egui::RichText::new("No matching themes").strong().color(pal.text));
-            ui.label(egui::RichText::new("Try another name or choose a different category.").size(12.0).color(pal.muted));
+            ui.label(
+                egui::RichText::new("No matching themes")
+                    .strong()
+                    .color(pal.text),
+            );
+            ui.label(
+                egui::RichText::new("Try another name or choose a different category.")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
         }
         let mut picked = None;
         let width = (ui.available_width() - 10.0) / 2.0;
@@ -9339,12 +9379,17 @@ impl QuickGitApp {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 for t in row {
                     let selected = t.id.eq_ignore_ascii_case(&self.prefs.color_style);
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 96.0), egui::Sense::click());
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(width, 96.0), egui::Sense::click());
                     if resp.clicked() {
                         picked = Some(t.id);
                     }
                     let painter = ui.painter_at(r);
-                    let fill = if selected { pal.accent.gamma_multiply(0.22) } else { pal.card };
+                    let fill = if selected {
+                        pal.accent.gamma_multiply(0.22)
+                    } else {
+                        pal.card
+                    };
                     let stroke = if selected {
                         egui::Stroke::new(2.0, pal.accent)
                     } else {
@@ -9354,9 +9399,16 @@ impl QuickGitApp {
                     let inner = r.shrink(11.0);
                     let p = resolve(t.id, dark, false);
                     let sw = (inner.width() - 12.0) / 4.0;
-                    for (i, c) in [p.bg, p.accent, p.secondary, p.high].into_iter().enumerate() {
+                    for (i, c) in [p.bg, p.accent, p.secondary, p.high]
+                        .into_iter()
+                        .enumerate()
+                    {
                         let min = inner.min + egui::vec2(i as f32 * (sw + 4.0), 0.0);
-                        painter.rect_filled(egui::Rect::from_min_size(min, egui::vec2(sw, 9.0)), 4.5, c);
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(min, egui::vec2(sw, 9.0)),
+                            4.5,
+                            c,
+                        );
                     }
                     let text = |y: f32, value: &str, size: f32, color, rows: usize| {
                         let mut job = egui::text::LayoutJob::simple(
@@ -9372,7 +9424,13 @@ impl QuickGitApp {
                     text(17.0, t.name, 13.5, pal.text, 1);
                     text(38.0, theme_description(t.id), 11.5, pal.muted, 2);
                     if selected {
-                        painter.text(egui::pos2(inner.right(), inner.top() + 25.0), egui::Align2::RIGHT_CENTER, "✔", egui::FontId::proportional(15.0), pal.accent);
+                        painter.text(
+                            egui::pos2(inner.right(), inner.top() + 25.0),
+                            egui::Align2::RIGHT_CENTER,
+                            "✔",
+                            egui::FontId::proportional(15.0),
+                            pal.accent,
+                        );
                     }
                 }
             });
@@ -12629,8 +12687,10 @@ impl QuickGitApp {
         // Handset default; tablets drop toward 1.0 in apply_android_screen_class.
         cc.egui_ctx.set_zoom_factor(1.15);
         // Load prefs so Material / Chromebook selection is preserved across launches.
-        let mut app = Self::default();
-        app.phone = true;
+        let mut app = Self {
+            phone: true,
+            ..Self::default()
+        };
         // Optional folder name under the clone base — not a full path.
         app.clone_dest.clear();
         app
