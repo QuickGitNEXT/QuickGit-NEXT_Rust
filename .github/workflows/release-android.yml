@@ -152,7 +152,9 @@ jobs:
 
           VER="${{ steps.ver.outputs.version }}"
           # Bump only [workspace.package] version so Settings matches the release.
-          awk -v ver="$VER" '
+          # Cargo rejects leading zeros (10.00.00 -> 10.0.0). Tag and asset names keep VER.
+          CARGO_VER="$(printf '%s' "$VER" | sed -E 's/(^|\.)0+([0-9])/\1\2/g')"
+          awk -v ver="$CARGO_VER" '
             /^\[workspace\.package\]/ { inpkg=1 }
             /^\[/ && $0 !~ /^\[workspace\.package\]/ { inpkg=0 }
             inpkg && /^version = / { print "version = \"" ver "\""; next }
