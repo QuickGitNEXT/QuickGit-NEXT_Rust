@@ -9391,9 +9391,9 @@ impl QuickGitApp {
                         pal.card
                     };
                     let stroke = if selected {
-                        egui::Stroke::new(2.0, pal.accent)
+                        egui::Stroke::new(2.0_f32, pal.accent)
                     } else {
-                        egui::Stroke::new(1.0, pal.border)
+                        egui::Stroke::new(1.0_f32, pal.border)
                     };
                     painter.rect(r.shrink(1.0), 16.0, fill, stroke);
                     let inner = r.shrink(11.0);
