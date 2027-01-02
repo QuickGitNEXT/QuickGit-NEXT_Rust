@@ -30,14 +30,17 @@ use std::time::{Duration, Instant};
 #[cfg(not(target_os = "android"))]
 mod native_dialogs {
     use std::path::{Path, PathBuf};
+    pub fn pick_files(title: &str) -> Option<Vec<PathBuf>> {
+        rfd::FileDialog::new().set_title(title).pick_files()
+    }
+    pub fn pick_folders(title: &str) -> Option<Vec<PathBuf>> {
+        rfd::FileDialog::new().set_title(title).pick_folders()
+    }
     pub fn pick_folder(title: &str) -> Option<PathBuf> {
         rfd::FileDialog::new().set_title(title).pick_folder()
     }
     pub fn pick_folder_simple() -> Option<PathBuf> {
         rfd::FileDialog::new().pick_folder()
-    }
-    pub fn pick_file(title: &str) -> Option<PathBuf> {
-        rfd::FileDialog::new().set_title(title).pick_file()
     }
     pub fn save_file(title: &str, dir: &Path) -> Option<PathBuf> {
         rfd::FileDialog::new()
@@ -49,13 +52,16 @@ mod native_dialogs {
 #[cfg(target_os = "android")]
 mod native_dialogs {
     use std::path::{Path, PathBuf};
+    pub fn pick_files(_title: &str) -> Option<Vec<PathBuf>> {
+        None
+    }
+    pub fn pick_folders(_title: &str) -> Option<Vec<PathBuf>> {
+        None
+    }
     pub fn pick_folder(_title: &str) -> Option<PathBuf> {
         None
     }
     pub fn pick_folder_simple() -> Option<PathBuf> {
-        None
-    }
-    pub fn pick_file(_title: &str) -> Option<PathBuf> {
         None
     }
     pub fn save_file(_title: &str, _dir: &Path) -> Option<PathBuf> {
@@ -2467,8 +2473,8 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = native_dialogs::pick_file("Import local file into this folder") {
-            self.upload_into(&dest_dir, &[src]);
+        if let Some(src) = native_dialogs::pick_files("Import local files into this folder") {
+            self.upload_into(&dest_dir, &src);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
@@ -2482,8 +2488,8 @@ impl QuickGitApp {
         let Some(dest_dir) = self.fm_abs() else {
             return;
         };
-        if let Some(src) = native_dialogs::pick_folder("Import local folder into this folder") {
-            self.upload_into(&dest_dir, &[src]);
+        if let Some(src) = native_dialogs::pick_folders("Import local folders into this folder") {
+            self.upload_into(&dest_dir, &src);
         } else {
             let _ = dest_dir;
             self.open_device_picker(
@@ -4239,6 +4245,7 @@ impl eframe::App for QuickGitApp {
         self.poll_pending_actions(ctx);
         // Built-in device file manager (Android all-files browser) draws above the app.
         self.ui_device_picker(ctx);
+        self.ui_theme_popup(ctx);
         // In-app browser chrome (Custom Tabs is launched underneath).
         self.ui_in_app_browser(ctx);
         // Keep painting while a network git op runs so the spinner stays live on Windows.
@@ -5547,10 +5554,10 @@ impl QuickGitApp {
     }
 
     fn ui_files(&mut self, ui: &mut egui::Ui) {
-        let Some(repo) = self.repo.clone() else {
+        if self.repo.is_none() {
             ui.label("Open a repository first.");
             return;
-        };
+        }
 
         if self.prefs.chromebook_mode {
             // Kotlin: path row + Upload / Folder / File actions, list with row icons.
@@ -5609,47 +5616,26 @@ impl QuickGitApp {
             ui.add_space(8.0);
         } else {
             Self::page_title(ui, "Files", self.prefs.dark);
+            ui.label(format!("/{}", self.fm_rel.display()));
             ui.horizontal(|ui| {
-                if ui.button("↑ Up").clicked() {
+                if ui.button("Upload").clicked() {
+                    self.fm_import_file();
+                }
+                if ui.button("Folder").clicked() {
+                    self.fm_import_folder();
+                }
+                if ui.button("File").clicked() {
+                    self.file_create_new();
+                }
+                if ui.button("Up").clicked() {
                     self.fm_go_up();
                 }
-                if ui.button("↻ Refresh").clicked() {
+                if ui.button("↻").on_hover_text("Refresh").clicked() {
                     self.refresh_fm();
                     self.fm_loaded = true;
                 }
-                ui.separator();
-                if ui.button("New file…").clicked() {
-                    self.file_create_new();
-                }
-                if ui.button("Import file…").clicked() {
-                    self.fm_import_file();
-                }
-                if ui.button("Import folder…").clicked() {
-                    self.fm_import_folder();
-                }
-                // Prefer Import file/folder — they overwrite by basename automatically.
-                if ui.button("Delete selected").clicked() {
-                    self.fm_delete_selected();
-                }
-                if ui.button("Select all").clicked() {
-                    self.fm_selected = self.fm_entries.iter().map(|e| e.path.clone()).collect();
-                }
-                if ui.button("Clear selection").clicked() {
-                    self.fm_selected.clear();
-                    self.fm_preview.clear();
-                }
             });
-
-            let cwd_display = if self.fm_rel.as_os_str().is_empty() {
-                repo.path.display().to_string()
-            } else {
-                format!("{}/{}", repo.path.display(), self.fm_rel.display())
-            };
-            ui.label(format!(
-                "📁 {cwd_display}  ·  {} selected",
-                self.fm_selected.len()
-            ));
-            ui.separator();
+            ui.add_space(8.0);
         }
 
         // 3 columns: list | preview | editor — index-based to avoid cloning every frame
@@ -9198,6 +9184,78 @@ impl QuickGitApp {
             });
     }
 
+    fn ui_theme_popup(&mut self, ctx: &egui::Context) {
+        if !self.theme_picker_open {
+            return;
+        }
+        let pal = crate::ui::theme::current();
+        let screen = ctx.screen_rect();
+        let width = (screen.width() - 56.0).min(640.0);
+        let mut close = false;
+        let shown = egui::Area::new(egui::Id::new("theme_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(pal.panel)
+                    .rounding(16.0)
+                    .inner_margin(16.0)
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.horizontal(|ui| {
+                            ui.heading("Themes & layout");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                close = ui.button("✕").on_hover_text("Close").clicked();
+                            });
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt("theme_popup_scroll")
+                            .max_height((screen.height() - 160.0).max(240.0))
+                            .show(ui, |ui| {
+                                self.ui_layout_chips(ui);
+                                ui.add_space(12.0);
+                                self.ui_theme_picker(ui);
+                            });
+                    });
+            });
+        if close || self.modal_dim_wants_close(ctx, "theme_popup_dim", shown.response.rect) {
+            self.theme_picker_open = false;
+        }
+    }
+
+    fn ui_layout_chips(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Layout").size(16.0).strong());
+        ui.horizontal_wrapped(|ui| {
+            let mode = self.prefs.layout_mode_id().to_string();
+            // Material variants are phone-only; Rust needs a large screen.
+            let classic = allows_classic_layout(ui.ctx());
+            let material = allows_material_layout(ui.ctx());
+            for (id, label, allowed) in [
+                ("classic", "Rust", classic),
+                ("chromebook", "Chromebook", true),
+                ("material", "Material", material),
+                ("material_classic", "Material Classic (A11)", material),
+            ] {
+                if !allowed {
+                    continue;
+                }
+                let resp = if mode == id {
+                    Self::chip_selected(ui, label)
+                } else {
+                    Self::chip_outline(ui, label)
+                };
+                if resp.clicked() {
+                    self.prefs.set_layout_mode(id);
+                    self.theme_applied = None;
+                    if let Err(error) = self.prefs.save() {
+                        self.set_error(format!("Could not save layout: {error}"));
+                    }
+                }
+            }
+        });
+    }
+
     /// Inline port of Kotlin `SharedThemePicker`: header with count badge,
     /// search, category chips and a two-column grid of preview cards.
     fn ui_theme_picker(&mut self, ui: &mut egui::Ui) {
@@ -9447,60 +9505,10 @@ impl QuickGitApp {
                         .color(pal.text),
                 );
                 ui.add_space(6.0);
-                self.ui_theme_picker(ui);
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("Layout")
-                        .size(13.0)
-                        .strong()
-                        .color(pal.text),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Material: M3 floating bottom nav. Material Classic (A11): Android 11 fixed bottom nav. Chromebook: browser tabs, Home + ☰. Rust: menu bar / sidebar.",
-                    )
-                    .size(11.5)
-                    .color(pal.muted),
-                );
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    let mode = self.prefs.layout_mode_id().to_string();
-                    let show_classic = allows_classic_layout(ui.ctx());
-                    // Material + Material Classic are phone-only (≤ 7″).
-                    let show_material = allows_material_layout(ui.ctx());
-                    let choices: &[(&str, &str)] = match (show_classic, show_material) {
-                        (true, true) => &[
-                            ("classic", "Rust"),
-                            ("chromebook", "Chromebook"),
-                            ("material", "Material"),
-                            ("material_classic", "Material Classic (A11)"),
-                        ],
-                        (true, false) => &[("classic", "Rust"), ("chromebook", "Chromebook")],
-                        (false, true) => &[
-                            ("chromebook", "Chromebook"),
-                            ("material", "Material"),
-                            ("material_classic", "Material Classic (A11)"),
-                        ],
-                        (false, false) => &[("chromebook", "Chromebook")],
-                    };
-                    for &(id, label) in choices {
-                        let selected = mode == id;
-                        let resp = if selected {
-                            Self::chip_selected(ui, label)
-                        } else {
-                            Self::chip_outline(ui, label)
-                        };
-                        if resp.clicked() {
-                            self.prefs.set_layout_mode(id);
-                            self.theme_applied = None;
-                            if let Err(error) = self.prefs.save() {
-                                self.set_error(format!("Could not save layout: {error}"));
-                            } else {
-                                self.set_status(format!("{label} layout enabled."));
-                            }
-                        }
-                    }
-                });
+                if Self::outline_button(ui, "Themes & layout…").clicked() {
+                    self.theme_picker_open = true;
+                    self.modal_suppress_outside = true;
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if self.prefs.dark {
@@ -9522,68 +9530,13 @@ impl QuickGitApp {
         }
 
         Self::page_title(ui, "Settings", self.prefs.dark);
-        self.ui_theme_picker(ui);
+        if ui.button("Themes & layout…").clicked() {
+            self.theme_picker_open = true;
+            self.modal_suppress_outside = true;
+        }
         if ui.button("View app log").clicked() {
             self.panel = Panel::AppLog;
         }
-        ui.label("Layout");
-        ui.label("Choose how QuickGit is arranged. Your choice is saved and applies immediately.");
-        ui.horizontal(|ui| {
-            if allows_classic_layout(ui.ctx())
-                && ui
-                    .selectable_label(self.prefs.layout_mode_id() == "classic", "Rust")
-                    .clicked()
-            {
-                self.prefs.set_layout_mode("classic");
-                self.theme_applied = None;
-                if let Err(error) = self.prefs.save() {
-                    self.set_error(format!("Could not save UI mode: {error}"));
-                } else {
-                    self.set_status("Rust layout enabled.");
-                }
-            }
-            if ui
-                .selectable_label(self.prefs.layout_mode_id() == "chromebook", "Chromebook")
-                .clicked()
-            {
-                self.prefs.set_layout_mode("chromebook");
-                self.theme_applied = None;
-                if let Err(error) = self.prefs.save() {
-                    self.set_error(format!("Could not save UI mode: {error}"));
-                } else {
-                    self.set_status("Chromebook layout enabled.");
-                }
-            }
-            if allows_material_layout(ui.ctx())
-                && ui
-                    .selectable_label(self.prefs.layout_mode_id() == "material", "Material")
-                    .clicked()
-            {
-                self.prefs.set_layout_mode("material");
-                self.theme_applied = None;
-                if let Err(error) = self.prefs.save() {
-                    self.set_error(format!("Could not save UI mode: {error}"));
-                } else {
-                    self.set_status("Material layout enabled.");
-                }
-            }
-            if allows_material_layout(ui.ctx())
-                && ui
-                    .selectable_label(
-                        self.prefs.layout_mode_id() == "material_classic",
-                        "Material Classic (A11)",
-                    )
-                    .clicked()
-            {
-                self.prefs.set_layout_mode("material_classic");
-                self.theme_applied = None;
-                if let Err(error) = self.prefs.save() {
-                    self.set_error(format!("Could not save UI mode: {error}"));
-                } else {
-                    self.set_status("Material Classic (A11) layout enabled.");
-                }
-            }
-        });
         ui.add_space(12.0);
         ui.separator();
         ui.label("Appearance");
