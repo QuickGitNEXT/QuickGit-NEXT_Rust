@@ -4394,20 +4394,26 @@ impl eframe::App for QuickGitApp {
                             egui::vec2(28.0_f32, 28.0_f32),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(
-                            icon_rect,
-                            egui::Rounding::same(8.0_f32),
-                            accent.gamma_multiply(0.85_f32),
-                        );
-                        ui.painter().text(
-                            icon_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Q",
-                            egui::FontId::proportional(15.0_f32),
-                            crate::ui::theme::current().on_accent,
-                        );
+                        let logo_id = egui::Id::new("brand_logo");
+                        let cached: Option<egui::TextureHandle> =
+                            ui.data(|d| d.get_temp(logo_id));
+                        let logo = cached.or_else(|| {
+                            let png = include_bytes!("../../assets/icon-rust.png");
+                            let img = eframe::icon_data::from_png_bytes(png).ok()?;
+                            let size = [img.width as usize, img.height as usize];
+                            let tex = ui.ctx().load_texture(
+                                "brand_logo",
+                                egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            ui.data_mut(|d| d.insert_temp(logo_id, tex.clone()));
+                            Some(tex)
+                        });
+                        if let Some(logo) = logo {
+                            egui::Image::new(&logo).paint_at(ui, icon_rect);
+                        }
                         ui.label(
-                            egui::RichText::new("QuickGit")
+                            egui::RichText::new("QuickGitNEXT")
                                 .size(16.0_f32)
                                 .strong()
                                 .color(accent),
@@ -4818,6 +4824,14 @@ impl eframe::App for QuickGitApp {
                     .id_salt("central_panel_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Rust mode keeps its sidebar, menus and theme, but repository
+                        // screens share the Chromebook bodies so features and buttons
+                        // cannot drift apart. The flag is restored after drawing.
+                        let borrow_chrome =
+                            !self.prefs.chromebook_mode && Self::is_repo_panel(self.panel);
+                        if borrow_chrome {
+                            self.prefs.chromebook_mode = true;
+                        }
                         match self.panel {
                             Panel::Home => self.ui_home(ui),
                             Panel::Clone => self.ui_clone(ui),
@@ -4845,6 +4859,9 @@ impl eframe::App for QuickGitApp {
                             Panel::Actions => self.ui_actions(ui),
                             Panel::Releases => self.ui_releases(ui),
                             Panel::Wiki => self.ui_wiki(ui),
+                        }
+                        if borrow_chrome {
+                            self.prefs.chromebook_mode = false;
                         }
                         // Scroll room, not a margin: content must pass behind the
                         // floating bar for the blur to have something to show.
@@ -12694,7 +12711,7 @@ pub fn run_gui() -> eframe::Result<()> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-rust.png")).ok();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0_f32, 720.0_f32])
-        .with_title("QuickGitNext")
+        .with_title("QuickGitNEXT")
         .with_app_id("quickgitnext")
         .with_decorations(!crate::prefs::Prefs::load().chromebook_mode);
     if let Some(icon) = icon {

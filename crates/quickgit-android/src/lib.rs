@@ -28,11 +28,11 @@ fn android_main(app: android_activity::AndroidApp) {
         builder.with_android_app(app);
     }));
     options.viewport = egui::ViewportBuilder::default()
-        .with_title("QuickGitNext")
+        .with_title("QuickGitNEXT")
         .with_decorations(false); // Chromebook shell draws its own chrome
 
     let _ = eframe::run_native(
-        "QuickGitNext",
+        "QuickGitNEXT",
         options,
         Box::new(move |cc| {
             let mut inner = quickgit_desktop::ui::QuickGitApp::new_for_android(cc);

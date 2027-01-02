@@ -36,13 +36,13 @@ tempfile = { workspace = true }
 
 [package.metadata.android]
 package = "com.quickgitnext.android"
-apk_name = "QuickGitNext"
+apk_name = "QuickGitNEXT"
 # Launcher icons: res/mipmap-*/ic_launcher.png
 resources = "res"
 
 [package.metadata.android.application]
 icon = "@mipmap/ic_launcher"
-label = "QuickGitNext"
+label = "QuickGitNEXT"
 # res/values/styles.xml: no title bar (it doubles the gap above the app), and on
 # Android 15+ no edge-to-edge (see res/values-v35).
 theme = "@style/AppTheme"

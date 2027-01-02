@@ -24,7 +24,7 @@ env:
 
 jobs:
   android-apk:
-    name: "Android APK (aarch64)"
+    name: "Android APK"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -160,18 +160,13 @@ jobs:
           ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
           grep -n 'version' Cargo.toml | head -5
           export QUICKGIT_RELEASE_VERSION="${VER}"
+          mkdir -p dist
           cargo apk build -p quickgit-android --release \
             --no-default-features --features android
-          mkdir -p dist
-          VER="${{ steps.ver.outputs.version }}"
-          find target -name '*.apk' -print | while read -r apk; do
-            base="$(basename "$apk")"
-            # Prefer a versioned name for the release asset
-            out="dist/QuickGit-NEXT-${VER}-aarch64.apk"
-            cp -v "$apk" "$out"
-            # Also keep original name for artifact convenience
-            cp -v "$apk" "dist/$base"
-          done
+          cp -v target/release/apk/QuickGitNEXT.apk dist/QuickGitNEXT.apk
+          cargo apk build -p quickgit-android \
+            --no-default-features --features android
+          cp -v target/debug/apk/QuickGitNEXT.apk dist/QuickGitNEXT-debug.apk
           ls -la dist/
           test -n "$(find dist -name '*.apk' | head -1)"
 

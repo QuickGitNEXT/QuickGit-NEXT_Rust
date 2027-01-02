@@ -207,7 +207,7 @@ impl eframe::App for MobileApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(RichText::new("QuickGit").color(pal.text).size(18.0));
+                    ui.heading(RichText::new("QuickGitNEXT").color(pal.text).size(18.0));
                     ui.label(RichText::new("NEXT").color(pal.accent).size(14.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(p) = &self.repo_path {
